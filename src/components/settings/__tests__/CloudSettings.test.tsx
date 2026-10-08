@@ -189,3 +189,28 @@ describe("「检查」那三行读数不许合成一句假话", () => {
     expect(fake.calls).toHaveLength(0);
   });
 });
+
+describe("云端那张表还没建（真云实测形状，文档 §22）", () => {
+  it("第三行要说「那张表还没建」，不许说成「云端没有这个文件」", async () => {
+    fake = createFakeCloud({ books: [], tableMissing: true });
+    globalThis.fetch = fake.fetchImpl as unknown as typeof fetch;
+
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    fireEvent.click(screen.getByRole("button", { name: "保存地址与钥匙" }));
+    // 保存是异步落库的：不等它落定就去点「检查」，面板会拿旧的（空的）地址去探——
+    // 这一格单跑绿、整档红就是这个时序洞（坑 95 同族）
+    await waitFor(async () => {
+      const record = await sharedDB.settings.get("cloud-config:_anonymous");
+      expect((record?.value as { baseUrl?: string }).baseUrl).toBe(FAKE_URL);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /检查/ }));
+
+    await screen.findByText("✅ 云端有回话（地址能打通）");
+    expect(screen.getByText(/那张表还没建/).textContent).not.toContain("没有这个文件");
+    expect(screen.queryByText("云端没有这个文件")).toBeNull();
+  });
+});

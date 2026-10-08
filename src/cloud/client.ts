@@ -86,6 +86,7 @@ export type CloudErrorKind =
   | "not_signed_in"
   | "not_owner"
   | "not_found"
+  | "table_missing"
   | "bad_credentials"
   | "illegal_char"
   | "server"
@@ -97,6 +98,7 @@ export const CLOUD_ERROR_TEXT: Record<CloudErrorKind, string> = {
   not_signed_in: "云端还没登录，或登录已过期",
   not_owner: "那不是你的文件（云端拒绝了这次访问）",
   not_found: "云端没有这个文件",
+  table_missing: "云端书库那张表还没建（云端说找不到 cloud_books）——先在那朵云的数据库里跑一次建表 SQL",
   bad_credentials: "邮箱或密码不对（云端账号由管理员在控制台创建，应用里没有注册入口）",
   illegal_char: "那一格里有浏览器发不出去的字符：地址与 key 只能用半角 ASCII，中文与全角空格不行",
   server: "云端回了一个没认出来的错",
@@ -138,7 +140,13 @@ export function classifyCloudResponse(status: number, bodyText: string, hadSessi
     if (body.includes("access denied") || body.includes("accessdenied") || body.includes("row-level security")) return "not_owner";
     return "server";
   }
-  if (status === 404) return "not_found";
+  if (status === 404) {
+    // 2026-10-09 真云只读实测（文档 §22）：库里**没建 `cloud_books` 那张表**时 REST 回 404 `PGRST205`。
+    // 这跟"某个对象不存在"是两格不同的实话——写成「云端没有这个文件」会让人以为是自己路径填错，
+    // 而真正的原因是他还没在云端跑建表 SQL。
+    if (body.includes("pgrst205") || body.includes("could not find the table")) return "table_missing";
+    return "not_found";
+  }
   if (status === 0) return "offline";
   return "server";
 }

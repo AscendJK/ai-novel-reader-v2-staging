@@ -233,3 +233,30 @@ test.describe("登录之后：看见列表、点一本进书架", () => {
     await expect(page.getByText(/书架上已经有同名的一本，这次没再下载/)).toHaveCount(0);
   });
 });
+
+/**
+ * 2026-10-09 拿制作人的云**只读**跑出来的形状（读数在 `docs/云端书库方案.md` §22）：
+ * 库里没建 `cloud_books` 那张表时云端回 **404 `PGRST205`，而且错误也带 CORS 头**，
+ * 浏览器读得到正文 ⇒ 界面必须说"那张表还没建"。归成「云端没有这个文件」是把"他没建库"
+ * 说成"他书没传"；归成「云端没有回话」是把"答了"说成"没答"。两句都是假话，都要红。
+ */
+test.describe("云端那张表还没建（真云实测形状）", () => {
+  test("BC8：「检查」与书架扫描都说「那张表还没建」，第一行仍许说「有回话」", async ({ page }) => {
+    const cloud = await stubCloud(page, { books: [], tableMissing: true });
+    await openOnline(page);
+    await enableCloudFromUi(page, cloudBaseUrl(page), cloud.cloud.key);
+
+    await page.getByRole("button", { name: "检查" }).click();
+    await expect(page.getByText("✅ 云端有回话（地址能打通）")).toBeVisible();
+    await expect(page.getByText(/那张表还没建/).first()).toBeVisible();
+    await expect(page.getByText("云端没有这个文件")).toHaveCount(0);
+
+    // 书架那一段走的是另一条腿（`scanCloud`），同一格也得说准
+    await loginThroughUi(page);
+    await leaveSettings(page);
+    await scanBtn(page).click();
+    await expect(page.locator("[data-cloud-error]")).toContainText("那张表还没建");
+    await expect(page.locator("[data-cloud-pull]")).toHaveCount(0);
+    expect(cloud.objectHits(), "表都没有，不许白下去任何一对象").toHaveLength(0);
+  });
+});

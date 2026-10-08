@@ -280,3 +280,30 @@ describe("key 那格里有非 ASCII 字符 → 拦在发出之前", () => {
     expect(rows).toHaveLength(1);
   });
 });
+
+describe("云端那张表还没建（真云实测的 404 PGRST205，见文档 §22）", () => {
+  const PGRST205 = '{"code":"PGRST205","details":null,"hint":null,"message":"Could not find the table \'public.cloud_books\' in the schema cache"}';
+
+  it("分类要落在「表还没建」这一格，不许顺手归成「没有这个文件」", () => {
+    expect(classifyCloudResponse(404, PGRST205, false)).toBe("table_missing");
+    // 对照臂：同一发 404、正文是对象侧的 NoSuchKey ⇒ 那才是"文件没有"
+    expect(classifyCloudResponse(404, '{"code":"NoSuchKey","message":"Object not found"}', true)).toBe("not_found");
+  });
+
+  it("已登录去列目录 → 报的是表还没建，而且那句话里不许出现「文件」", async () => {
+    const noTable = createFakeCloud({ books: [], tableMissing: true });
+    const session = await signIn(noTable, { baseUrl: noTable.baseUrl, publishableKey: noTable.key });
+    const err = await listCloudBooks({ baseUrl: noTable.baseUrl, publishableKey: noTable.key }, session, { cloudFetch: noTable.fetchImpl }).catch((e) => e);
+    expect(err).toBeInstanceOf(CloudError);
+    expect((err as CloudError).kind).toBe("table_missing");
+    expect((err as CloudError).message).not.toContain("文件");
+    expect((err as CloudError).message).toContain("表");
+  });
+
+  it("「检查」那一格：第一行仍要说「有回话」（云端答了 404，不是没答）", async () => {
+    const noTable = createFakeCloud({ books: [], tableMissing: true });
+    const probe = await probeCloud({ baseUrl: noTable.baseUrl, publishableKey: noTable.key }, null, { cloudFetch: noTable.fetchImpl });
+    expect(probe.reachable).toBe(true);
+    expect(probe.error).toBe("table_missing");
+  });
+});

@@ -41,6 +41,11 @@ export interface FakeCloudOptions {
   books?: FakeBook[];
   /** access token 有效秒数，默认 3600；测续期要设短 */
   expiresIn?: number;
+  /**
+   * 列目录那一发改回**真云实测**的那一发 404（`PGRST205`：库里还没建 `cloud_books` 那张表）。
+   * 2026-10-09 拿制作人的云只读跑出来的形状，原文抄在 `docs/云端书库方案.md` §22。
+   */
+  tableMissing?: boolean;
 }
 
 export interface FakeCloudCall {
@@ -158,6 +163,16 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
     }
 
     if (path.includes("/rest/v1/cloud_books")) {
+      // 真云实测那一格：库里没建表时云端回 404 `PGRST205`，**而且错误也带 CORS 头**，
+      // 浏览器读得到正文 ⇒ 界面必须说"那张表还没建"，不许说成"云端没有这个文件"。
+      if (opts.tableMissing) {
+        return json(404, {
+          code: "PGRST205",
+          details: null,
+          hint: null,
+          message: "Could not find the table 'public.cloud_books' in the schema cache",
+        });
+      }
       const who = identityOf();
       if (!who.ok) return who.res;
       // RLS 的替身：只回这张账号自己的行。界面上"库里没书"与"没登录"必须是两种红
