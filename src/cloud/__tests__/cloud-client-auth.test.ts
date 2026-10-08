@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { sharedDB } from "@/db/database";
 import {
   CloudError,
+  CLOUD_ERROR_TEXT,
   classifyCloudResponse,
   cloudFileFromDownload,
   cloudHeaders,
@@ -305,5 +306,51 @@ describe("云端那张表还没建（真云实测的 404 PGRST205，见文档 §
     const probe = await probeCloud({ baseUrl: noTable.baseUrl, publishableKey: noTable.key }, null, { cloudFetch: noTable.fetchImpl });
     expect(probe.reachable).toBe(true);
     expect(probe.error).toBe("table_missing");
+  });
+});
+
+/**
+ * 2026-10-09 清晨建完表之后在他云上量到的第二格：同一发列表从 404 变成 **401 `42501 permission denied
+ * for table cloud_books`**——表在，是"这个登录角色没被授权"。
+ *
+ * 这一格不许说成「云端地址或钥匙不对」：钥匙确实是对的（不然连不到"哪张表"这一句），照那句去改地址的人
+ * 会白折腾半天。云商家那句 hint 更坏——它写「GRANT SELECT … TO anon」，照做等于把那张表对全世界打开。
+ */
+describe("表在、但登录角色没被授权（真云实测 401 42501，见文档 §25.2／§25.3）", () => {
+  const GRANT_DENIED = '{"code":"42501","details":null,"hint":"Grant the required privileges to the current role with: GRANT SELECT ON public.cloud_books TO anon;","message":"permission denied for table cloud_books"}';
+
+  it("有会话的 401 `permission denied` 落在「没授权」那一格，不许归成钥匙不对", () => {
+    expect(classifyCloudResponse(401, GRANT_DENIED, true)).toBe("grant_missing");
+  });
+
+  it("同一发没会话时仍说「云端还没登录」（新那一格不许把老的那两格挤掉）", () => {
+    expect(classifyCloudResponse(401, GRANT_DENIED, false)).toBe("not_signed_in");
+    // 对照臂：钥匙真不对时那句原话（云商家先查 apikey）必须还是 key_bad
+    expect(classifyCloudResponse(401, '{"message":"Invalid API key"}', true)).toBe("key_bad");
+  });
+
+  it("那句话里不许出现「钥匙」，要点名是授权那一格", () => {
+    expect(CLOUD_ERROR_TEXT.grant_missing).toContain("授权");
+    expect(CLOUD_ERROR_TEXT.grant_missing).not.toContain("钥匙");
+  });
+
+  it("已登录去列目录 → 抛的是 grant_missing，界面读到的是同一句实话", async () => {
+    const noGrant = createFakeCloud({ books: [], grantDenied: true });
+    const config = { baseUrl: noGrant.baseUrl, publishableKey: noGrant.key };
+    const session = await signIn(noGrant, config);
+    const err = await listCloudBooks(config, session, { cloudFetch: noGrant.fetchImpl }).catch((e) => e);
+    expect(err).toBeInstanceOf(CloudError);
+    expect((err as CloudError).kind).toBe("grant_missing");
+    expect((err as CloudError).message).not.toContain("钥匙");
+  });
+
+  it("「检查」那一格：第一行仍许说「有回话」，第三行点名授权那一格", async () => {
+    const noGrant = createFakeCloud({ books: [], grantDenied: true });
+    const config = { baseUrl: noGrant.baseUrl, publishableKey: noGrant.key };
+    const session = await signIn(noGrant, config);
+    const probe = await probeCloud(config, session, { cloudFetch: noGrant.fetchImpl });
+    // 401 是"答了"，不许降级成「云端没有回话」——那两格在界面上是两句不同的实话
+    expect(probe.reachable).toBe(true);
+    expect(probe.error).toBe("grant_missing");
   });
 });

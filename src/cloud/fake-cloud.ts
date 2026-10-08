@@ -54,6 +54,11 @@ export interface FakeCloudOptions {
    * 2026-10-09 拿制作人的云只读跑出来的形状，原文抄在 `docs/云端书库方案.md` §22。
    */
   tableMissing?: boolean;
+  /**
+   * 列目录那一发改回**真云实测**的那一发 401（`42501 permission denied for table cloud_books`）：
+   * 表在，但登录角色没被授权。2026-10-09 建完表之后在他云上量到的，原文在 `docs/云端书库方案.md` §25.2。
+   */
+  grantDenied?: boolean;
   /** 存储那一侧回 400 `NoSuchBucket`（真云实测：桶没建时 HTTP 是 400，正文写着 Bucket not found） */
   bucketMissing?: boolean;
   /** 一切写入（传对象／写行／删）都回 403：模拟"表和桶都建了，四条策略没配全" */
@@ -239,6 +244,14 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
           details: null,
           hint: null,
           message: "Could not find the table 'public.cloud_books' in the schema cache",
+        });
+      }
+      if (live.grantDenied) {
+        return json(401, {
+          code: "42501",
+          details: null,
+          hint: "Grant the required privileges to the current role with: GRANT SELECT ON public.cloud_books TO anon;",
+          message: "permission denied for table cloud_books",
         });
       }
       const who = identityOf();

@@ -87,6 +87,7 @@ export type CloudErrorKind =
   | "not_owner"
   | "not_found"
   | "table_missing"
+  | "grant_missing"
   | "bucket_missing"
   | "policy_missing"
   | "object_exists"
@@ -102,6 +103,7 @@ export const CLOUD_ERROR_TEXT: Record<CloudErrorKind, string> = {
   not_owner: "那不是你的文件（云端拒绝了这次访问）",
   not_found: "云端没有这个文件",
   table_missing: "云端书库那张表还没建（云端说找不到 cloud_books）——先在那朵云的数据库里跑一次建表 SQL",
+  grant_missing: "云端没给这个登录角色授权（表在，但登录的人读不到它）——在那朵云的数据库里跑一次：grant usage on schema public to authenticated; 与 grant select, insert, update, delete on public.cloud_books to authenticated;（云端自己那句提示让你授权 anon，照做会把表对全世界打开）",
   bucket_missing: "云端那只装原文的桶还没建（云端说找不到 library）——先在那朵云的存储里建一只私有桶叫 library",
   policy_missing: "云端不许这次写入（表或桶的行级安全策略还没配）——建库那份 SQL 里的四条策略要一起跑，少一条 for update 第二次写就被挡",
   object_exists: "云端已经有这一份原文了（路径同一个）",
@@ -135,6 +137,11 @@ export function classifyCloudResponse(status: number, bodyText: string, hadSessi
   const body = (bodyText ?? "").toLowerCase();
   if (status === 401) {
     if (body.includes("invalid api key")) return "key_bad";
+    // 2026-10-09 建完表之后在他云上量到的第二格（文档 §25.2）：表在、角色没被授权时 REST 回
+    // **401 `42501 permission denied for table cloud_books`**。这一句说的是授权，不是钥匙——
+    // 钥匙真不对的话云商家先一步就挡在门外（回的是 Invalid API key），所以归成 key_bad 会把人支去改地址。
+    // 没会话时仍说「云端还没登录」：那一格才是真因。
+    if (body.includes("permission denied") || body.includes("42501")) return hadSession ? "grant_missing" : "not_signed_in";
     return hadSession ? "key_bad" : "not_signed_in";
   }
   if (status === 400 || status === 403) {

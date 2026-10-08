@@ -214,3 +214,31 @@ describe("云端那张表还没建（真云实测形状，文档 §22）", () =>
     expect(screen.queryByText("云端没有这个文件")).toBeNull();
   });
 });
+
+/**
+ * 表建好之后紧接着会撞上的那一格（真云实测 401 `42501 permission denied for table cloud_books`，文档 §25.2）。
+ * 已登录的人撞上它时，旧分类会说成「地址或钥匙不对」——钥匙其实是对的（不对就回不到"哪张表"这一句），
+ * 照那句去改地址的人只会白折腾。这一档钉的是：**第三行点名授权，且不许出现「钥匙」二字。**
+ */
+describe("表在、但登录角色没被授权（真云实测 401 42501，文档 §25.3）", () => {
+  it("已登录点「检查」→ 第一行仍说「有回话」，第三行说「没给这个登录角色授权」，不许说钥匙不对", async () => {
+    fake = createFakeCloud({ books: [], grantDenied: true });
+    globalThis.fetch = fake.fetchImpl as unknown as typeof fetch;
+
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    fireEvent.change(screen.getByLabelText("云端邮箱"), { target: { value: EMAIL } });
+    fireEvent.change(screen.getByLabelText("云端密码"), { target: { value: PASSWORD } });
+    fireEvent.click(screen.getByRole("button", { name: /登录云端/ }));
+    await waitFor(() => expect(screen.getByText("已登录")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /检查/ }));
+    await screen.findByText("✅ 云端有回话（地址能打通）");
+    const line = await screen.findByText(/没给这个登录角色授权/);
+    expect(line.textContent).not.toContain("钥匙");
+    expect(screen.queryByText(/地址或钥匙不对/)).toBeNull();
+  });
+});
