@@ -32,7 +32,7 @@ const SESSION_PREFIX = "cloud-auth";
 /** 提前多久算"该续了"：实测 access token 有效期整 3600 秒 */
 const REFRESH_SKEWS_MS = 60_000;
 
-function scopedKey(prefix: string): string {
+export function cloudScopedKey(prefix: string): string {
   const user = localStorage.getItem("sync-username") || "_anonymous";
   return `${prefix}:${user}`;
 }
@@ -41,7 +41,7 @@ export const emptyCloudConfig = (): CloudConfig => ({ baseUrl: "", publishableKe
 
 export async function loadCloudConfig(): Promise<CloudConfig> {
   try {
-    const record = await sharedDB.settings.get(scopedKey(CONFIG_PREFIX));
+    const record = await sharedDB.settings.get(cloudScopedKey(CONFIG_PREFIX));
     const value = record?.value as Partial<CloudConfig> | undefined;
     // enabled 缺省按 false：老记录里没这枚开关，"没说过要开"就是不开（口径 ⑩）
     return { baseUrl: value?.baseUrl ?? "", publishableKey: value?.publishableKey ?? "", enabled: value?.enabled === true };
@@ -58,17 +58,17 @@ export async function saveCloudConfig(patch: Partial<CloudConfig>): Promise<Clou
     publishableKey: (patch.publishableKey ?? current.publishableKey).trim(),
     enabled: patch.enabled ?? current.enabled ?? false,
   };
-  await sharedDB.settings.put({ key: scopedKey(CONFIG_PREFIX), value: next });
+  await sharedDB.settings.put({ key: cloudScopedKey(CONFIG_PREFIX), value: next });
   return next;
 }
 
 export async function clearCloudConfig(): Promise<void> {
-  await sharedDB.settings.delete(scopedKey(CONFIG_PREFIX));
+  await sharedDB.settings.delete(cloudScopedKey(CONFIG_PREFIX));
 }
 
 export async function loadCloudSession(): Promise<CloudSession | null> {
   try {
-    const record = await sharedDB.settings.get(scopedKey(SESSION_PREFIX));
+    const record = await sharedDB.settings.get(cloudScopedKey(SESSION_PREFIX));
     const value = record?.value as CloudSession | undefined;
     return value?.accessToken && value.refreshToken ? value : null;
   } catch {
@@ -77,11 +77,11 @@ export async function loadCloudSession(): Promise<CloudSession | null> {
 }
 
 export async function saveCloudSession(session: CloudSession): Promise<void> {
-  await sharedDB.settings.put({ key: scopedKey(SESSION_PREFIX), value: session });
+  await sharedDB.settings.put({ key: cloudScopedKey(SESSION_PREFIX), value: session });
 }
 
 export async function clearCloudSession(): Promise<void> {
-  await sharedDB.settings.delete(scopedKey(SESSION_PREFIX));
+  await sharedDB.settings.delete(cloudScopedKey(SESSION_PREFIX));
 }
 
 export interface CloudAuthResponse {

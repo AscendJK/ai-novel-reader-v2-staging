@@ -188,8 +188,9 @@ export function getUserDevices(username) {
 
 // Settings that contain sensitive data (API keys / cloud endpoint + cloud session) — never sync these
 // (prefix match for user-specific keys like "api-providers:user1"; "cloud-auth:*" holds a token that can
-//  read that person's whole cloud library, so it must never land on somebody else's server)
-const SENSITIVE_PREFIXES = ["api-providers", "api-active-provider", "cloud-config", "cloud-auth"];
+//  read that person's whole cloud library, so it must never land on somebody else's server;
+//  "cloud-pending:*" is the not-yet-uploaded list — book titles plus why each one failed, also per-person)
+const SENSITIVE_PREFIXES = ["api-providers", "api-active-provider", "cloud-config", "cloud-auth", "cloud-pending"];
 function isSensitiveKey(key) {
   return SENSITIVE_PREFIXES.some((p) => key === p || key.startsWith(p + ":"));
 }

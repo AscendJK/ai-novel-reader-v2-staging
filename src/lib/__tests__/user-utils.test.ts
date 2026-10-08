@@ -63,11 +63,13 @@ describe("isLoggedIn", () => {
  * 全部藏书的会话令牌，同步到别人的后端比泄漏一把 API key 更直接。
  * 判据写成"带用户后缀的也算"，因为这一族键的真实形状就是 `前缀:用户名`。
  */
-describe("isSensitiveSettingKey 把云端地址与云会话一起拦下", () => {
-  it("云端配置与云端会话算敏感", () => {
+describe("isSensitiveSettingKey 把云端地址、云会话与待传账一起拦下", () => {
+  it("云端配置、云端会话、还没上云的那几本都算敏感", () => {
     expect(isSensitiveSettingKey("cloud-config:alice")).toBe(true);
     expect(isSensitiveSettingKey("cloud-auth:alice")).toBe(true);
     expect(isSensitiveSettingKey("cloud-config:_anonymous")).toBe(true);
+    // ㉖-A 的新前缀：装的是书名与失败原因，跟着人走 ⇒ 同一道闸门
+    expect(isSensitiveSettingKey("cloud-pending:alice")).toBe(true);
   });
 
   it("API 厂商那两枚仍旧算敏感（加云的那两枚不许把它们挤出去）", () => {

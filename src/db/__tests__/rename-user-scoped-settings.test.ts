@@ -93,31 +93,40 @@ describe("改名迁移 sharedDB 的按用户设置键", () => {
   });
 
   /**
-   * 云端那两枚走同一只白名单：漏掉哪一枚，改名之后那个人就"云端没配过"了——
+   * 云端那三枚走同一只白名单：漏掉哪一枚，改名之后那个人就"云端没配过"了——
    * 地址与钥匙只存本机（口径 ㉓），重新同步也拿不回来，症状与 #31 那笔旧账一模一样。
+   *
+   * ⚠ `cloud-pending:` 搬的是**账**；待传的那些原文字节存在"按用户名分的库"里，
+   * 改名那条流程是"本地数据存为新用户"，字节不跟着搬。所以改名之后点「补发」会如实说
+   * "原文不在这台机器上了，请重新选一次这本文件"——不是丢账，也不是假装还能传。
    */
-  it("云端配置与云端会话也搬到新用户名下，值原样", async () => {
+  it("云端配置、云端会话与待传账都搬到新用户名下，值原样", async () => {
     const cloudConfig = { baseUrl: "https://cloud.invalid", publishableKey: "pk-本机自填" };
     const cloudSession = { accessToken: "a", refreshToken: "r", expiresAt: 123, userSub: "sub-1" };
+    const cloudPending = [{ kind: "book", novelId: "n1", contentHash: "h1", title: "还没上云的一本", fileName: "a.txt", fileFormat: "txt", sizeBytes: 10, attempts: 1, lastReason: "offline", savedAt: 1 }];
     await putSetting(`cloud-config:${OLD}`, cloudConfig);
     await putSetting(`cloud-auth:${OLD}`, cloudSession);
+    await putSetting(`cloud-pending:${OLD}`, cloudPending);
 
     const moved = await renameUserScopedSettings(OLD, NEW);
 
-    expect(moved).toBe(2);
+    expect(moved).toBe(3);
     expect(await readSetting(`cloud-config:${NEW}`)).toEqual({ exists: true, value: cloudConfig });
     expect(await readSetting(`cloud-auth:${NEW}`)).toEqual({ exists: true, value: cloudSession });
+    expect(await readSetting(`cloud-pending:${NEW}`)).toEqual({ exists: true, value: cloudPending });
     expect((await readSetting(`cloud-config:${OLD}`)).exists).toBe(false);
     expect((await readSetting(`cloud-auth:${OLD}`)).exists).toBe(false);
+    expect((await readSetting(`cloud-pending:${OLD}`)).exists).toBe(false);
   });
 
-  it("四枚一起搬时各算各的，谁也不把谁挤掉", async () => {
+  it("五枚一起搬时各算各的，谁也不把谁挤掉", async () => {
     await putSetting(`api-providers:${OLD}`, PROVIDERS);
     await putSetting(`api-active-provider:${OLD}`, "p1");
     await putSetting(`cloud-config:${OLD}`, { baseUrl: "https://cloud.invalid", publishableKey: "pk" });
     await putSetting(`cloud-auth:${OLD}`, { accessToken: "a", refreshToken: "r", expiresAt: 1, userSub: "s" });
+    await putSetting(`cloud-pending:${OLD}`, []);
 
-    expect(await renameUserScopedSettings(OLD, NEW)).toBe(4);
+    expect(await renameUserScopedSettings(OLD, NEW)).toBe(5);
   });
 
   it("旧用户名下什么都没有：不抛错，也不凭空造出记录", async () => {

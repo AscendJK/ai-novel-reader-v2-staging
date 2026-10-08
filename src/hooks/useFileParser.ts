@@ -9,6 +9,8 @@ import { apiFetch } from "@/lib/api-client";
 import { showToast } from "@/lib/toast-store";
 import { broadcast } from "@/lib/broadcast";
 import { clearCache } from "@/rag/index";
+import { cloudReceiptText, pushBookToCloud } from "@/cloud/write";
+import { loadCloudConfig } from "@/cloud/auth";
 import type { Novel } from "@/parsers/types";
 
 // 文件大小限制
@@ -36,8 +38,11 @@ export function useFileParser() {
    * @param options.encoding 手动指定 TXT 编码（"auto"/留空 = 自动识别）。
    *   自动识别有失败面（繁体 Big5 被判成 GBK 之类），这是用户唯一的纠错入口，
    *   所以必须从 UI 一路透传到 parseTxt（round 2 R-57）。
+   * @param options.skipCloud 这本**不往云端推**。只有一处传它：书架「云端书库」那条读腿
+   *   （`BookSelect.handleCloudImport`）——从云上下来的字节再传回去，等于白上一次天，
+   *   而且会把"云端已有这一本"的幂等问话变成每本都问一次。默认（本机文件导入）＝推。
    */
-  const parseFile = useCallback(async (file: File, options?: { encoding?: string }): Promise<Novel | null> => {
+  const parseFile = useCallback(async (file: File, options?: { encoding?: string; skipCloud?: boolean }): Promise<Novel | null> => {
     setIsParsing(true);
     parseCountRef.current++;
     setProgress(0);
@@ -160,6 +165,30 @@ export function useFileParser() {
       // 通知同浏览器的其他标签页重读书架：它们内存里那份列表是各自开机时读的，
       // 不喊一声就一直停在"还没有这本书"（本地库是同一份，缺的只是重读）
       broadcast.send("data-changed", { kind: "novel-added", id: novel.id });
+
+      // ㉔-A 上架不等云端：卡片已经在书架上了，这一跑**不 await**。云端挂了、库被 paused、
+      // 21 MB 那本要算一秒指纹，都不许把"导入一本书"这件事变慢或变红（实测：本机纯 TS 算 21 MB ≈ 0.98 秒）。
+      // 失败就挂在「设置 → 云端书库」那一栏等手动补发（㉖-A），这里只补一句实话的 toast。
+      // ⚠ 不许复制上面那句「将在有网络时自动同步」：同步载荷里根本没有小说，对上云更是假话（方案 §5）。
+      if (options?.skipCloud !== true && (await loadCloudConfig()).enabled === true) {
+        void pushBookToCloud({
+          novelId: novel.id,
+          title: novel.title,
+          author: novel.author,
+          fileName: novel.fileName,
+          fileFormat: novel.fileFormat,
+          totalChars: novel.totalChars,
+          chapterCount: novel.chapterCount,
+          bytes: file,
+        })
+          .then((outcome) => {
+            const text = cloudReceiptText(outcome, novel.title);
+            if (!text) return;
+            const ok = outcome.status === "uploaded" || outcome.status === "already_there";
+            showToast(text, ok ? "success" : "warn");
+          })
+          .catch((e) => console.error("[cloud] 上云这一跑抛了:", e));
+      }
       return novel;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "文件解析失败";

@@ -90,6 +90,29 @@ export interface GraphRecord {
   deleted?: number;
 }
 
+/**
+ * 还没传上云的那本原文（口径 ㉖-A「失败挂着、手动补发」）。
+ *
+ * **为什么要连字节一起存**：待传那一本可能在**下一次开机**才补发（人在外面用流量导入、
+ * 回到 wifi 才点「补发」），而本机库存的是解析后的章节，不是他选的那个文件——
+ * 只记账不存字节，"补发"这颗按钮在重新打开页面之后就是颗死的。
+ * 存的是**用户选的那份原文本身**（txt 或 epub 的二进制），与 §4.2 上传到桶里的字节同一份，
+ * 所以它的 `content_hash` 与对象路径永远对得上。
+ */
+export interface CloudPendingBlobRecord {
+  /** 主键＝原文字节的 SHA-256（与 `cloud_books.content_hash` 同一只手算出来的） */
+  hash: string;
+  novelId: string;
+  fileName: string;
+  /**
+   * 原文字节。存 `ArrayBuffer` 而不是 `Blob`：真浏览器两种都收，而**台架那一侧要能读回来**
+   * ——jsdom/`fake-indexeddb` 还回来的 Blob 没有可用的 `arrayBuffer()`（坑 92 同族：
+   * jsdom 的 `File`／`Blob` 装不住字节级判据），拿 `Blob` 存会让补发这一腿在单测里天生跑不通。
+   */
+  bytes: ArrayBuffer;
+  savedAt: number;
+}
+
 // ── Shared database (settings + ragCache, not per-user) ──
 
 class SharedDB extends Dexie {
@@ -119,6 +142,7 @@ class UserDB extends Dexie {
   notes!: Table<NoteRecord, string>;
   maps!: Table<MapRecord, string>;
   graphs!: Table<GraphRecord, string>;
+  cloudPendingBlobs!: Table<CloudPendingBlobRecord, string>;
 
   constructor(username: string) {
     super(`ai-novel-reader-${username}`);
@@ -160,6 +184,18 @@ class UserDB extends Dexie {
       notes: "id, novelId, chapterId, source, createdAt, updatedAt, deleted",
       maps: "id, novelId, updatedAt, deleted, [deleted+updatedAt]",
       graphs: "id, novelId, updatedAt, deleted, [deleted+updatedAt]",
+    });
+    // 云端写腿（口径 ㉖-A）：还没传上云的那本原文。放在**按用户分的这个库**而不是 sharedDB.settings：
+    // ① 那是几十 MB 的二进制，不是"设置"；② 删用户走 `deleteUserDB` 一整库消失，
+    // 不会留下"上一个人的待传正文还躺在机器上"这种残留（与 `cloud-*` 那几枚钥匙同一口径）。
+    this.version(6).stores({
+      novels: "id, createdAt",
+      chapters: "id, novelId, index",
+      summaries: "id, novelId, chapterId, type, updatedAt, deleted, [novelId+chapterId+type], [novelId+type]",
+      notes: "id, novelId, chapterId, source, createdAt, updatedAt, deleted",
+      maps: "id, novelId, updatedAt, deleted, [deleted+updatedAt]",
+      graphs: "id, novelId, updatedAt, deleted, [deleted+updatedAt]",
+      cloudPendingBlobs: "hash, novelId, savedAt",
     });
   }
 }

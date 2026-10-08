@@ -15,7 +15,12 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 const SRC = path.resolve(__dirname, "../..");
-const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud)\s*\(/;
+/**
+ * 出口清单＝**任何**会往那朵云打东西的手，读腿与写腿都要在册。
+ * P2 加写腿时把 `pushBookToCloud`／`flushCloudPending`／`deleteCloudBookCompletely` 三支补进来：
+ * 写腿是"导入那一跑"顺手做的，漏了闸的症状是**每导一本书就公网一发**，比读腿漏闸贵得多。
+ */
+const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|deleteCloudBookCompletely)\s*\(/;
 const GATE = /enabled\s*!==\s*true|enabled\s*===\s*true/;
 /** 闸只认函数上半段：往前看到本函数的起手为止，最多 40 行 */
 const FUNC_START = /^\s*(export\s+)?(async\s+)?function\s|^\s*const\s+\w+\s*=\s*(async\s*)?\(/;
@@ -54,7 +59,9 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
   }
 
   it(`扫到的出口数够多（命中 0 处的那叫没有判据）：实扫 ${checked} 处`, () => {
-    expect(checked).toBeGreaterThanOrEqual(4);
+    // 地板从 4 抬到 8：P2 写腿三条出口（`pushBookToCloud`／`flushCloudPending`／`deleteCloudBookCompletely`）
+    // 与书架那两条读腿都在册。**地板必须跟着出口一起抬**，否则以后删掉一整条链它照样绿。
+    expect(checked).toBeGreaterThanOrEqual(8);
   });
 
   it("没有一处云端请求出口漏了闸", () => {

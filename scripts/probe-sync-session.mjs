@@ -199,9 +199,11 @@ try {
     settings: {
       "theme:bob": "dark",
       "api-providers:bob": [{ name: "外来", apiKey: "sk-evil", baseUrl: "https://attacker.invalid/v1" }],
-      // 云端那两枚同一规则：项目地址＋**能读走那个人全部藏书的会话令牌**，都不许落到别人的机器上
+      // 云端那三枚同一规则：项目地址＋**能读走那个人全部藏书的会话令牌**＋还没上云的那几本
+      // （待传账里是书名与失败原因，跟着人走，都不许落到别人的机器上）
       "cloud-config:bob": { baseUrl: "https://someone-elses-project.invalid", publishableKey: "pk-evil" },
       "cloud-auth:bob": { accessToken: "fake-access", refreshToken: "fake-refresh", expiresAt: 0, userSub: "sub-evil" },
+      "cloud-pending:bob": [{ kind: "book", novelId: "n-evil", contentHash: "a".repeat(64), title: "外来的一本没上云的书", attempts: 1 }],
     },
   });
   check("push 里混着钥匙类配置时不整次失败（它只是不许进库，不是坏载荷）", evil.status === 200, `status=${evil.status}`);
@@ -215,32 +217,35 @@ try {
   };
   check("push 里那把钥匙没落进服务端库（入库侧那道闸门单独判，不受回传侧遮蔽）",
     rowsInDb("api-providers%") === 0 && rowsInDb("api-active-provider%") === 0
-      && rowsInDb("cloud-config%") === 0 && rowsInDb("cloud-auth%") === 0,
-    `api-providers=${rowsInDb("api-providers%")} / api-active-provider=${rowsInDb("api-active-provider%")} / cloud-config=${rowsInDb("cloud-config%")} / cloud-auth=${rowsInDb("cloud-auth%")} 行`);
+      && rowsInDb("cloud-config%") === 0 && rowsInDb("cloud-auth%") === 0 && rowsInDb("cloud-pending%") === 0,
+    `api-providers=${rowsInDb("api-providers%")} / api-active-provider=${rowsInDb("api-active-provider%")} / cloud-config=${rowsInDb("cloud-config%")} / cloud-auth=${rowsInDb("cloud-auth%")} / cloud-pending=${rowsInDb("cloud-pending%")} 行`);
   check("同一包里正常的设置确实入了库（闸门不许写成「什么都不存」）",
     rowsInDb("theme%") === 1, `theme=${rowsInDb("theme%")} 行`);
   const pulled = await register("bob", "c-bob-pull");
   const got = pulled.json?.data?.settings ?? {};
-  check("钥匙类配置即使被硬推也不入库：回包里不许出现（云那两枚与 API 那两枚同一判据）",
+  check("钥匙类配置即使被硬推也不入库：回包里不许出现（云那三枚与 API 那两枚同一判据）",
     !Object.keys(got).some((k) => k.startsWith("api-providers") || k.startsWith("api-active-provider")
-      || k.startsWith("cloud-config") || k.startsWith("cloud-auth")),
+      || k.startsWith("cloud-config") || k.startsWith("cloud-auth") || k.startsWith("cloud-pending")),
     `settings=${JSON.stringify(Object.keys(got))}`);
   check("同一包里正常的设置照常入库并回传（闸门不许顺带吃掉用户数据）",
     got["theme:bob"] === "dark", `theme=${JSON.stringify(got["theme:bob"])}`);
 
   const legacyKey = "api-providers:legacy-bob";
   const legacyCloudKey = "cloud-auth:legacy-bob";
+  const legacyPendingKey = "cloud-pending:legacy-bob";
   const sqlite = new Database(path.join(workDir, "novels.db"));
   sqlite.pragma("busy_timeout = 3000");
   sqlite.prepare("INSERT OR REPLACE INTO user_settings (username, key, value) VALUES (?, ?, ?)")
     .run("bob", legacyKey, JSON.stringify([{ name: "旧数据", apiKey: "sk-legacy" }]));
   sqlite.prepare("INSERT OR REPLACE INTO user_settings (username, key, value) VALUES (?, ?, ?)")
     .run("bob", legacyCloudKey, JSON.stringify({ accessToken: "legacy-access", refreshToken: "legacy-refresh" }));
+  sqlite.prepare("INSERT OR REPLACE INTO user_settings (username, key, value) VALUES (?, ?, ?)")
+    .run("bob", legacyPendingKey, JSON.stringify([{ kind: "book", novelId: "n-legacy", contentHash: "b".repeat(64), title: "旧的一条待传", attempts: 3 }]));
   sqlite.close();
   const pulled2 = await register("bob", "c-bob-pull2");
   const got2 = pulled2.json?.data?.settings ?? {};
-  check("库里已经躺着钥匙类配置时回传侧要挡住（尾巴是别人的用户名也照样拦，云那一枚同判据）",
-    !(legacyKey in got2) && !(legacyCloudKey in got2), `settings=${JSON.stringify(Object.keys(got2))}`);
+  check("库里已经躺着钥匙类配置时回传侧要挡住（尾巴是别人的用户名也照样拦，云那两枚同判据）",
+    !(legacyKey in got2) && !(legacyCloudKey in got2) && !(legacyPendingKey in got2), `settings=${JSON.stringify(Object.keys(got2))}`);
   check("回传侧过滤之后其余设置仍照常下发（不许因为一行脏数据就整包空掉）",
     got2["theme:bob"] === "dark", `settings=${JSON.stringify(Object.keys(got2))}`);
 } catch (e) {

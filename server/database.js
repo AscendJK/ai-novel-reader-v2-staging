@@ -535,7 +535,7 @@ export function gatherSyncData(username, since = 0) {
   const progress = getProgress(username);
 
   // Never return API key / cloud credential settings to clients (prefix match for user-specific keys)
-  const SENSITIVE_PREFIXES = ["api-providers", "api-active-provider", "cloud-config", "cloud-auth"];
+  const SENSITIVE_PREFIXES = ["api-providers", "api-active-provider", "cloud-config", "cloud-auth", "cloud-pending"];
   // 内部键：不随同步下发给客户端（active_device 仅服务端用于单设备在线判定）
   const INTERNAL_SYNC_KEYS = new Set(["active_device", "active_device_at"]);
   const settingRows = db.prepare("SELECT key, value FROM user_settings WHERE username = ?").all(username);

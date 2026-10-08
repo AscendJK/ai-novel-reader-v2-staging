@@ -45,6 +45,8 @@ import {
   type CloudListRow,
 } from "@/cloud/client";
 import { getLiveSession, loadCloudConfig, loadCloudSession } from "@/cloud/auth";
+import { cloudPendingText, deleteCloudBookCompletely, flushCloudPending } from "@/cloud/write";
+import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import type { NovelMeta } from "@/parsers/types";
 
 /**
@@ -123,6 +125,13 @@ export function BookSelect() {
   const [cloudPulling, setCloudPulling] = useState<string | null>(null);
   /** 「这一本书架上已经有了，我没重复导」——回执留在云端这一段里，别甩到页面顶上 */
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
+  /**
+   * 还没上云的那几本（口径 ㉖-A：失败挂着、手动补发）。这一份**只读本机**（`sharedDB.settings`
+   * 的 `cloud-pending:${user}` ＋本用户库里的待传字节），挂载时读一次不发任何公网请求。
+   */
+  const [cloudPending, setCloudPending] = useState<CloudPendingItem[]>([]);
+  const [cloudFlushing, setCloudFlushing] = useState(false);
+  const [cloudForgetting, setCloudForgetting] = useState<string | null>(null);
 
   /**
    * 挂载只读本机：配置与会话都从 `sharedDB.settings` 拿，**这一趟一发请求都不许往外走**
@@ -138,10 +147,20 @@ export function BookSelect() {
       if (cfg.enabled === true) {
         const session = await loadCloudSession();
         if (alive) setCloudSignedIn(!!session);
+        const pending = await loadCloudPending();
+        if (alive) setCloudPending(pending);
       }
     })();
     return () => { alive = false; };
   }, []);
+
+  /**
+   * 后台那一腿上云失败会把这本挂进待传账（㉖-A），但账变了界面不会自己知道——上架那一刻人就在
+   * 这一页，`broadcast` 又收不到自己发的消息，所以这里订一句"账变了"。**只重读本机那一份，一发请求都不多发。**
+   */
+  useEffect(() => onCloudPendingChanged(() => {
+    loadCloudPending().then(setCloudPending).catch((err) => console.warn("[cloud] 待传账重读失败:", err));
+  }), []);
 
   // 订阅构建状态变化，触发重渲染
   const builds = useBuildStore((state) => state.builds);
@@ -500,7 +519,8 @@ export function BookSelect() {
         return;
       }
       const blob = await fetchCloudObject(cloudCfg, live.session, row.storage_path);
-      const novel = await parseFile(cloudFileFromDownload(row, blob), { encoding: txtEncoding });
+      // `skipCloud`：从云端下来的字节**不再往回传**——那是白上一次天，而且会把幂等问话变成每本都问
+      const novel = await parseFile(cloudFileFromDownload(row, blob), { encoding: txtEncoding, skipCloud: true });
       if (!novel) {
         // 原因在 parseFile 自己那份 error 里，这里只补"这本没上架"这一句事实，不编原因
         setCloudError(`《${row.title}》没解析出正文，书架上没加这本`);
@@ -522,6 +542,51 @@ export function BookSelect() {
       setCloudPulling(null);
     }
   }, [cloudCfg, parseFile, txtEncoding]);
+
+  /**
+   * 「补发」＝把挂着的那几本一次推上去（口径 ㉖-A 的手动那一半）。
+   * 没做自动重试：那朵云的免费档「一周无访问即 paused」会把退避刷成一串没用的红。
+   */
+  const flushCloud = useCallback(async () => {
+    if (cloudCfg?.enabled !== true) return;
+    setCloudFlushing(true);
+    setCloudNotice(null);
+    try {
+      const outcomes = await flushCloudPending();
+      const done = outcomes.filter((o) => o.status === "uploaded" || o.status === "already_there").length;
+      const still = outcomes.filter((o) => o.status === "queued").length;
+      setCloudPending(await loadCloudPending());
+      setCloudNotice(done > 0
+        ? `补发好了 ${done} 本${still > 0 ? `，还有 ${still} 本没上去，逐条原因在上面` : ""}`
+        : `这一跑一本都没补上（还挂着 ${still} 本），逐条原因在上面`);
+    } finally {
+      setCloudFlushing(false);
+    }
+  }, [cloudCfg]);
+
+  /**
+   * 「从云端删除」——㉗-A 的另一半：**删本机永远不走这里**，这是单独一枚动作＋一次确认。
+   * 顺序照 §7：先删对象、成功了才删行（反过来会留下永远扫不到的孤儿文件占钱）。
+   */
+  const forgetCloudBook = useCallback(async (row: CloudListRow) => {
+    if (cloudCfg?.enabled !== true) return;
+    const yes = window.confirm(`要把《${row.title}》从**云端**删掉吗？\n\n这一步不可撤销：云上那份原文会没掉。本机书架上这本不动（删本机用卡片上那颗「删除」）。`);
+    if (!yes) return;
+    setCloudForgetting(row.content_hash);
+    setCloudError(null);
+    try {
+      const outcome = await deleteCloudBookCompletely({ content_hash: row.content_hash, storage_path: row.storage_path });
+      if (outcome.status === "half") setCloudError(`只删了一半：${outcome.detail}`);
+      else setCloudNotice(outcome.status === "deleted" ? `《${row.title}》已经从云端删掉（本机那本没动）` : `云端已经没有《${row.title}》这一本`);
+      // 重列一次：删没删掉要看得见的"能看见全量的那一面"，不是这一发的返回值（坑 81／86）
+      const live = await getLiveSession(cloudCfg);
+      setCloudBooks(live.ok ? await listCloudBooks(cloudCfg, live.session) : []);
+    } catch (e) {
+      setCloudError(CLOUD_ERROR_TEXT[e instanceof CloudError ? e.kind : "server"]);
+    } finally {
+      setCloudForgetting(null);
+    }
+  }, [cloudCfg]);
   const processFiles = useCallback(
     async (files: File[]) => {
       const valid = files.filter(isNovelFile);
@@ -698,6 +763,17 @@ export function BookSelect() {
         console.warn("[BookSelect] leave novel failed，已加入补发队列:", err);
       });
     await deleteNovel(novelId);
+    // ㉗-A：删本机**不碰云端**——已经传上去的那本留在云上当备份，误删本机还能从云端拿回来。
+    // 但"还没上云"的那一本要连着待传记录与停放的原文一起清掉：本机书架都没这本了，
+    // 再把它推上去是错的，而那几十 MB 的缓存留着也没人再读它。
+    // ⚠ 这一步成不成都**不许动摇删除本身**：这台机器的浏览器存储被拒（无痕模式／配额满）时，
+    //   最坏的实话是"云上那一栏多留一条挂着的一本"，而不是点删除没反应。
+    try {
+      await dropCloudPending(novelId);
+      setCloudPending((prev) => prev.filter((i) => i.novelId !== novelId));
+    } catch (e) {
+      console.warn("[cloud] 待传账没销掉（不影响本机删除）:", e instanceof Error ? e.message : e);
+    }
     // 只改本页 state 的话，另一个标签页的卡片会一直挂着，点进去读的是已经不存在的记录。
     // 导入那头是 `useFileParser.ts` 发的，删除这头得自己喊，两边才对称。
     broadcast.send("data-changed", { kind: "novel-deleted", id: novelId });
@@ -999,6 +1075,25 @@ export function BookSelect() {
             )}
             {cloudError && <p className="text-xs text-destructive" data-cloud-error>{cloudError}</p>}
             {cloudNotice && <p className="text-xs text-muted-foreground" data-cloud-notice>{cloudNotice}</p>}
+            {/*
+              还没上云的那几本（口径 ㉖-A：失败挂着、手动补发）。这一段说的是**本机有、云端没有**，
+              与上面那一句"云端书库里还没有你的书"是两格不同的事实，不许合并。
+            */}
+            {cloudPending.length > 0 && (
+              <div className="space-y-1.5 rounded border border-dashed p-3" data-cloud-pending-list>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-muted-foreground">还没上云 {cloudPending.length} 本（书架上读得到，云端还没有）</p>
+                  <Button variant="outline" size="sm" id="cloud-flush" onClick={flushCloud} disabled={cloudFlushing}>
+                    {cloudFlushing ? "补发中..." : "补发"}
+                  </Button>
+                </div>
+                {cloudPending.map((item) => (
+                  <p key={item.novelId} className="text-xs text-destructive" data-cloud-pending={item.novelId}>
+                    {cloudPendingText(item)}
+                  </p>
+                ))}
+              </div>
+            )}
             {cloudScanned && cloudBooks.length === 0 && !cloudError && (
               <p className="text-sm text-muted-foreground text-center py-4">云端书库里还没有你的书</p>
             )}
@@ -1027,7 +1122,7 @@ export function BookSelect() {
                             <Badge variant="secondary" className="text-xs">{formatCharCount(book.total_chars)}</Badge>
                           )}
                         </div>
-                        <div className="flex justify-end">
+                        <div className="flex justify-end gap-2">
                           {onShelf ? (
                             <Badge variant="outline" className="text-xs text-muted-foreground">已在书架</Badge>
                           ) : (
@@ -1041,6 +1136,16 @@ export function BookSelect() {
                               {cloudPulling === book.content_hash ? "下载解析中..." : "加入书架"}
                             </Button>
                           )}
+                          {/* ㉗-A：云端删除是**单独一枚动作＋一次确认**，与卡片上那颗「删除此书」不同职 */}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            data-cloud-forget={book.content_hash}
+                            onClick={() => forgetCloudBook(book)}
+                            disabled={cloudForgetting !== null}
+                          >
+                            {cloudForgetting === book.content_hash ? "删云端中..." : "从云端删除"}
+                          </Button>
                         </div>
                       </CardContent>
                     </Card>

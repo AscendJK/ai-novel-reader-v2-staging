@@ -23,10 +23,12 @@ beforeEach(async () => {
   await sharedDB.settings.clear();
 });
 
-describe("删用户时把云端地址与云端会话一起带走", () => {
-  it("本人那两枚从共享库里消失，别人的一枚都不许动", async () => {
+describe("删用户时把云端地址、云端会话与待传账一起带走", () => {
+  it("本人那三枚从共享库里消失，别人的一枚都不许动", async () => {
     await sharedDB.settings.put({ key: `cloud-config:${VICTIM}`, value: { baseUrl: "https://cloud.invalid", publishableKey: "pk" } });
     await sharedDB.settings.put({ key: `cloud-auth:${VICTIM}`, value: { accessToken: "a", refreshToken: "r", expiresAt: 1, userSub: "s" } });
+    // ㉖-A 那枚新前缀：里面是**书名**与为什么没传上去，跟着人走，删人就得一起没
+    await sharedDB.settings.put({ key: `cloud-pending:${VICTIM}`, value: [{ kind: "book", novelId: "n1", contentHash: "h", title: "还没上云的一本", attempts: 1, lastReason: "offline", sizeBytes: 10, fileName: "a.txt", fileFormat: "txt", savedAt: 1 }] });
     await sharedDB.settings.put({ key: `api-providers:${VICTIM}`, value: [] });
     await sharedDB.settings.put({ key: `api-active-provider:${VICTIM}`, value: null });
     await sharedDB.settings.put({ key: `cloud-auth:${BYSTANDER}`, value: { accessToken: "keep", refreshToken: "keep", expiresAt: 1, userSub: "k" } });
@@ -37,6 +39,7 @@ describe("删用户时把云端地址与云端会话一起带走", () => {
     const left = await remainingKeys();
     expect(left).not.toContain(`cloud-config:${VICTIM}`);
     expect(left).not.toContain(`cloud-auth:${VICTIM}`);
+    expect(left).not.toContain(`cloud-pending:${VICTIM}`);
     // 同族那两枚仍旧要一起清（加云的两枚不许把旧的挤出去）
     expect(left).not.toContain(`api-providers:${VICTIM}`);
     expect(left).not.toContain(`api-active-provider:${VICTIM}`);

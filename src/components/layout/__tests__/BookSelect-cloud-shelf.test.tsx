@@ -238,7 +238,9 @@ describe("读腿落到现有导入链（§19-D-5）", () => {
     // ⚠ **这一格在 jsdom 里判不了正文**：这里实测 `file.text()` 回的是字面量 `[object Blob]`——
     //   jsdom 的 `File` 认不得 fetch 响应那种 Blob（浏览器里同一个类，所以产品代码没问题）。
     //   逐字节的正文比对搬到真浏览器那一档（`e2e/specs/b-cloud-shelf.spec.ts`），别在这里假绿。
-    expect(parser.parseFile.mock.calls[0][1]).toEqual({ encoding: "auto" });
+    // `skipCloud: true` 是 P2 写腿这一侧的判据：**从云端下来的字节不许再往回传**
+    // （那等于白上一次天，还把"云端已有这一本"的幂等问话变成每本都问）。
+    expect(parser.parseFile.mock.calls[0][1]).toEqual({ encoding: "auto", skipCloud: true });
   });
 
   it("书架上已有同名的一本：不下载、不重复入库，并且把这事说出来", async () => {

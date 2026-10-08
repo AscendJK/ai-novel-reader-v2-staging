@@ -87,6 +87,9 @@ export type CloudErrorKind =
   | "not_owner"
   | "not_found"
   | "table_missing"
+  | "bucket_missing"
+  | "policy_missing"
+  | "object_exists"
   | "bad_credentials"
   | "illegal_char"
   | "server"
@@ -99,6 +102,9 @@ export const CLOUD_ERROR_TEXT: Record<CloudErrorKind, string> = {
   not_owner: "那不是你的文件（云端拒绝了这次访问）",
   not_found: "云端没有这个文件",
   table_missing: "云端书库那张表还没建（云端说找不到 cloud_books）——先在那朵云的数据库里跑一次建表 SQL",
+  bucket_missing: "云端那只装原文的桶还没建（云端说找不到 library）——先在那朵云的存储里建一只私有桶叫 library",
+  policy_missing: "云端不许这次写入（表或桶的行级安全策略还没配）——建库那份 SQL 里的四条策略要一起跑，少一条 for update 第二次写就被挡",
+  object_exists: "云端已经有这一份原文了（路径同一个）",
   bad_credentials: "邮箱或密码不对（云端账号由管理员在控制台创建，应用里没有注册入口）",
   illegal_char: "那一格里有浏览器发不出去的字符：地址与 key 只能用半角 ASCII，中文与全角空格不行",
   server: "云端回了一个没认出来的错",
@@ -132,12 +138,20 @@ export function classifyCloudResponse(status: number, bodyText: string, hadSessi
     return hadSession ? "key_bad" : "not_signed_in";
   }
   if (status === 400 || status === 403) {
+    // ⚠ 顺序有讲究：`NoSuchBucket` 那句正文里就带 "Bucket not found"，
+    //   先判 `not found` 会把"桶还没建"报成"没有这个文件"（同 §22 那条坑：一格实话被另一格吃掉）
+    if (body.includes("nosuchbucket") || body.includes("bucket not found")) return "bucket_missing";
     if (body.includes("not found") || body.includes("nosuchkey")) return "not_found";
-    // ⚠ 实测：「没登录去读」与「别人去读你的文件」云商家回的是**同一句** `Access denied`
-    //   （`docs/云端书库方案.md` §10.9：匿名读 400 AccessDenied、B 读 A 的 400 AccessDenied）。
-    //   所以这一格只能靠"我这侧到底有没有会话"分开——这是客户端唯一知道的事实。
     if (!hadSession) return "not_signed_in";
-    if (body.includes("access denied") || body.includes("accessdenied") || body.includes("row-level security")) return "not_owner";
+    // 写这一格的真读数我们只量到"第二次上传被 403 挡"，**正文原话没逐字抄回来**（§10.4），
+    // 所以这里认三种线索而不是死比一句：认不出来一律归 `server`，宁可少说一句实话也不编一句。
+    if (body.includes("row-level security") || body.includes("row level security") || body.includes("policies") || body.includes("violates")) return "policy_missing";
+    if (body.includes("access denied") || body.includes("accessdenied")) return "not_owner";
+    return "server";
+  }
+  // 同路径重复创建：㉕-A 那一格在**写之前**判，走到这一步说明对象已经在了＝目的达成，不是失败
+  if (status === 409) {
+    if (body.includes("already exists") || body.includes("duplicate")) return "object_exists";
     return "server";
   }
   if (status === 404) {
@@ -278,4 +292,254 @@ export async function probeCloud(cfg: CloudConfig, session: CloudSession | null,
     const answered = kind !== "offline" && kind !== "illegal_char";
     return { reachable: answered, signedIn: !!session && kind !== "not_signed_in", readable: false, rows: 0, error: kind };
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 写腿（P2，口径 ㉔-A／㉕-A／㉖-A／㉗-A）。这五只手是**只有** `write.ts` 会调的原语：
+// 编排（幂等、pending、配额）不放在这一层，免得"打公网的一层"里混进本机决策。
+//
+// 成功判据一律断言**载荷**，不写"没抛错就算成"（坑账 81／85：外部接口回 OK、
+// 甚至回 `error:null`，都可能什么都没落到那一行）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 上传／删除这类要把整本字节搬出去的请求，不能用列目录那 15 秒的表——21 MB 在 3.3 MB/s 上就要 7 秒 */
+export const CLOUD_WRITE_TIMEOUT_MS = 300_000;
+
+/** 要往 `cloud_books` 写的那一行（字段名就是 §4.1 那张表的列名，不另造一套话） */
+export interface CloudBookWriteRow {
+  content_hash: string;
+  title: string;
+  author?: string | null;
+  file_name: string;
+  file_format: string;
+  size_bytes: number;
+  storage_path: string;
+  total_chars?: number | null;
+  chapter_count?: number | null;
+  status?: string;
+}
+
+/** 只依赖 `fetch` 与 `AbortSignal.timeout` 的那点公共形状，测试里换成假云 */
+interface WriteDeps {
+  cloudFetch?: CloudFetch;
+  timeoutMs?: number;
+}
+
+/**
+ * 按 `content_hash` 问云端有没有这一本（㉕-A 的幂等问话）。
+ *
+ * RLS 只回自己的行，所以"有"＝**这个人**云上已经有这一本；别人传过同一本不算。
+ * 表还没建／没登录这类红照原样抛（`table_missing` 那格是 §22 真云实测的形状）。
+ */
+export async function findCloudBookByHash(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  contentHash: string,
+  deps: WriteDeps = {},
+): Promise<CloudListRow | null> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+  const query = `select=*&content_hash=eq.${encodeURIComponent(contentHash)}&limit=1`;
+  let res: Response;
+  try {
+    res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_BOOKS, query), { headers: cloudHeaders(cfg, session), signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) throw new CloudError(classifyCloudResponse(res.status, text, !!session), res.status, text);
+  let rows: unknown;
+  try {
+    rows = JSON.parse(text || "[]");
+  } catch {
+    throw new CloudError("server", res.status, text);
+  }
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return rows[0] as CloudListRow;
+}
+
+/**
+ * 传原文字节。**幂等靠 `content_hash` 当路径**（§4.2：`novels/<hash>.<ext>`），
+ * 所以同路径第二次创建（409）不是失败而是"已经在那儿了"——返回值把这两格分开说。
+ */
+export async function putCloudObject(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  storagePath: string,
+  bytes: Uint8Array,
+  deps: WriteDeps = {},
+): Promise<"uploaded" | "already_there"> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = CLOUD_WRITE_TIMEOUT_MS } = deps;
+  let res: Response;
+  try {
+    res = await cloudFetch(objectUrl(baseUrl, storagePath), {
+      method: "POST",
+      // 带 body 的请求才许写 Content-Type（§10.9：无 body 还带 JSON 头会 400 `Body cannot be empty`）；
+      // 原文一律按**二进制**送，txt 也不当文本——一次字符转换就会把 epub 打死。
+      headers: cloudHeaders(cfg, session, { "Content-Type": "application/octet-stream" }),
+      body: bytes as unknown as BodyInit,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    const kind = classifyCloudResponse(res.status, text, !!session);
+    if (kind === "object_exists") return "already_there";
+    throw new CloudError(kind, res.status, text);
+  }
+  // 载荷校一把：云端报回来的对象名要指到我们送上去的那个对象。认不出它给的是哪一格字段时**不强判**
+  // （这一发的成功正文只在临时策略那一次跑过，没逐字段抄下来——宁可少判也不瞎判）。
+  // 只比**末段**（`<hash>.<ext>`）：桶名前缀各家写法不同，而末段带着幂等锚，才是这一格要的东西。
+  const keyField = /"(?:key|path|name)"\s*:\s*"([^"]+)"/i.exec(text)?.[1];
+  const baseName = storagePath.split("/").pop() ?? storagePath;
+  if (keyField && !keyField.includes(baseName)) {
+    throw new CloudError("server", res.status, `云端回的对象与送上去的不是同一本：${keyField}`);
+  }
+  return "uploaded";
+}
+
+/**
+ * 写／更新目录那一行。**按主键 `content_hash` 去重**（PostgREST 的 `on_conflict`＋
+ * `resolution=merge-duplicates`），并把那一行**要回来**逐字段核对——
+ * 「回了 200」与「那一行长在那儿」是两件事（坑 81）。
+ */
+export async function upsertCloudBook(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  row: CloudBookWriteRow,
+  deps: WriteDeps = {},
+): Promise<CloudListRow> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+  let res: Response;
+  try {
+    res = await cloudFetch(`${restUrl(baseUrl, CLOUD_TABLE_BOOKS, `on_conflict=${encodeURIComponent("content_hash")}`)}`, {
+      method: "POST",
+      headers: cloudHeaders(cfg, session, {
+        "Content-Type": "application/json",
+        Prefer: "resolution=merge-duplicates,return=representation",
+      }),
+      body: JSON.stringify(row),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) throw new CloudError(classifyCloudResponse(res.status, text, !!session), res.status, text);
+  let rows: unknown;
+  try {
+    rows = JSON.parse(text || "[]");
+  } catch {
+    throw new CloudError("server", res.status, text);
+  }
+  const written = Array.isArray(rows) ? (rows as CloudListRow[]).find((r) => r.content_hash === row.content_hash) : undefined;
+  if (!written) throw new CloudError("server", res.status, `云端没把那一行还回来（写了 ${row.content_hash} 却说没有）：${text.slice(0, 200)}`);
+  if (written.storage_path !== row.storage_path) {
+    throw new CloudError("server", res.status, `云端那一行的对象路径与送上去的不一致：${written.storage_path}`);
+  }
+  return written;
+}
+
+/** 云端这一个人已经占的原文字节（配额闸用）。表里**所有**状态都算——下架的书照样占存储 */
+export async function fetchCloudUsageBytes(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  deps: WriteDeps = {},
+): Promise<{ usedBytes: number; rows: number }> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+  let res: Response;
+  try {
+    res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_BOOKS, "select=size_bytes"), { headers: cloudHeaders(cfg, session), signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) throw new CloudError(classifyCloudResponse(res.status, text, !!session), res.status, text);
+  let rows: unknown;
+  try {
+    rows = JSON.parse(text || "[]");
+  } catch {
+    throw new CloudError("server", res.status, text);
+  }
+  if (!Array.isArray(rows)) throw new CloudError("server", res.status, text);
+  const list = rows as Array<{ size_bytes?: number | string | null }>;
+  return { usedBytes: list.reduce((sum, r) => sum + (Number(r.size_bytes) || 0), 0), rows: list.length };
+}
+
+/** 先删对象再删行（§7 那句"两种失败代价不对称"）。对象已经不在了＝目的达成，要如实带回来 */
+export async function deleteCloudObject(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  storagePath: string,
+  deps: WriteDeps = {},
+): Promise<"deleted" | "already_gone"> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 60_000 } = deps;
+  let res: Response;
+  try {
+    res = await cloudFetch(objectUrl(baseUrl, storagePath), {
+      method: "DELETE",
+      headers: cloudHeaders(cfg, session),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+  const text = await res.text().catch(() => "");
+  if (res.ok) return "deleted";
+  const kind = classifyCloudResponse(res.status, text, !!session);
+  if (kind === "not_found") return "already_gone";
+  throw new CloudError(kind, res.status, text);
+}
+
+/** 删目录那一行。云端把删掉的行还回来；还回来是空的＝那行本来就不在 */
+export async function deleteCloudBookRow(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  contentHash: string,
+  deps: WriteDeps = {},
+): Promise<"deleted" | "already_gone"> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+  let res: Response;
+  try {
+    res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_BOOKS, `content_hash=eq.${encodeURIComponent(contentHash)}`), {
+      method: "DELETE",
+      headers: cloudHeaders(cfg, session, { Prefer: "return=representation" }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    const kind = classifyCloudResponse(res.status, text, !!session);
+    if (kind === "not_found") return "already_gone";
+    throw new CloudError(kind, res.status, text);
+  }
+  let rows: unknown;
+  try {
+    rows = JSON.parse(text || "[]");
+  } catch {
+    return "already_gone";
+  }
+  const gone = Array.isArray(rows) ? rows.filter((r) => (r as CloudListRow)?.content_hash === contentHash).length > 0 : false;
+  return gone ? "deleted" : "already_gone";
 }

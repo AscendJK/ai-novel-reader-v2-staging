@@ -52,7 +52,9 @@ export async function stubCloud(page: Page, opts: FakeCloudOptions = {}): Promis
     const res = await cloud.fetchImpl(req.url(), {
       method: req.method(),
       headers: await req.allHeaders(),
-      body: req.postData() ?? undefined,
+      // 用 **Buffer** 而不是 `postData()`：写腿传上去的是原文字节（epub 是二进制），
+      // 按字符串接会先过一次字符解码——那副"看着像文本"的样子正好是坑 79 那一族
+      body: (req.postDataBuffer() as unknown as BodyInit) ?? undefined,
     });
     const headers: Record<string, string> = { "Cross-Origin-Resource-Policy": "cross-origin" };
     res.headers.forEach((value, name) => { headers[name] = value; });

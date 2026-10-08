@@ -36,11 +36,11 @@ export function isLoggedIn(): boolean {
  * （`server/sync-handler.js` 与 `server/database.js` 的 `SENSITIVE_PREFIXES`：
  * 客户端就算误传上来也不入库、不下发）。
  *
- * `cloud-*` 那两枚是云端书库的项目地址＋云账号会话（口径 ㉓：地址与钥匙一律由使用者
- * 自己在界面上填）。云会话里是能读走那个人全部藏书的令牌，把它同步到别人的后端
- * 等于把自己的书库交给那台机器——比 AI 厂商钥匙泄漏更直接。
+ * `cloud-*` 那三枚是云端书库的项目地址＋云账号会话＋还没上云的那几本（口径 ㉓：地址与钥匙一律
+ * 由使用者自己在界面上填）。云会话里是能读走那个人全部藏书令牌；`cloud-pending:` 里是**书名**
+ * 与为什么没传上去——它跟着人走，同步到别人后端上就成了"这台机器知道我叫什么、我有哪些书"。
  */
 export function isSensitiveSettingKey(key: string): boolean {
   return key.startsWith("api-providers") || key.startsWith("api-active-provider")
-    || key.startsWith("cloud-config") || key.startsWith("cloud-auth");
+    || key.startsWith("cloud-config") || key.startsWith("cloud-auth") || key.startsWith("cloud-pending");
 }

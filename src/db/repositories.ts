@@ -769,6 +769,8 @@ export async function deleteUserData(username: string) {
       sharedDB.settings.delete(`api-active-provider:${username}`),
       sharedDB.settings.delete(`cloud-config:${username}`),
       sharedDB.settings.delete(`cloud-auth:${username}`),
+      // 还没上云的那几本的账（原文字节在本用户库里，跟着 `deleteUserDB` 一整库消失）
+      sharedDB.settings.delete(`cloud-pending:${username}`),
     ]);
   } catch (e) { console.warn("[deleteUserData] 删除钥匙类配置失败:", e); }
 
@@ -787,7 +789,7 @@ export async function deleteUserData(username: string) {
  * 静默覆盖等于毁掉一边，宁可留一份看得见的残留。
  */
 export async function renameUserScopedSettings(oldUsername: string, newUsername: string): Promise<number> {
-  const prefixes = ["api-providers:", "api-active-provider:", "cloud-config:", "cloud-auth:"];
+  const prefixes = ["api-providers:", "api-active-provider:", "cloud-config:", "cloud-auth:", "cloud-pending:"];
   let moved = 0;
   for (const prefix of prefixes) {
     const from = prefix + oldUsername;
