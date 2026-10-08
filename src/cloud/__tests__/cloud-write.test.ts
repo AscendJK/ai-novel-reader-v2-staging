@@ -301,7 +301,7 @@ describe("判据 5｜㉗-A：删本机不碰云端；云端删除是单独一枚
     expect(outcome.detail).toContain("目录那一行还在");
   });
 
-  it("同路径重复创建（云端回 409）不算失败：那是「已经在那儿了」", async () => {
+  it("同路径重复创建不算失败：真云把 409 写在正文里、HTTP 回 400（§26），那一句是「已经在那儿了」", async () => {
     const bytes = new TextEncoder().encode(BODY_A);
     const path = `novels/${hashOf(BODY_A)}.txt`;
     expect(await putCloudObject(cfg, session, path, bytes, { cloudFetch: fake.fetchImpl })).toBe("uploaded");

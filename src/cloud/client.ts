@@ -145,6 +145,13 @@ export function classifyCloudResponse(status: number, bodyText: string, hadSessi
     return hadSession ? "key_bad" : "not_signed_in";
   }
   if (status === 400 || status === 403) {
+    // 2026-10-09 制作人真云实测（文档 §26）：同路径第二次上传回的是 **HTTP 400**，409 只写在正文里
+    // （`{"statusCode":"409","error":"Duplicate","message":"The resource already exists","code":"KeyAlreadyExists"}`）。
+    // 只看 HTTP 码的话这一发一路掉到底，界面会说「云端回了一个没认出来的错」并把这本记成待传红账——
+    // 可它根本不是失败：**那份原文已经在云上了**。
+    // 认的是正文里那两句原话（`The resource already exists`／`KeyAlreadyExists`），不认 `statusCode:"409"`
+    // 那种内层码：正文是云商家自己写的文本，拿字符串抠 JSON 会跟着对方的序列化改动一起碎。
+    if (body.includes("already exists") || body.includes("keyalreadyexists")) return "object_exists";
     // ⚠ 顺序有讲究：`NoSuchBucket` 那句正文里就带 "Bucket not found"，
     //   先判 `not found` 会把"桶还没建"报成"没有这个文件"（同 §22 那条坑：一格实话被另一格吃掉）
     if (body.includes("nosuchbucket") || body.includes("bucket not found")) return "bucket_missing";

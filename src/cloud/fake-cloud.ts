@@ -11,8 +11,12 @@
  * （`docs/云端书库方案.md` §10.9 与 §22）：无会话读表 401 `permission denied`、
  * 无会话读文件 400 `AccessDenied`、key 错 401 `Invalid API key`、没表 404 `PGRST205`、
  * 没桶 400 `NoSuchBucket`、没书 200 `[]`。**形状不对，判据就会绿在该改的那一侧。**
- * 少数形状没在真云量到过（同路径第二次上传的 409、写被策略挡住的 403 正文），
- * 下面逐处标了「未实测」——它们只用来驱动我们自己那一格红，别当厂商原话引用。
+ * 少数形状一直没实测到，2026-10-09 拿制作人的云＋真账号补齐了两形（文档 §26）：
+ * 同路径第二次上传回的是 **HTTP 400、409 只写在正文里**（旧形状写成 409，判据就绿在了该改的那一侧）；
+ * 写行被策略挡回 **403 `new row violates row-level security policy`**，与下面那句原话逐字一致。
+ * 仍然没实测到的只剩一格：**别人那枚账号读我的对象**回什么（手边只有一枚账号），
+ * 所以下面「无会话读文件」那一形照 10-08 的读数写着 `AccessDenied`——同一天量到同一路径**带 apikey 不带会话**
+ * 回的是 400 `NoSuchKey`，但产品那一发前面有 `getLiveSession` 挡着，走不到这一格，改它要单独定（§26）。
  */
 
 import type { CloudFetch } from "./client";
@@ -309,9 +313,10 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
         if (live.uploadDelayMs) await sleep(live.uploadDelayMs);
         if (live.writeForbidden) return deniedByPolicy();
         if (live.uploadFails) return json(live.uploadFails.status, live.uploadFails.body ?? { message: "上传没成" });
-        // 同路径第二次创建：形状**未实测**（我们只在临时策略那一次跑过第一次上传）
+        // 同路径第二次创建。**2026-10-09 制作人真云实测**（文档 §26）：HTTP 是 **400**，409 只写在正文里。
+        // 旧形状写成 HTTP 409，判据就绿在了该改的那一侧（坑 85 同族：桩的形状不对，红落在错误的一边）。
         if (objects.has(storagePath)) {
-          return json(409, { statusCode: "409", error: "Duplicate", message: "The resource already exists", code: "Duplicate" });
+          return json(400, { statusCode: "409", error: "Duplicate", message: "The resource already exists", code: "KeyAlreadyExists" });
         }
         objects.set(storagePath, await bytesOfBody(init?.body));
         return json(200, { Id: `fake-${storagePath.length}`, Key: `library/${storagePath}`, Path: `library/${storagePath}` });

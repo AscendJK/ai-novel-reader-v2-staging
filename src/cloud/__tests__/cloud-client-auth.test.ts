@@ -354,3 +354,31 @@ describe("表在、但登录角色没被授权（真云实测 401 42501，见文
     expect(probe.error).toBe("grant_missing");
   });
 });
+
+describe("同路径第二次上传：真云回的是 400，409 只在正文里（见文档 §26）", () => {
+  // 2026-10-09 拿制作人的云＋真账号打回来的原话，逐字照抄
+  const REAL_DUP = '{"statusCode":"409","error":"Duplicate","message":"The resource already exists","code":"KeyAlreadyExists"}';
+  // 同一支里挨着的另外三句真原话：新条款排在最前，不许把它们任何一句吃掉
+  const REAL_RLS_DENY = '{"code":"42501","details":null,"hint":null,"message":"new row violates row-level security policy for table \\"cloud_books\\""}';
+  const NO_BUCKET = '{"statusCode":"404","error":"not_found","message":"Bucket not found","code":"NoSuchBucket"}';
+  const NO_OBJECT = '{"statusCode":"404","error":"not_found","message":"Object not found","code":"NoSuchKey"}';
+
+  it("HTTP 400 里写着「already exists」→ 落「云端已经有这一份原文」那一格", () => {
+    expect(classifyCloudResponse(400, REAL_DUP, true)).toBe("object_exists");
+  });
+
+  it("对照臂：商家哪天把它挪到真 409 状态码，也还是同一格实话", () => {
+    expect(classifyCloudResponse(409, REAL_DUP, true)).toBe("object_exists");
+  });
+
+  it("挨着那三句都归自己那一格：策略挡的 403、没桶、没对象各说各的", () => {
+    expect(classifyCloudResponse(403, REAL_RLS_DENY, true)).toBe("policy_missing");
+    expect(classifyCloudResponse(400, NO_BUCKET, true)).toBe("bucket_missing");
+    expect(classifyCloudResponse(400, NO_OBJECT, true)).toBe("not_found");
+  });
+
+  it("那句话要说「已经有这一份原文」，不许再说「没认出这个错」", () => {
+    expect(CLOUD_ERROR_TEXT.object_exists).toContain("已经有这一份原文");
+    expect(CLOUD_ERROR_TEXT.object_exists).not.toContain("没认出来");
+  });
+});
