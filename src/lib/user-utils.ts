@@ -29,13 +29,18 @@ export function isLoggedIn(): boolean {
 }
 
 /**
- * 会决定"AI 请求发去哪、用谁的额度"的设置键。
+ * 会决定"请求发去哪、用谁的额度、以谁的身份读"的设置键。
  *
- * 导出口（不带出去）、备份导入口与服务器下行口（不收进来）三处共用这一条判断——
+ * 导出口（不带出去）、备份导入口（不收进来）与服务器下行口（不收进来）三处共用这一条判断——
  * 只在一头设防等于承认"key 仅存浏览器"是单向的规则。后端有同名镜像
  * （`server/sync-handler.js` 与 `server/database.js` 的 `SENSITIVE_PREFIXES`：
  * 客户端就算误传上来也不入库、不下发）。
+ *
+ * `cloud-*` 那两枚是云端书库的项目地址＋云账号会话（口径 ㉓：地址与钥匙一律由使用者
+ * 自己在界面上填）。云会话里是能读走那个人全部藏书的令牌，把它同步到别人的后端
+ * 等于把自己的书库交给那台机器——比 AI 厂商钥匙泄漏更直接。
  */
 export function isSensitiveSettingKey(key: string): boolean {
-  return key.startsWith("api-providers") || key.startsWith("api-active-provider");
+  return key.startsWith("api-providers") || key.startsWith("api-active-provider")
+    || key.startsWith("cloud-config") || key.startsWith("cloud-auth");
 }

@@ -199,9 +199,12 @@ try {
     settings: {
       "theme:bob": "dark",
       "api-providers:bob": [{ name: "外来", apiKey: "sk-evil", baseUrl: "https://attacker.invalid/v1" }],
+      // 云端那两枚同一规则：项目地址＋**能读走那个人全部藏书的会话令牌**，都不许落到别人的机器上
+      "cloud-config:bob": { baseUrl: "https://someone-elses-project.invalid", publishableKey: "pk-evil" },
+      "cloud-auth:bob": { accessToken: "fake-access", refreshToken: "fake-refresh", expiresAt: 0, userSub: "sub-evil" },
     },
   });
-  check("push 里混着 API 配置时不整次失败（它只是不许进库，不是坏载荷）", evil.status === 200, `status=${evil.status}`);
+  check("push 里混着钥匙类配置时不整次失败（它只是不许进库，不是坏载荷）", evil.status === 200, `status=${evil.status}`);
   // 直接查临时库，而不是只看回包：回传侧另有一道同职的过滤（database.js 那支
   // SENSITIVE_PREFIXES），两道闸只摘一道照样全绿——这一刀实测过，33/33 一句都不红。
   const rowsInDb = (like) => {
@@ -211,28 +214,33 @@ try {
     } finally { s.close(); }
   };
   check("push 里那把钥匙没落进服务端库（入库侧那道闸门单独判，不受回传侧遮蔽）",
-    rowsInDb("api-providers%") === 0 && rowsInDb("api-active-provider%") === 0,
-    `api-providers=${rowsInDb("api-providers%")} 行 / api-active-provider=${rowsInDb("api-active-provider%")} 行`);
+    rowsInDb("api-providers%") === 0 && rowsInDb("api-active-provider%") === 0
+      && rowsInDb("cloud-config%") === 0 && rowsInDb("cloud-auth%") === 0,
+    `api-providers=${rowsInDb("api-providers%")} / api-active-provider=${rowsInDb("api-active-provider%")} / cloud-config=${rowsInDb("cloud-config%")} / cloud-auth=${rowsInDb("cloud-auth%")} 行`);
   check("同一包里正常的设置确实入了库（闸门不许写成「什么都不存」）",
     rowsInDb("theme%") === 1, `theme=${rowsInDb("theme%")} 行`);
   const pulled = await register("bob", "c-bob-pull");
   const got = pulled.json?.data?.settings ?? {};
-  check("API 配置即使被硬推也不入库：回包里不许出现",
-    !Object.keys(got).some((k) => k.startsWith("api-providers") || k.startsWith("api-active-provider")),
+  check("钥匙类配置即使被硬推也不入库：回包里不许出现（云那两枚与 API 那两枚同一判据）",
+    !Object.keys(got).some((k) => k.startsWith("api-providers") || k.startsWith("api-active-provider")
+      || k.startsWith("cloud-config") || k.startsWith("cloud-auth")),
     `settings=${JSON.stringify(Object.keys(got))}`);
   check("同一包里正常的设置照常入库并回传（闸门不许顺带吃掉用户数据）",
     got["theme:bob"] === "dark", `theme=${JSON.stringify(got["theme:bob"])}`);
 
   const legacyKey = "api-providers:legacy-bob";
+  const legacyCloudKey = "cloud-auth:legacy-bob";
   const sqlite = new Database(path.join(workDir, "novels.db"));
   sqlite.pragma("busy_timeout = 3000");
   sqlite.prepare("INSERT OR REPLACE INTO user_settings (username, key, value) VALUES (?, ?, ?)")
     .run("bob", legacyKey, JSON.stringify([{ name: "旧数据", apiKey: "sk-legacy" }]));
+  sqlite.prepare("INSERT OR REPLACE INTO user_settings (username, key, value) VALUES (?, ?, ?)")
+    .run("bob", legacyCloudKey, JSON.stringify({ accessToken: "legacy-access", refreshToken: "legacy-refresh" }));
   sqlite.close();
   const pulled2 = await register("bob", "c-bob-pull2");
   const got2 = pulled2.json?.data?.settings ?? {};
-  check("库里已经躺着 API 配置时回传侧要挡住（尾巴是别人的用户名也照样拦）",
-    !(legacyKey in got2), `settings=${JSON.stringify(Object.keys(got2))}`);
+  check("库里已经躺着钥匙类配置时回传侧要挡住（尾巴是别人的用户名也照样拦，云那一枚同判据）",
+    !(legacyKey in got2) && !(legacyCloudKey in got2), `settings=${JSON.stringify(Object.keys(got2))}`);
   check("回传侧过滤之后其余设置仍照常下发（不许因为一行脏数据就整包空掉）",
     got2["theme:bob"] === "dark", `settings=${JSON.stringify(Object.keys(got2))}`);
 } catch (e) {

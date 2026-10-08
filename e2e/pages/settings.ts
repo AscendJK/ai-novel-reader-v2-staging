@@ -9,7 +9,9 @@ import { openApp, sel } from "./app";
  */
 export const settings = (page: Page) => ({
   add: page.getByRole("button", { name: "添加 API" }),
-  save: page.getByRole("button", { name: "保存" }),
+  // `exact` 是被云端那块逼出来的：`getByRole(name)` 默认按**子串**匹配，设置屏现在多了
+  // 「保存地址与钥匙」那一枚，不加 exact 就是 strict mode violation（实测一次砸红 56 条）。
+  save: page.getByRole("button", { name: "保存", exact: true }),
   name: page.locator("#api-name"),
   key: page.locator("#api-key"),
   baseUrl: page.locator("#api-baseurl"),

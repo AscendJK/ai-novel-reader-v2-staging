@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, useEffect, useMemo } from "react";
-import { Upload, BookOpen, FolderOpen, FileText, Search } from "lucide-react";
+import { Upload, BookOpen, Cloud, FolderOpen, FileText, Search } from "lucide-react";
 import { useFileParser } from "@/hooks/useFileParser";
 import { useNovelStore, getLastOpenedTimes } from "@/stores/novel-store";
 import { loadAllNovelMeta, deleteNovel, loadNovel } from "@/db/repositories";
@@ -34,6 +34,17 @@ import { onCacheEviction } from "@/rag/rag-cache-utils";
 import { enqueuePendingLeave, clearPendingLeave } from "@/sync/pending-leave";
 import { NovelBuildWindow } from "@/components/common/NovelBuildWindow";
 import { NovelCard } from "./NovelCard";
+import {
+  CloudError,
+  CLOUD_ERROR_TEXT,
+  cloudFileFromDownload,
+  cloudObjectName,
+  fetchCloudObject,
+  listCloudBooks,
+  type CloudConfig,
+  type CloudListRow,
+} from "@/cloud/client";
+import { getLiveSession, loadCloudConfig, loadCloudSession } from "@/cloud/auth";
 import type { NovelMeta } from "@/parsers/types";
 
 /**
@@ -97,6 +108,40 @@ export function BookSelect() {
   const [folderAck, setFolderAck] = useState(false);
   /** 取消之后的回执（"这一批我没导"也得在界面说一声，别让人以为还在跑） */
   const [notice, setNotice] = useState<string | null>(null);
+
+  /**
+   * 云端书库那一档（口径 ㉒：整块可选）。这一组状态**只读本机**：
+   * `cloudCfg`／`cloudSignedIn` 来自 IndexedDB，读它们不发任何请求。
+   * 真正会打公网的只有 `scanCloud` 与 `handleCloudImport` 两只手，两边都在最前面查开关。
+   */
+  const [cloudCfg, setCloudCfg] = useState<CloudConfig | null>(null);
+  const [cloudSignedIn, setCloudSignedIn] = useState(false);
+  const [cloudBooks, setCloudBooks] = useState<CloudListRow[]>([]);
+  const [cloudScanned, setCloudScanned] = useState(false);
+  const [cloudListing, setCloudListing] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudPulling, setCloudPulling] = useState<string | null>(null);
+  /** 「这一本书架上已经有了，我没重复导」——回执留在云端这一段里，别甩到页面顶上 */
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
+
+  /**
+   * 挂载只读本机：配置与会话都从 `sharedDB.settings` 拿，**这一趟一发请求都不许往外走**
+   * （口径 ⑩／㉒，判据 §19-D-2）。所以这里用 `loadCloudSession`（纯本机）而不是
+   * `getLiveSession`——后者在临近过期时会真发一发 refresh，那属于"用户点了读取"之后才该发生的事。
+   */
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const cfg = await loadCloudConfig();
+      if (!alive) return;
+      setCloudCfg(cfg);
+      if (cfg.enabled === true) {
+        const session = await loadCloudSession();
+        if (alive) setCloudSignedIn(!!session);
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
 
   // 订阅构建状态变化，触发重渲染
   const builds = useBuildStore((state) => state.builds);
@@ -398,6 +443,85 @@ export function BookSelect() {
     finally { setJoiningId(null); }
   }, [addNovel]);
 
+  /**
+   * 列一次云端目录。**两道闸都在最前面**（口径 ⑩／㉒）：总开关没开就直接返回；
+   * 开了但本机没有会话，也**不发那一发列目录请求**——真云上那一发是 401／400
+   * （`docs/云端书库方案.md` §10.9），不发比发了再报错更对，也更省一次公网。
+   */
+  const scanCloud = useCallback(async () => {
+    if (cloudCfg?.enabled !== true) return;
+    setCloudListing(true);
+    setCloudError(null);
+    setCloudNotice(null);
+    try {
+      const live = await getLiveSession(cloudCfg);
+      if (!live.ok) {
+        setCloudSignedIn(false);
+        setCloudBooks([]);
+        setCloudScanned(false);
+        setCloudError(CLOUD_ERROR_TEXT[live.kind]);
+        return;
+      }
+      setCloudSignedIn(true);
+      setCloudBooks(await listCloudBooks(cloudCfg, live.session));
+      setCloudScanned(true);
+    } catch (e) {
+      const kind = e instanceof CloudError ? e.kind : "server";
+      // 会话过期这一格必须停在"要重新登录"，不许静默自旋（判据 §19-D-6）
+      if (kind === "not_signed_in") setCloudSignedIn(false);
+      setCloudBooks([]);
+      setCloudScanned(false);
+      setCloudError(CLOUD_ERROR_TEXT[kind]);
+    } finally {
+      setCloudListing(false);
+    }
+  }, [cloudCfg]);
+
+  /**
+   * 读腿：云端字节 → `File` → 现有 `parseFile`。**这是唯一一条入库路**，
+   * 不在这里另起一套落库/建章节的手（判据 §19-D-5；`cloudFileFromDownload` 是那座桥）。
+   */
+  const handleCloudImport = useCallback(async (row: CloudListRow) => {
+    if (cloudCfg?.enabled !== true) return;
+    setCloudPulling(row.content_hash);
+    setCloudError(null);
+    setCloudNotice(null);
+    try {
+      const live = await getLiveSession(cloudCfg);
+      if (!live.ok) {
+        setCloudSignedIn(false);
+        setCloudError(CLOUD_ERROR_TEXT[live.kind]);
+        return;
+      }
+      const name = cloudObjectName(row);
+      const existing = await loadAllNovelMeta();
+      if (existing.some((n) => n.fileName === name)) {
+        setCloudNotice(`《${row.title}》书架上已经有同名的一本，这次没再下载`);
+        return;
+      }
+      const blob = await fetchCloudObject(cloudCfg, live.session, row.storage_path);
+      const novel = await parseFile(cloudFileFromDownload(row, blob), { encoding: txtEncoding });
+      if (!novel) {
+        // 原因在 parseFile 自己那份 error 里，这里只补"这本没上架"这一句事实，不编原因
+        setCloudError(`《${row.title}》没解析出正文，书架上没加这本`);
+        return;
+      }
+      setSavedNovels((prev) => {
+        const meta: NovelMeta = {
+          id: novel.id, title: novel.title, author: novel.author,
+          fileName: novel.fileName, fileFormat: novel.fileFormat,
+          totalChars: novel.totalChars, chapterCount: novel.chapterCount,
+          createdAt: novel.createdAt, updatedAt: novel.updatedAt,
+        };
+        return [meta, ...prev.filter((n) => n.id !== meta.id)];
+      });
+      setCloudNotice(`已从云端导入《${novel.title}》：${novel.chapterCount} 章`);
+    } catch (e) {
+      setCloudError(CLOUD_ERROR_TEXT[e instanceof CloudError ? e.kind : "server"]);
+    } finally {
+      setCloudPulling(null);
+    }
+  }, [cloudCfg, parseFile, txtEncoding]);
   const processFiles = useCallback(
     async (files: File[]) => {
       const valid = files.filter(isNovelFile);
@@ -852,6 +976,80 @@ export function BookSelect() {
             </>
           )}
         </div>
+
+        {/*
+          云端书库（口径 ㉒：整块可选）。**总开关关着时这一段压根不进 DOM**——
+          不用云的人不该被多问一句；"开了未登录"与"开了已登录"各有各的读数（判据 §19-D-3）。
+        */}
+        {cloudCfg?.enabled === true && (
+          <div className="space-y-4 mt-8" data-cloud-state={cloudSignedIn ? "on-signed-in" : "on-signed-out"}>
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold flex items-center gap-2 text-muted-foreground">
+                <Cloud className="h-5 w-5" />云端书库
+              </h2>
+              <Button variant="outline" size="sm" id="cloud-scan" onClick={scanCloud} disabled={cloudListing || !cloudSignedIn}>
+                <Search className="h-4 w-4 mr-2" />
+                {cloudListing ? "读取中..." : cloudSignedIn ? (cloudScanned ? "重新读取" : "读取云端书库") : "请先登录云端"}
+              </Button>
+            </div>
+            {!cloudSignedIn && (
+              <p className="text-xs text-muted-foreground">
+                云端是可选的：现在没登录，这一段就不会去外面要任何东西。要用的话到「设置 → 云端书库」里填地址并登录。
+              </p>
+            )}
+            {cloudError && <p className="text-xs text-destructive" data-cloud-error>{cloudError}</p>}
+            {cloudNotice && <p className="text-xs text-muted-foreground" data-cloud-notice>{cloudNotice}</p>}
+            {cloudScanned && cloudBooks.length === 0 && !cloudError && (
+              <p className="text-sm text-muted-foreground text-center py-4">云端书库里还没有你的书</p>
+            )}
+            {cloudScanned && cloudBooks.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 md:gap-4" data-cloud-list>
+                {cloudBooks.map((book) => {
+                  const onShelf = savedNovels.some((n) => n.fileName === cloudObjectName(book));
+                  return (
+                    <Card key={book.content_hash} className="transition-all hover:shadow-md">
+                      <CardContent className="p-5">
+                        <div className="flex items-start gap-3 mb-3">
+                          <div className="w-10 h-14 rounded bg-muted flex items-center justify-center shrink-0">
+                            <FileText className="h-5 w-5 text-muted-foreground" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <h3 className="font-semibold truncate">《{book.title}》</h3>
+                            {book.author && <p className="text-xs text-muted-foreground">{book.author}</p>}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 mb-3">
+                          <Badge variant="secondary" className="text-xs">{(book.file_format ?? "txt").toUpperCase()}</Badge>
+                          {typeof book.chapter_count === "number" && (
+                            <Badge variant="secondary" className="text-xs">{book.chapter_count} 章</Badge>
+                          )}
+                          {typeof book.total_chars === "number" && (
+                            <Badge variant="secondary" className="text-xs">{formatCharCount(book.total_chars)}</Badge>
+                          )}
+                        </div>
+                        <div className="flex justify-end">
+                          {onShelf ? (
+                            <Badge variant="outline" className="text-xs text-muted-foreground">已在书架</Badge>
+                          ) : (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              data-cloud-pull={book.content_hash}
+                              onClick={() => handleCloudImport(book)}
+                              disabled={cloudPulling !== null}
+                            >
+                              {cloudPulling === book.content_hash ? "下载解析中..." : "加入书架"}
+                            </Button>
+                          )}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {savedNovels.length === 0 && !loading && (
           <div className="text-center py-8">

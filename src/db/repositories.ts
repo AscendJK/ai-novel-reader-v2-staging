@@ -762,13 +762,15 @@ export async function deleteUserData(username: string) {
     localStorage.removeItem(key);
   }
 
-  // 6. 删除 sharedDB 中用户的 API 配置
+  // 6. 删除 sharedDB 中用户的 API 配置与云端配置（会话令牌留在机器上＝下一个人能读走那个人的藏书）
   try {
     await Promise.all([
       sharedDB.settings.delete(`api-providers:${username}`),
       sharedDB.settings.delete(`api-active-provider:${username}`),
+      sharedDB.settings.delete(`cloud-config:${username}`),
+      sharedDB.settings.delete(`cloud-auth:${username}`),
     ]);
-  } catch (e) { console.warn("[deleteUserData] 删除 API 配置失败:", e); }
+  } catch (e) { console.warn("[deleteUserData] 删除钥匙类配置失败:", e); }
 
   // 7. 从本地用户列表移除
   removeLocalUser(username);
@@ -785,7 +787,7 @@ export async function deleteUserData(username: string) {
  * 静默覆盖等于毁掉一边，宁可留一份看得见的残留。
  */
 export async function renameUserScopedSettings(oldUsername: string, newUsername: string): Promise<number> {
-  const prefixes = ["api-providers:", "api-active-provider:"];
+  const prefixes = ["api-providers:", "api-active-provider:", "cloud-config:", "cloud-auth:"];
   let moved = 0;
   for (const prefix of prefixes) {
     const from = prefix + oldUsername;

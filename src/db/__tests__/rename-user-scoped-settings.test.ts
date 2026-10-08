@@ -92,6 +92,34 @@ describe("改名迁移 sharedDB 的按用户设置键", () => {
     expect((await readSetting(`api-providers:${OLD}`)).value).toEqual(PROVIDERS);
   });
 
+  /**
+   * 云端那两枚走同一只白名单：漏掉哪一枚，改名之后那个人就"云端没配过"了——
+   * 地址与钥匙只存本机（口径 ㉓），重新同步也拿不回来，症状与 #31 那笔旧账一模一样。
+   */
+  it("云端配置与云端会话也搬到新用户名下，值原样", async () => {
+    const cloudConfig = { baseUrl: "https://cloud.invalid", publishableKey: "pk-本机自填" };
+    const cloudSession = { accessToken: "a", refreshToken: "r", expiresAt: 123, userSub: "sub-1" };
+    await putSetting(`cloud-config:${OLD}`, cloudConfig);
+    await putSetting(`cloud-auth:${OLD}`, cloudSession);
+
+    const moved = await renameUserScopedSettings(OLD, NEW);
+
+    expect(moved).toBe(2);
+    expect(await readSetting(`cloud-config:${NEW}`)).toEqual({ exists: true, value: cloudConfig });
+    expect(await readSetting(`cloud-auth:${NEW}`)).toEqual({ exists: true, value: cloudSession });
+    expect((await readSetting(`cloud-config:${OLD}`)).exists).toBe(false);
+    expect((await readSetting(`cloud-auth:${OLD}`)).exists).toBe(false);
+  });
+
+  it("四枚一起搬时各算各的，谁也不把谁挤掉", async () => {
+    await putSetting(`api-providers:${OLD}`, PROVIDERS);
+    await putSetting(`api-active-provider:${OLD}`, "p1");
+    await putSetting(`cloud-config:${OLD}`, { baseUrl: "https://cloud.invalid", publishableKey: "pk" });
+    await putSetting(`cloud-auth:${OLD}`, { accessToken: "a", refreshToken: "r", expiresAt: 1, userSub: "s" });
+
+    expect(await renameUserScopedSettings(OLD, NEW)).toBe(4);
+  });
+
   it("旧用户名下什么都没有：不抛错，也不凭空造出记录", async () => {
     await expect(renameUserScopedSettings(OLD, NEW)).resolves.toBe(0);
     expect(await sharedDB.settings.count()).toBe(0);

@@ -1,0 +1,282 @@
+/**
+ * 云端客户端与会话层（方案 §19-D 的第 2、3、6 条落在这里，界面那一半在 e2e 档）。
+ *
+ * 三条「必须有红臂」的设计：
+ * - **未登录时不许发列目录那一发**：判据不看返回值，看假云**收到几发**（`fake.calls.length`）。
+ *   只看「回 401」也能绿，但那正是「开了云端却白打公网」的缺陷形状。
+ * - **续期只发一发**：假云把令牌判过期后，第二次调用必须改口说「要重新登录」，
+ *   而不是自旋重试（`fake.calls` 里那一发 `/auth/v1/token` 最多一条）。
+ * - **成功判据落在字节上**，不落在「没报错」上（坑账 85：`error:null` 也可能载荷为空）。
+ */
+import "fake-indexeddb/auto";
+import { describe, it, expect, beforeEach } from "vitest";
+import { sharedDB } from "@/db/database";
+import {
+  CloudError,
+  classifyCloudResponse,
+  cloudFileFromDownload,
+  cloudHeaders,
+  fetchCloudObject,
+  listCloudBooks,
+  normalizeCloudUrl,
+  probeCloud,
+  type CloudConfig,
+} from "../client";
+import {
+  clearCloudSession,
+  getLiveSession,
+  loadCloudConfig,
+  loadCloudSession,
+  saveCloudConfig,
+  saveCloudSession,
+  sessionFromTokenResponse,
+  signInCloud,
+} from "../auth";
+import { createFakeCloud, fakeBook, type FakeCloud } from "../fake-cloud";
+
+const EMAIL = "reader@example.org";
+const PASSWORD = "hunter2-hunter2";
+const BOOK_BODY = "第一章 起风了\n\n正文里有一个增补平面字符 😀 收尾。\n\n第二章 落雨了\n\n又一段正文。";
+
+let fake: FakeCloud;
+let cfg: CloudConfig;
+
+async function signIn(fakeCloud: FakeCloud, config: CloudConfig) {
+  const res = await signInCloud(config, EMAIL, PASSWORD, { cloudFetch: fakeCloud.fetchImpl });
+  if (!res.ok) throw new Error(`假云登录失败：${res.kind}`);
+  return res.session;
+}
+
+const liveSession = { accessToken: "t", refreshToken: "r", expiresAt: Date.now() + 60_000, userSub: "s" };
+
+beforeEach(async () => {
+  localStorage.removeItem("sync-username");
+  await sharedDB.settings.clear();
+  fake = createFakeCloud({ books: [fakeBook({ content_hash: "h1", title: "起风了", body: BOOK_BODY })] });
+  cfg = { baseUrl: fake.baseUrl, publishableKey: fake.key };
+});
+
+describe("㉓ 地址由用户填：规范化那一手", () => {
+  it("补协议、去尾斜杠，绝不补端口（补了就等于把请求打到不存在的端口，症状只是「连不上」）", () => {
+    expect(normalizeCloudUrl("cloud.invalid")).toBe("https://cloud.invalid");
+    expect(normalizeCloudUrl("https://cloud.invalid/")).toBe("https://cloud.invalid");
+    expect(normalizeCloudUrl("http://127.0.0.1:59999/cloud")).toBe("http://127.0.0.1:59999/cloud");
+    expect(normalizeCloudUrl("cloud.invalid")).not.toMatch(/:(5173|8443)$/);
+    expect(normalizeCloudUrl("   ")).toBe("");
+  });
+
+  it("发出去的 URL 完全由用户填的那格决定（换成别的地址，请求就打到别的地址）", async () => {
+    const urls: string[] = [];
+    const spy = async (input: string) => {
+      urls.push(String(input));
+      return new Response("[]", { status: 200 });
+    };
+    await listCloudBooks({ baseUrl: "https://other.invalid", publishableKey: "k" }, liveSession, { cloudFetch: spy });
+    expect(urls).toHaveLength(1);
+    expect(urls[0].startsWith("https://other.invalid/rest/v1/cloud_books?")).toBe(true);
+  });
+});
+
+describe("S2 隔离在客户端那一侧的形状：列目录", () => {
+  it("已登录 → 拿到自己那 1 行，字段按表里的列名落地", async () => {
+    const session = await signIn(fake, cfg);
+    const rows = await listCloudBooks(cfg, session, { cloudFetch: fake.fetchImpl });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].title).toBe("起风了");
+    expect(rows[0].storage_path).toBe("novels/h1.txt");
+    expect(rows[0].size_bytes).toBe(new TextEncoder().encode(BOOK_BODY).length);
+  });
+
+  it("没登录 → 分类成「云端还没登录」，不是「库里没书」", async () => {
+    await expect(listCloudBooks(cfg, null, { cloudFetch: fake.fetchImpl })).rejects.toMatchObject({ kind: "not_signed_in", status: 401 });
+  });
+
+  it("key 不对 → 分类成「地址或 key 不对」（云商家先查 apikey，这一形与没登录必须分开）", async () => {
+    await expect(listCloudBooks({ baseUrl: fake.baseUrl, publishableKey: "wrong-ascii-key" }, null, { cloudFetch: fake.fetchImpl }))
+      .rejects.toMatchObject({ kind: "key_bad" });
+  });
+
+  it("库里真没书 → 200 空数组、不报错（这一形在界面上必须与上面两种红分开）", async () => {
+    const session = await signIn(fake, cfg);
+    fake.setBooks([]);
+    const rows = await listCloudBooks(cfg, session, { cloudFetch: fake.fetchImpl });
+    expect(rows).toEqual([]);
+  });
+
+  it("无请求体的 GET 不许带 Content-Type（实测带上去回 400「Body cannot be empty」）", async () => {
+    let seen: Record<string, string> = {};
+    let seenUrl = "";
+    const spy = async (input: string, init?: RequestInit) => {
+      seenUrl = input;
+      seen = { ...((init?.headers ?? {}) as Record<string, string>) };
+      return new Response("[]", { status: 200 });
+    };
+    await listCloudBooks(cfg, liveSession, { cloudFetch: spy });
+    expect(seenUrl).toBe(`${fake.baseUrl}/rest/v1/cloud_books?select=*&order=uploaded_at.desc&status=eq.ok`);
+    expect(seen.apikey).toBe(fake.key);
+    expect(seen.Authorization).toBe("Bearer t");
+    expect(Object.keys(seen)).not.toContain("Content-Type");
+  });
+
+  it("没有会话时头里不许出现 Authorization（出现了等于把空令牌发出去）", () => {
+    const headers = cloudHeaders({ baseUrl: "https://x.invalid", publishableKey: "k" }, null);
+    expect(Object.keys(headers)).not.toContain("Authorization");
+  });
+});
+
+describe("读腿：取正文那一带的三条", () => {
+  it("字节逐字符相等才算成功（「没报错」不是判据，坑账 85）", async () => {
+    const session = await signIn(fake, cfg);
+    const blob = await fetchCloudObject(cfg, session, "novels/h1.txt", { cloudFetch: fake.fetchImpl });
+    expect(await blob.text()).toBe(BOOK_BODY);
+  });
+
+  it("云端回 0 字节 → 报错，不许交给导入链变成一本空书", async () => {
+    const zeroFetch = async () => new Response("", { status: 200 });
+    await expect(fetchCloudObject(cfg, liveSession, "novels/h1.txt", { cloudFetch: zeroFetch })).rejects.toBeInstanceOf(CloudError);
+  });
+
+  it("没登录去取文件 → 分类成「云端还没登录」（假云给的是 400 AccessDenied 那一形）", async () => {
+    await expect(fetchCloudObject(cfg, null, "novels/h1.txt", { cloudFetch: fake.fetchImpl })).rejects.toMatchObject({ kind: "not_signed_in" });
+  });
+
+  it("桥只有一座：云字节包成 File，名字取表里的 file_name，缺了退到路径末段", async () => {
+    const row = { content_hash: "h2", title: "落雨", file_format: "txt" as const, storage_path: "novels/h2.txt" };
+    const fallback = cloudFileFromDownload({ ...row, file_name: null }, new Blob(["正文"]));
+    expect(fallback.name).toBe("h2.txt");
+    const named = cloudFileFromDownload({ ...row, file_name: "落雨.txt" }, new Blob(["正文"]));
+    expect(named.name).toBe("落雨.txt");
+    expect(await named.text()).toBe("正文");
+  });
+});
+
+describe("「检查」按钮：几种红要分开报", () => {
+  it("key 错 → error=key_bad，不许报成没登录", async () => {
+    const probe = await probeCloud({ baseUrl: fake.baseUrl, publishableKey: "wrong-ascii-key" }, null, { cloudFetch: fake.fetchImpl });
+    expect(probe.readable).toBe(false);
+    expect(probe.error).toBe("key_bad");
+  });
+
+  it("地址全对但没登录 → error=not_signed_in", async () => {
+    const probe = await probeCloud(cfg, null, { cloudFetch: fake.fetchImpl });
+    expect(probe.error).toBe("not_signed_in");
+  });
+
+  it("全绿 → 报的是行数，不是「有没有内容」这种含糊话", async () => {
+    const session = await signIn(fake, cfg);
+    const probe = await probeCloud(cfg, session, { cloudFetch: fake.fetchImpl });
+    expect(probe).toMatchObject({ reachable: true, signedIn: true, readable: true, rows: 1 });
+  });
+
+  it("分类函数认得真云上打回来的那几句原文", () => {
+    expect(classifyCloudResponse(401, '{"message":"Invalid API key"}', false)).toBe("key_bad");
+    expect(classifyCloudResponse(401, '{"code":"42501","message":"permission denied for table cloud_books"}', false)).toBe("not_signed_in");
+    expect(classifyCloudResponse(400, '{"statusCode":"403","message":"Invalid Compact JWS"}', false)).toBe("not_signed_in");
+    expect(classifyCloudResponse(400, '{"message":"Object not found","code":"NoSuchKey"}', true)).toBe("not_found");
+  });
+
+  it("同一句「Access denied」按我这侧有没有会话分成两种红（实测云商家不区分这两格）", () => {
+    const SAME = '{"statusCode":"403","error":"Unauthorized","message":"Access denied","code":"AccessDenied"}';
+    expect(classifyCloudResponse(400, SAME, false)).toBe("not_signed_in");
+    expect(classifyCloudResponse(400, SAME, true)).toBe("not_owner");
+  });
+});
+
+describe("㉒ 会话：存哪、什么时候续、续不上怎么说", () => {
+  it("配置存进 sharedDB 的按用户键，存的是规范化之后的地址", async () => {
+    const saved = await saveCloudConfig({ baseUrl: "cloud.invalid/", publishableKey: "  k1  " });
+    expect(saved.baseUrl).toBe("https://cloud.invalid");
+    expect(saved.publishableKey).toBe("k1");
+    const record = await sharedDB.settings.get("cloud-config:_anonymous");
+    expect(record?.value).toEqual(saved);
+    expect(await loadCloudConfig()).toEqual(saved);
+  });
+
+  it("登录后 expiresAt 落在 3600 秒之后（实测 `exp-iat=3600`，界面「什么时候要重新登录」由它算）", async () => {
+    const session = await signIn(fake, cfg);
+    expect(session.userSub).toBe("11111111-1111-1111-1111-111111111111");
+    const left = (session.expiresAt - Date.now()) / 1000;
+    expect(left).toBeGreaterThan(3590);
+    expect(left).toBeLessThanOrEqual(3600);
+  });
+
+  it("令牌响应缺 access 或缺 refresh 一律当失败（不许存下半份会话）", () => {
+    expect(sessionFromTokenResponse({ access_token: "a", expires_in: 60 })).toBeNull();
+    expect(sessionFromTokenResponse({ refresh_token: "r", expires_in: 60 })).toBeNull();
+  });
+
+  it("邮箱或密码不对 → bad_credentials（界面实话里要带「账号由管理员创建」那一层）", async () => {
+    const res = await signInCloud(cfg, EMAIL, "错密码", { cloudFetch: fake.fetchImpl });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.kind).toBe("bad_credentials");
+  });
+
+  it("会话还新 → 一发网络都不发", async () => {
+    const session = await signIn(fake, cfg);
+    await saveCloudSession(session);
+    const callsBefore = fake.calls.length;
+    const live = await getLiveSession(cfg, { cloudFetch: fake.fetchImpl });
+    expect(live).toMatchObject({ ok: true, refreshed: false });
+    expect(fake.calls.length).toBe(callsBefore);
+  });
+
+  it("快到期 → 续一发、换新会话、并落盘", async () => {
+    const session = await signIn(fake, cfg);
+    await saveCloudSession({ ...session, expiresAt: Date.now() + 30_000 });
+    fake.expireTokens();
+    const live = await getLiveSession(cfg, { cloudFetch: fake.fetchImpl });
+    if (!live.ok) throw new Error("续期这一发本来应当成功，实际红了：看代码");
+    expect(live.refreshed).toBe(true);
+    expect((await loadCloudSession())?.accessToken).toBe(live.session.accessToken);
+    // 只数「续期」那一发（登录那一发也在同一条路径上，按 grant_type 分）
+    expect(fake.calls.filter((c) => c.url.includes("grant_type=refresh_token"))).toHaveLength(1);
+  });
+
+  it("续不上 → 清掉本机会话并说「云端还没登录」，第二次调用不再发第二发（不许自旋）", async () => {
+    const session = await signIn(fake, cfg);
+    await saveCloudSession({ ...session, refreshToken: "revoked", expiresAt: Date.now() + 10_000 });
+    const live = await getLiveSession(cfg, { cloudFetch: fake.fetchImpl });
+    expect(live).toMatchObject({ ok: false, kind: "not_signed_in" });
+    expect(await loadCloudSession()).toBeNull();
+
+    const callsAfterFirst = fake.calls.length;
+    const again = await getLiveSession(cfg, { cloudFetch: fake.fetchImpl });
+    expect(again).toMatchObject({ ok: false, kind: "not_signed_in" });
+    expect(fake.calls.length).toBe(callsAfterFirst);
+  });
+
+  it("登出只删本机那一条记录（能证的是「令牌没留在库里」）", async () => {
+    const session = await signIn(fake, cfg);
+    await saveCloudSession(session);
+    await clearCloudSession();
+    expect(await sharedDB.settings.get("cloud-auth:_anonymous")).toBeUndefined();
+  });
+});
+
+describe("key 那格里有非 ASCII 字符 → 拦在发出之前", () => {
+  /**
+   * HTTP 请求头的值只许 ASCII。用户把 key 连同中文或全角空格一起粘进来时，浏览器在
+   * `fetch` 里当场抛（**一发都没出去**），而旧的读数把它报成「连不上云端（网络或地址不通）」——
+   * 那是把用户支去查网络，坏的是输入框。这一格由 e2e 的 BC5b 第一次撞出来。
+   */
+  it("列目录、取正文、「检查」三条都停在同一格，并且假云一条请求都没收到", async () => {
+    const bad = { baseUrl: fake.baseUrl, publishableKey: "钥匙里有中文" };
+    await expect(listCloudBooks(bad, null, { cloudFetch: fake.fetchImpl })).rejects.toMatchObject({ kind: "illegal_char" });
+    await expect(fetchCloudObject(bad, null, "novels/h1.txt", { cloudFetch: fake.fetchImpl })).rejects.toMatchObject({ kind: "illegal_char" });
+    const probe = await probeCloud(bad, null, { cloudFetch: fake.fetchImpl });
+    expect(probe).toMatchObject({ reachable: false, readable: false, error: "illegal_char" });
+    expect(fake.calls, "拦住了就是拦住了：一条都不许出去").toHaveLength(0);
+  });
+
+  it("登录那一发也拦在同一格（不许报成 offline）", async () => {
+    const bad = { baseUrl: fake.baseUrl, publishableKey: "全角ｘ" };
+    const res = await signInCloud(bad, EMAIL, PASSWORD, { cloudFetch: fake.fetchImpl });
+    expect(res).toMatchObject({ ok: false, kind: "illegal_char" });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("半角 ASCII 的长 key 照发不误（这条闸门不许顺手把正常路径也拦了）", async () => {
+    const rows = await listCloudBooks(cfg, await signIn(fake, cfg), { cloudFetch: fake.fetchImpl });
+    expect(rows).toHaveLength(1);
+  });
+});

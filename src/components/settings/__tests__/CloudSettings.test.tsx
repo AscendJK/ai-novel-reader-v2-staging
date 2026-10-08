@@ -1,0 +1,191 @@
+/**
+ * 「云端书库」这块设置面板的直接判据。
+ *
+ * 判的是**这块面板会不会说谎**，不判云端本身（云层在 `src/cloud/__tests__` 那边）：
+ * - 三态必须各说各话（口径 ㉒）：未开启／已开启但未登录／已登录——徽章与能按的按钮都不一样。
+ * - **没开启时「检查」不许能按**（按下去就是白打公网）。
+ * - 地址与钥匙只落本机那一条记录，且落的是规范化后的值。
+ * - 登录失败要说准是哪一格：密码不对 ≠ 没填地址 ≠ 没登录（`aff23c0` 那一整套实话的形状）。
+ * - 「检查」那三行读数不许合并成"云端没有书"这一句假话。
+ *
+ * 这一档不引任何真公网：把假云的 `fetchImpl` 挂成全局 `fetch`，
+ * 面板走的还是产品自己那套拼 URL 的手（`src/cloud/client.ts`）。
+ */
+import "fake-indexeddb/auto";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
+import { sharedDB } from "@/db/database";
+import { CloudSettings } from "../CloudSettings";
+import { createFakeCloud } from "@/cloud/fake-cloud";
+
+const EMAIL = "reader@example.org";
+const PASSWORD = "hunter2-hunter2";
+const FAKE_URL = "http://127.0.0.1:59999/cloud";
+
+let fake: ReturnType<typeof createFakeCloud>;
+const realFetch = globalThis.fetch;
+
+beforeEach(async () => {
+  localStorage.clear();
+  await sharedDB.settings.clear();
+  fake = createFakeCloud({ books: [] });
+  globalThis.fetch = fake.fetchImpl as unknown as typeof fetch;
+});
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+async function renderPanel() {
+  render(<CloudSettings />);
+  return screen.findByRole("checkbox", { name: /启用云端书库/ });
+}
+
+describe("三态（㉒）：各说各话", () => {
+  it("初始是「未开启」，那颗「检查」按不下去", async () => {
+    await renderPanel();
+    await screen.findByText("未开启");
+    expect(screen.getByRole("button", { name: /检查/ }).hasAttribute("disabled")).toBe(true);
+    // 没开启时登录区根本不该出现（出现了就会有人以为要先登录才能用应用）
+    expect(screen.queryByRole("button", { name: /登录云端/ })).toBeNull();
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("打开开关但没登录 → 「已开启 · 未登录」，登录区出现，检查这时能按", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.getByText("已开启 · 未登录")).toBeTruthy());
+    expect(screen.getByRole("button", { name: /登录云端/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /检查/ }).hasAttribute("disabled")).toBe(false);
+    const record = await sharedDB.settings.get("cloud-config:_anonymous");
+    expect((record?.value as { enabled?: boolean }).enabled).toBe(true);
+  });
+
+  it("登录后徽章换成「已登录」，退出之后回到「已开启 · 未登录」并且会话从库里消失", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    fireEvent.change(screen.getByLabelText("云端邮箱"), { target: { value: EMAIL } });
+    fireEvent.change(screen.getByLabelText("云端密码"), { target: { value: PASSWORD } });
+    fireEvent.click(screen.getByRole("button", { name: /登录云端/ }));
+    await waitFor(() => expect(screen.getByText("已登录")).toBeTruthy());
+    // 登录顺手把刚填的地址落了盘（不然登录成功后状态一刷新，输入框会被空配置盖回去）
+    expect((await sharedDB.settings.get("cloud-config:_anonymous"))?.value).toBeTruthy();
+    expect((await sharedDB.settings.get("cloud-auth:_anonymous"))?.value).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /退出云端/ }));
+    await waitFor(() => expect(screen.getByText("已开启 · 未登录")).toBeTruthy());
+    expect(await sharedDB.settings.get("cloud-auth:_anonymous")).toBeUndefined();
+  });
+});
+
+describe("地址与钥匙：只落本机，落的是规范化值", () => {
+  it("填完点保存 → 库里存的是去掉尾斜杠的地址，输入框跟着显示同一个值", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: `${FAKE_URL}/` } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    fireEvent.click(screen.getByRole("button", { name: /保存地址与钥匙/ }));
+
+    await waitFor(() => expect(String(screen.getByLabelText("项目地址").getAttribute("value"))).toBe(FAKE_URL));
+    const record = await sharedDB.settings.get("cloud-config:_anonymous");
+    expect((record?.value as { baseUrl: string }).baseUrl).toBe(FAKE_URL);
+    // 保存这一发不该打到云上去
+    expect(fake.calls.filter((c) => c.path.includes("/rest/v1/"))).toHaveLength(0);
+  });
+
+  it("密码不对 → 说的是「邮箱或密码不对」，并且带一句「账号在控制台创建」，不许只报「登录失败」", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    fireEvent.change(screen.getByLabelText("云端邮箱"), { target: { value: EMAIL } });
+    fireEvent.change(screen.getByLabelText("云端密码"), { target: { value: "错的密码" } });
+    fireEvent.click(screen.getByRole("button", { name: /登录云端/ }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("邮箱或密码不对");
+    expect(alert.textContent).toContain("没有注册入口");
+  });
+
+  it("没填地址就点登录 → 说的是「还没填云端地址与 key」，不许转圈也不许报「连不上」", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("云端邮箱"), { target: { value: EMAIL } });
+    fireEvent.change(screen.getByLabelText("云端密码"), { target: { value: PASSWORD } });
+    fireEvent.click(screen.getByRole("button", { name: /登录云端/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("还没填云端地址与 key");
+    expect(fake.calls.filter((c) => c.path.includes("/auth/v1/token"))).toHaveLength(0);
+  });
+});
+
+describe("「检查」那三行读数不许合成一句假话", () => {
+  it("开了但没登录 → 说「没有云端会话」，不许说成「云端没有书」", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    fireEvent.click(screen.getByRole("button", { name: /检查/ }));
+
+    await waitFor(() => expect(screen.getByText(/没有云端会话/)).toBeTruthy());
+    expect(screen.queryByText(/读得到目录/)).toBeNull();
+  });
+
+  it("登录后 → 报「读得到目录：N 本」，并且明说这一版没验写入那一格", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    fireEvent.change(screen.getByLabelText("云端邮箱"), { target: { value: EMAIL } });
+    fireEvent.change(screen.getByLabelText("云端密码"), { target: { value: PASSWORD } });
+    fireEvent.click(screen.getByRole("button", { name: /登录云端/ }));
+    await screen.findByText("已登录");
+
+    fireEvent.click(screen.getByRole("button", { name: /检查/ }));
+    await waitFor(() => expect(screen.getByText(/读得到目录：0 本/)).toBeTruthy());
+    expect(screen.getByText(/这一版只验/)).toBeTruthy();
+  });
+
+  /**
+   * 钥匙不对时云端**照样回话**（401 `Invalid API key`），所以 `reachable` 是 `true`。
+   * 第一行要是写成「地址与钥匙能用」，它就会和第三行当场打嘴——用户看到的第一行是绿的，
+   * 就只会去反复确认自己有没有复制错地址。这一条钉的是"读数不许互相说谎"。
+   */
+  it("钥匙不对 → 第三行说准那一格，第一行不许顺嘴说「钥匙能用」", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: "another-ascii-key" } });
+    fireEvent.click(screen.getByRole("button", { name: /检查/ }));
+
+    await waitFor(() => expect(screen.getByText(/Invalid API key/)).toBeTruthy());
+    expect(screen.getByText(/云端有回话/)).toBeTruthy();
+    expect(screen.queryByText(/地址与钥匙能用/)).toBeNull();
+  });
+
+  /** 同上那一格，但坏在"根本没出去"：第一行必须跟着改口，不许仍然报"有回话" */
+  it("key 里有非 ASCII → 第一行不许说「有回话」，且假云零命中", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: "钥匙里有中文" } });
+    fireEvent.click(screen.getByRole("button", { name: /检查/ }));
+
+    await waitFor(() => expect(screen.getByText(/浏览器发不出去的字符/)).toBeTruthy());
+    expect(screen.queryByText(/云端有回话/)).toBeNull();
+    expect(screen.getByText("❌ 云端没有回话")).toBeTruthy();
+    expect(fake.calls).toHaveLength(0);
+  });
+});

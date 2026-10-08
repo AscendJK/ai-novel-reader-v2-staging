@@ -810,7 +810,7 @@ test("C23 改笔记：保存只动被点那一条，取消一个字都不动", a
   // 再走「保存」：只改 B 那一条，A 一个字不许跟着动
   await cardB.getByRole("button", { name: "编辑" }).click();
   await cardB.locator("textarea").fill(B2);
-  await cardB.getByRole("button", { name: "保存" }).click();
+  await cardB.getByRole("button", { name: "保存", exact: true }).click();
   await expect(cardB).toContainText(B2);
   await expect(panel.text(page, B)).toHaveCount(0);
   await expect(cardA).toContainText(A);

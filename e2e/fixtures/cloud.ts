@@ -1,0 +1,80 @@
+import type { Page } from "@playwright/test";
+import { createFakeCloud } from "../../src/cloud/fake-cloud";
+import type { FakeBook, FakeCloud, FakeCloudOptions } from "../../src/cloud/fake-cloud";
+
+/**
+ * 浏览器层的假云：`page.route` 拦同源的 `/cloud/**`，把请求交给**单测那同一份**判定
+ * （`src/cloud/fake-cloud.ts`）。
+ *
+ * **为什么不另写一份 responder**：假云的错误形状是从真云 10-08 深夜的读数倒推的
+ * （方案 §10.9：无会话读表 401 `permission denied`、读文件 400 `AccessDenied`、
+ * key 错 401 `Invalid API key`）。两侧各写一遍就会各错一遍，而红了的那一侧看着都像
+ * "产品有问题"。
+ *
+ * **为什么路径不能带 `/api`**（判据 §19-D-7）：`vite.config.ts:125` 把 `/api` 全打给
+ * 5173 的真后端，`fixtures/backend.ts:78` 的桩 glob 也只认 `/api/`——假云挂进 `/api`
+ * 会被真后端吃掉或被桩抢先命中，症状是"桩没生效"，而报出来像功能坏了。
+ * 同源的 `/cloud/**` 既不撞真后端接口，也不需要处理 CORS 预检。
+ *
+ * `FakeCloud.baseUrl` 在这里**不用**（里面写死的是 `127.0.0.1:59999`，浏览器里连不上），
+ * 页面要填的是 `cloudBaseUrl(page)`：假云只看 pathname，换主机不影响判定。
+ */
+export const CLOUD_PREFIX = "/cloud";
+
+/** 必须在 `openApp` 之后调用：`page.url()` 在 goto 之前是 `about:blank`，那时 origin 是 "null" */
+export function cloudBaseUrl(page: Page): string {
+  const origin = new URL(page.url()).origin;
+  if (!origin.startsWith("http")) {
+    throw new Error(`cloudBaseUrl 要在 openApp 之后调用，现在页面在 ${page.url()}`);
+  }
+  return `${origin}${CLOUD_PREFIX}`;
+}
+
+export interface CloudStub {
+  cloud: FakeCloud;
+  /** 浏览器真发出去的那些发（方法 + pathname），按发生顺序 */
+  hits(): { method: string; path: string }[];
+  restHits: () => { method: string; path: string }[];
+  objectHits: () => { method: string; path: string }[];
+  authHits: () => { method: string; path: string }[];
+}
+
+const byPath = (hits: { method: string; path: string }[], needle: string) =>
+  hits.filter((h) => h.path.includes(needle));
+
+export async function stubCloud(page: Page, opts: FakeCloudOptions = {}): Promise<CloudStub> {
+  const cloud = createFakeCloud(opts);
+  const hits: { method: string; path: string }[] = [];
+
+  await page.route((url) => url.pathname.startsWith(`${CLOUD_PREFIX}/`), async (route) => {
+    const req = route.request();
+    hits.push({ method: req.method(), path: new URL(req.url()).pathname });
+    const res = await cloud.fetchImpl(req.url(), {
+      method: req.method(),
+      headers: await req.allHeaders(),
+      body: req.postData() ?? undefined,
+    });
+    const headers: Record<string, string> = { "Cross-Origin-Resource-Policy": "cross-origin" };
+    res.headers.forEach((value, name) => { headers[name] = value; });
+    try {
+      await route.fulfill({ status: res.status, body: Buffer.from(await res.arrayBuffer()), headers });
+    } catch {
+      // 页面在回包前就跳走了（例如导入完重渲染）：桩发不出去是正常现象，
+      // 让它抛出会把绿在用例上的判据砸红（同 `fixtures/backend.ts:43` 那条）
+    }
+  });
+
+  return {
+    cloud,
+    hits: () => hits.slice(),
+    restHits: () => byPath(hits, "/rest/v1/"),
+    objectHits: () => byPath(hits, "/storage/v1/"),
+    authHits: () => byPath(hits, "/auth/v1/"),
+  };
+}
+
+/** 假账号：与 `fake-cloud.ts` 里那枚默认账号同一个形状，spec 不必手抄密码 */
+export const CLOUD_ACCOUNT = { email: "reader@example.org", password: "hunter2-hunter2" };
+
+export type { FakeBook, FakeCloud };
+export { fakeBook } from "../../src/cloud/fake-cloud";

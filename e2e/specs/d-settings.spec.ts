@@ -181,7 +181,7 @@ test("D6 只填裸 IP：选哪条连哪条，默认 HTTP，另一条一次都不
 
   await page.getByRole("button", { name: "配置" }).click();
   await page.getByPlaceholder("192.168.1.100").fill("192.168.1.5");
-  await page.getByRole("button", { name: "保存" }).click();
+  await page.getByRole("button", { name: "保存并连接" }).click();
 
   // 默认那一枚是 HTTP：存下来的就是 5173，而且没有第二发
   await expect(page.getByText("http://192.168.1.5:5173")).toBeVisible();
@@ -205,7 +205,7 @@ test("D6 只填裸 IP：选哪条连哪条，默认 HTTP，另一条一次都不
     "https://192.168.1.5:8443",
   ]);
 
-  await page.getByRole("button", { name: "保存" }).click();
+  await page.getByRole("button", { name: "保存并连接" }).click();
   await expect(page.getByText("https://192.168.1.5:8443")).toBeVisible();
   expect(
     probes().filter((o) => o.startsWith("http://")),
@@ -223,7 +223,7 @@ test("D6 只填裸 IP：选哪条连哪条，默认 HTTP，另一条一次都不
   await page.getByRole("button", { name: "更改" }).click();
   await page.getByRole("radio", { name: "HTTP :5173" }).click();
   await address.fill("192.168.1.6");
-  await page.getByRole("button", { name: "保存" }).click();
+  await page.getByRole("button", { name: "保存并连接" }).click();
   await expect(page.getByText("http://192.168.1.6:5173")).toBeVisible();
 
   // 清单**摊开着**的那一路：框是空的、最近地址有货 → 一聚焦就摊开。

@@ -15,6 +15,7 @@ import { syncClient } from "@/sync/sync-client";
 import { APP_VERSION } from "@/config/version";
 import { RAGSettings } from "./RAGSettings";
 import { TTSSettings } from "./TTSSettings";
+import { CloudSettings } from "./CloudSettings";
 import { ExportPanel } from "./ExportPanel";
 import { StorageManager } from "./StorageManager";
 
@@ -307,6 +308,9 @@ export function ApiSettings({ onBack }: { onBack?: () => void }) {
       <RAGSettings />
       <Separator />
       <TTSSettings />
+      <Separator />
+      {/* 云端书库：整块可选，默认关。开关没开时这一层一发请求都不许发（判据见 §19-D-2） */}
+      <CloudSettings />
       <Separator />
 
       {/* Keyboard shortcuts */}
