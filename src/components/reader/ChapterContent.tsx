@@ -13,6 +13,7 @@ import type { ScrollControl } from "./ReadingPanel";
 import { TopBar, BottomNav, ChapterParagraphs, type ReadingMode } from "./ReadingChrome";
 import { Loader2, Pause } from "lucide-react";
 import { loadChapters } from "@/db/repositories";
+import { useCloudProgressSync } from "@/hooks/useCloudProgressSync";
 import { showToast } from "@/lib/toast-store";
 
 interface ChapterContentProps {
@@ -51,6 +52,8 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
   const selectedChapterId = useNovelStore((s) => s.selectedChapterId);
   const setSelectedChapter = useNovelStore((s) => s.setSelectedChapter);
   const addChapters = useNovelStore((s) => s.addChapters);
+  // 进度上云的挂点（一期）：翻页／跳章那一条的设备戳一变就防抖一发，开关关着一个字都不发
+  useCloudProgressSync();
   const saveScrollTop = useNovelStore((s) => s.saveScrollTop);
   const fontSize = useUIStore((s) => s.fontSize);
   const setFontSize = useUIStore((s) => s.setFontSize);

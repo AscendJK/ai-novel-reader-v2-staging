@@ -1,10 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { stubBackend, idleTtsStatus, type Backend } from "../fixtures/backend";
-import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT, fakeBook, type CloudStub } from "../fixtures/cloud";
+import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT, CLOUD_ACCOUNT_SUB, fakeBook, type CloudStub } from "../fixtures/cloud";
 import { openApp, sel } from "../pages/app";
 import { openSettings, leaveSettings } from "../pages/settings";
-import { chapterSection, miniNovel, importFiles, txtFile } from "../pages/shelf";
+import { chapterSection, miniNovel, importFiles, txtFile, openBook, backToShelf, navChapter } from "../pages/shelf";
 
 /**
  * B4 组：书架上「云端书库」那一段（方案 §19-D 的 2／3／5 条，真浏览器层）。
@@ -70,6 +70,13 @@ const cloudTitle = (page: Page, title: string) => inGrid(page, "云端书库", t
 const cloudSection = (page: Page) => page.locator("[data-cloud-state]");
 const scanBtn = (page: Page) => page.locator("#cloud-scan");
 const pullBtn = (page: Page, hash = CLOUD_HASH) => page.locator(`[data-cloud-pull="${hash}"]`);
+
+/**
+ * 一期＝进度之后，一颗「读取云端书库」出去的是**两发** GET：列目录（`cloud_books`）＋进度那一格（`cloud_data`）。
+ * 下面这几条判的是"列目录不许白打第二遍"，所以一律按表数——拿 `/rest/v1/` 总数判会把这一族
+ * 悄悄退化成"两发都算目录"，第二遍白打的目录就再也抓不住了（改口径不许顺手把牙磨掉）。
+ */
+const booksHits = (cloud: CloudStub) => cloud.hits().filter((h) => h.path.includes("/rest/v1/cloud_books"));
 
 /** 走到「开了云端、填好地址与钥匙」这一步。全部通过界面点，不绕过界面直接写库。 */
 async function enableCloudFromUi(page: Page, base: string, key: string): Promise<void> {
@@ -170,8 +177,8 @@ test.describe("登录之后：看见列表、点一本进书架", () => {
 
     await scanBtn(page).click();
     await expect(cloudTitle(page, CLOUD_TITLE)).toBeVisible();
-    expect(cloud.restHits()).toHaveLength(1);
-    expect(cloud.restHits()[0].path).toBe("/cloud/rest/v1/cloud_books");
+    expect(booksHits(cloud)).toHaveLength(1);
+    expect(booksHits(cloud)[0].path).toBe("/cloud/rest/v1/cloud_books");
     expect(cloud.objectHits()).toHaveLength(0);
 
     await pullBtn(page).click();
@@ -203,7 +210,8 @@ test.describe("登录之后：看见列表、点一本进书架", () => {
     await expect(inGrid(page, "云端书库", CLOUD_TITLE)).toBeVisible();
     await expect(page.getByText("已在书架")).toBeVisible();
     expect(cloud.objectHits(), "同名的一本不该再下第二遍").toHaveLength(1);
-    expect(cloud.restHits()).toHaveLength(2);
+    // 两趟「读取」＝两发列目录，一发都不多（进度那一格走的是另一张表，别把它算进来当"没白打"）
+    expect(booksHits(cloud)).toHaveLength(2);
   });
 
   test("BC6：会话进了续期窗口 → 先补一发 refresh 才轮得到列目录，界面不报错", async ({ page }) => {
@@ -216,7 +224,7 @@ test.describe("登录之后：看见列表、点一本进书架", () => {
     await expect(cloudTitle(page, CLOUD_TITLE)).toBeVisible();
     // 1 发登录 + 1 发 refresh_token，然后才轮到列目录那一发
     expect(cloud.authHits()).toHaveLength(2);
-    expect(cloud.restHits()).toHaveLength(1);
+    expect(booksHits(cloud)).toHaveLength(1);
     await expect(page.locator("[data-cloud-error]")).toHaveCount(0);
   });
 
@@ -331,7 +339,7 @@ test.describe("写腿：上架不等云端（㉔-A）", () => {
   });
 });
 
-test.describe("写腿：同 hash 不重传（㉕-A）与删除两侧（㉗-A）", () => {
+test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上那份（㉗-A）、App 里没有池子的删除手（㉝）", () => {
   const SAME_BODY = miniNovel();
   /** 独立实现算出来的锚（node 的 crypto）——拿我自己那份纯 TS 去预置假云，红了分不清是谁错 */
   const SAME_HASH = createHash("sha256").update(Buffer.from(SAME_BODY, "utf8")).digest("hex");
@@ -373,28 +381,233 @@ test.describe("写腿：同 hash 不重传（㉕-A）与删除两侧（㉗-A）"
     expect(deletes(cloud)).toHaveLength(0);
   });
 
-  test("BC13：「从云端删除」是单独一枚动作＋一次确认，且先删对象后删行", async ({ page }) => {
+  /**
+   * 2026-10-09 ㉝：这一条**原来判的是那颗「从云端删除」**（单独动作＋一次确认＋先删对象后删行）。
+   * 那一族手已经从产品代码里撤掉了——云端那一池是全家共用的，从 App 删它会把别人书架上的一本一起打掉。
+   * 判一个不存在的动作不叫判据，所以这一条改判**它不存在**：界面上只许有三类动作，
+   * 而且从登录、列目录、取回到删本机这一整条旅程，`DELETE` 一发都不许出现在假云那边。
+   * 红的方式：把删除手加回 `client.ts` 并在卡片上挂一颗按钮 → 下面两句同时红。
+   */
+  test("BC13：App 里没有通往「删云端那一份」的入口，整条旅程一发 DELETE 都不许出去（㉝）", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
     await openOnline(page);
     await signInCloudAndBack(page, cloud);
     await scanBtn(page).click();
+    await expect(cloudTitle(page, CLOUD_TITLE)).toBeVisible();
+
+    /**
+     * 动作清单要在**还没点取回之前**查。刀 P3 第一次跑这一条是**绿的**——我把这两句放在了
+     * `pullBtn().click()` 之后，而那本一旦进书架，卡片上的按钮就被「已在书架」那枚徽章换掉了，
+     * 于是"这颗按钮不存在"是恒真（坑账 76 同族：负向判据站的不是能出错的那一侧）。
+     */
+    const assertNoDeleteAffordance = async () => {
+      const ALLOWED = new Set(["读取云端书库", "重新读取", "读取中...", "补发", "加入书架", "下载解析中..."]);
+      const names = (await cloudSection(page).locator("button").allInnerTexts()).map((n) => n.trim()).filter(Boolean);
+      expect(names.filter((n) => !ALLOWED.has(n)), `云端那一段只许有『读取／补发／加入书架』这三类动作，实际是：${names.join("、")}`).toEqual([]);
+      await expect(cloudSection(page).getByRole("button", { name: /删/ })).toHaveCount(0);
+    };
+    await assertNoDeleteAffordance();
+
     await pullBtn(page).click();
     await expect(shelfTitle(page, CLOUD_TITLE)).toBeVisible();
 
-    let asked = "";
-    page.once("dialog", async (d) => { asked = d.message(); await d.accept(); });
-    await expect(page.locator(`[data-cloud-forget="${CLOUD_HASH}"]`)).toBeVisible();
-    await page.locator(`[data-cloud-forget="${CLOUD_HASH}"]`).click();
+    page.once("dialog", (d) => void d.accept());
+    await page.getByTitle("删除此书", { exact: true }).click();
+    await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
+    // 书架上那本没了 ⇒ 云端那张卡的出口又回来了，这一侧也照样不许有删除动作
+    await assertNoDeleteAffordance();
 
-    expect(asked, "不可逆的动作不许不给一次确认").toContain("不可撤销");
-    expect(asked).toContain("本机书架上这本不动");
-    await expect(page.getByText(/已经从云端删掉（本机那本没动）/)).toBeVisible({ timeout: 20_000 });
-
-    const order = deletes(cloud).map((h) => (h.path.includes("/storage/v1/") ? "object" : "row"));
-    expect(order, "§7：先删行会留下永远扫不到的孤儿文件；顺序必须是对象在前").toEqual(["object", "row"]);
-    // 重列：云上那张卡要真的没了（不是我只把 state 清了）
+    expect(deletes(cloud), "㉝＋㉗-A：删本机与取回都不该让 DELETE 出门，池子里那一本删只归管理页").toHaveLength(0);
     await scanBtn(page).click();
-    await expect(cloudTitle(page, CLOUD_TITLE)).toHaveCount(0);
-    await expect(shelfTitle(page, CLOUD_TITLE)).toBeVisible();
+    await expect(cloudTitle(page, CLOUD_TITLE)).toBeVisible();
+    expect(deletes(cloud)).toHaveLength(0);
+  });
+
+  /**
+   * ㉚㉜：这一段列的是**全家共用的一池**，所以每本要标出是谁传上来的。
+   * 认的是云端盖章的 `owner_id`（假云按登录者的 `sub` 盖，与真表的 `DEFAULT (auth.jwt() ->> 'sub')` 同形），
+   * **不是**书名——这一档比 jsdom 那条多判的正是"那把 `sub` 是真从 JWT 里解出来的"。
+   */
+  test("BC14：池子里我传的说「我传的」、别人传的说「别人传的」（认人不认书名）", async ({ page }) => {
+    const OTHER = "22222222-2222-2222-2222-222222222222";
+    const cloud = await stubCloud(page, {
+      books: [
+        fakeBook({ content_hash: CLOUD_HASH, title: CLOUD_TITLE, body: CLOUD_BODY, owner_id: CLOUD_ACCOUNT_SUB }),
+        fakeBook({ content_hash: "cb2", title: "别人传的那本", body: miniNovel(), owner_id: OTHER }),
+      ],
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await scanBtn(page).click();
+
+    await expect(page.locator(`[data-cloud-uploader="${CLOUD_HASH}"]`)).toHaveText("我传的");
+    await expect(page.locator('[data-cloud-uploader="cb2"]')).toHaveText("别人传的");
+    // 别人传的那一本照样给取回出口：池子是共用的，读不限制（㉚），限制只落在"删"那一格（BC13）
+    await expect(page.locator('[data-cloud-pull="cb2"]')).toBeVisible();
+  });
+});
+
+/**
+ * ㉜ 第 3 步（制作人 2026-10-09「3和4都同意」）：书架上「同一本」**只认内容哈希**，不认文件名。
+ *
+ * §27 那一格的形状是"从云端把同一本书换个文件名再取一遍，书架上就长出第二份原文"——
+ * 旧判定比的是文件名，那一格一直是漏的。这里判两条腿接上的那一环：
+ * ①写腿把指纹落到本机那一行上，而且**落到 IndexedDB**（刷新一次页面，列表是从库里重读的，
+ *   只活在组件 state 里的那份假象活不过刷新）；②读腿据此不再给取回出口，一个字节都不下。
+ */
+test.describe("取回按内容并入（㉜ 第 3 步）", () => {
+  const BODY = miniNovel();
+  /** 独立实现算出来的锚（node 的 crypto），不用产品自己那只手（BC11 同一口径） */
+  const HASH = createHash("sha256").update(Buffer.from(BODY, "utf8")).digest("hex");
+
+  test("BC15：本机这本换了文件名，云端那张卡也认得出是同一本——刷新一遍之后照样认", async ({ page }) => {
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: HASH, title: "云上那一本", file_name: "云上那一本.txt", body: BODY })],
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+
+    // 同一批字节换个文件名从真入口导进来：写腿算出同一枚指纹，并把它落到本机那一行
+    await importFiles(page, [txtFile("本机这一本.txt", BODY)]);
+    await expect(shelfTitle(page, "本机这一本")).toBeVisible();
+    await expect(page.getByText(/云端已有《本机这一本》这一本，没重传/)).toBeVisible({ timeout: 30_000 });
+
+    await scanBtn(page).click();
+    await expect(inGrid(page, "云端书库", "云上那一本")).toBeVisible();
+    await expect(pullBtn(page, HASH), "换了文件名也是同一本，这一格不许再给取回出口").toHaveCount(0);
+    await expect(page.getByText("已在书架")).toBeVisible();
+
+    // 刷新：这一发把"哈希到底落在库里还是只落在 state 里"切开——不落库的话这里就会重新长出出口
+    await page.reload();
+    await expect(sel.folderImportButton(page)).toBeVisible({ timeout: 20_000 });
+    await expect(cloudSection(page)).toHaveAttribute("data-cloud-state", "on-signed-in", { timeout: 20_000 });
+    await scanBtn(page).click();
+    await expect(inGrid(page, "云端书库", "云上那一本")).toBeVisible();
+    await expect(pullBtn(page, HASH), "列表是从 IndexedDB 重读的：指纹没落到那一行，上面那一格就是假的").toHaveCount(0);
+    await expect(page.getByText("已在书架")).toBeVisible();
+    expect(cloud.objectHits(), "认出同一本之后一个字节都不该下").toHaveLength(0);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 一期＝进度（文档 §34 的分期那一节；表在 §38 第 5 步建好的那张 `cloud_data`）。
+// 这一档比 jsdom 那一档（`src/cloud/__tests__/cloud-progress.test.ts`）多判的是同一件事：
+// **真页面上那一发到底有没有出去、落在哪一列上**。假云的 `dataRows()` 是"能看见全量的那一面"，
+// 判"落没落到那一行"要重列它，不读 fetch 的返回值（坑 81／86／87 同一口径）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+const P_BODY = miniNovel();
+/** 独立实现算出来的锚（node 的 crypto）：拿我自己那份纯 TS 去核对，红了分不清是谁错 */
+const P_HASH = createHash("sha256").update(Buffer.from(P_BODY, "utf8")).digest("hex");
+
+const dataHits = (cloud: CloudStub) => cloud.hits().filter((h) => h.path.includes("/rest/v1/cloud_data"));
+const dataWrites = (cloud: CloudStub) => dataHits(cloud).filter((h) => h.method !== "GET");
+const shelfMainText = (page: Page) => page.locator("main");
+
+test.describe("一期：阅读进度那一格上云／下云（①②㉛㉞）", () => {
+  test("BC16：翻到第三章再回书架 ⇒ 假云收到那一发，`key` 是内容指纹、json 里只有第几章", async ({ page }) => {
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: P_HASH, title: "进度这本", file_name: "进度这本.txt", body: P_BODY })],
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+
+    await importFiles(page, [txtFile("进度这本.txt", P_BODY)]);
+    await expect(shelfTitle(page, "进度这本")).toBeVisible();
+    // 指纹先落到本机那一行（㉜ 第 3 步），进度那一发才拿得出 `key`——这句回执就是那一格落好的凭据
+    await expect(page.getByText(/云端已有《进度这本》这一本，没重传/)).toBeVisible({ timeout: 30_000 });
+
+    await openBook(page, "进度这本");
+    await navChapter(page, 2).click();
+    await backToShelf(page);
+    // 切书那一下不等满防抖：上一本那一发立刻出去（读者很可能再也不回到那一本）
+    await expect
+      .poll(() => dataWrites(cloud).length, { timeout: 20_000, message: "回书架之后云端该收到那一发进度" })
+      .toBeGreaterThan(0);
+
+    // ⚠ 「那一发出去了」与「那一格落住了」是两件事：假云的请求计数在 `page.route` 里**先**记（`fixtures/cloud.ts:51`），
+    //    表是 `await cloud.fetchImpl(...)` **之后**才改（同一文件 52 行）⇒ 上一版在这里同步读表，
+    //    八工全量跑时撞出 `Received length: 0`（写那一发的 poll 已经过了，表还没落）。
+    //    判据读的必须是"能看见全量的那一面"，并且**等满那一窗**——这条红过一次才知道要这么写。
+    const progressRows = () => cloud.cloud.dataRows().filter((r) => r.kind === "progress");
+    await expect
+      .poll(() => progressRows().length, { timeout: 20_000, message: "重列假云那张表才算落住（返回值说了不算）" })
+      .toBe(1);
+    const rows = progressRows();
+    expect(rows[0].key, "key 必须是内容指纹——本机 novelId 换台设备就变，拿它当键会把进度挂错地方").toBe(P_HASH);
+    expect(rows[0].owner_id).toBe(CLOUD_ACCOUNT_SUB);
+    const json = rows[0].json as Record<string, unknown>;
+    expect(json.chapterIndex).toBe(2);
+    expect(json, "章 id 是本机现造的 UUID，压根不许上云").not.toHaveProperty("chapterId");
+    expect(json, "本机 novelId 同理").not.toHaveProperty("novelId");
+    expect(rows[0].updated_at, "设备那一把要送出去（㉛）").toBeTruthy();
+  });
+
+  test("BC17：有会话的时候翻章真会发一发（对照臂）；把开关关掉之后再翻就一发都不许多（⑩）", async ({ page }) => {
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: P_HASH, title: "进度这本", file_name: "进度这本.txt", body: P_BODY })],
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile("进度这本.txt", P_BODY)]);
+    await expect(shelfTitle(page, "进度这本")).toBeVisible();
+
+    // 对照臂：开关开着＋有会话，翻一章回书架该真出去一发。这一臂不是为了好看——
+    // 没有它，下面那句"关掉之后零发"站在"压根没人登录"那一侧，天生红不了（坑 126）。
+    await openBook(page, "进度这本");
+    await navChapter(page, 2).click();
+    await backToShelf(page);
+    await expect
+      .poll(() => dataWrites(cloud).length, { timeout: 20_000, message: "开关开着时那一发该出去" })
+      .toBeGreaterThan(0);
+    const sentWhileOn = dataWrites(cloud).length;
+
+    // 正臂：把云总开关关掉。会话还在（没退出登录），所以这一格唯一能拦住的只有那道开关闸。
+    await openSettings(page);
+    await page.locator("#cloud-enabled").click();
+    await expect(page.locator("#cloud-enabled")).not.toBeChecked();
+    await leaveSettings(page);
+    await expect(cloudSection(page)).toHaveCount(0);
+
+    await openBook(page, "进度这本");
+    await navChapter(page, 1).click();
+    await backToShelf(page);
+    await expect(shelfMainText(page)).toContainText("已读至第 2 章", { timeout: 20_000 });
+    // 本机这一份照常落盘（关云不许把进度本身关掉），并且要等满挂点那 8 秒防抖再说零发
+    await page.waitForTimeout(10_000);
+    expect(dataWrites(cloud), "⑩：开关关着时这一条新腿一发都不许多出去").toHaveLength(sentWhileOn);
+    expect(dataHits(cloud).filter((h) => h.method === "GET").length, "关掉之后连'列一下进度'也不该有").toBe(0);
+  });
+
+  test("BC18：按「读取云端书库」把云上那一格进度拿下来，本机卡片改口「已读至第 3 章」", async ({ page }) => {
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: P_HASH, title: "进度这本", file_name: "进度这本.txt", body: P_BODY })],
+    });
+    // 假云上先摆一格"读到第 3 章"：`owner_id` 要按登录者那一枚摆，否则 RLS 那一侧压根不给列（㉚）
+    cloud.cloud.putData({
+      owner_id: CLOUD_ACCOUNT_SUB,
+      kind: "progress",
+      key: P_HASH,
+      json: { chapterIndex: 2 },
+      updated_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+
+    // 第一次读云端：本机还没这本（按指纹找不到的那一格只能"不动"），先把书取回来
+    await scanBtn(page).click();
+    await pullBtn(page, P_HASH).click();
+    await expect(shelfTitle(page, "进度这本")).toBeVisible({ timeout: 30_000 });
+
+    // 第二次「重新读取」才轮得到进度：这一发要真的把云上那一格并进本机
+    await scanBtn(page).click();
+    await expect(shelfMainText(page)).toContainText("已读至第 3 章", { timeout: 20_000 });
+    expect(dataHits(cloud).filter((h) => h.method === "GET").length, "下云那一发是列这一类，不是随便撞的").toBeGreaterThan(0);
+
+    // 落下去之后不许立刻再推回去盖掉云端（合并时刷 `Date.now()` 就正好是那个假绿）
+    const writesAfterPull = dataWrites(cloud).length;
+    await scanBtn(page).click();
+    await expect(shelfMainText(page)).toContainText("已读至第 3 章");
+    expect(dataWrites(cloud), "刚从云上拿下来的那一格本机就是最新，重读一遍不该再写一发").toHaveLength(writesAfterPull);
   });
 });

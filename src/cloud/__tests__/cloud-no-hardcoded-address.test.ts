@@ -49,7 +49,10 @@ function findings(files: string[]): string[] {
 
 describe("㉓ 代码里不许出现云地址、项目 ref、钥匙或令牌", () => {
   it("src/ 与 server/ 全部源文件扫一遍：零命中", () => {
-    const files = [...collect(path.join(ROOT, "src"), [".ts", ".tsx", ".js"]), ...collect(path.join(ROOT, "server"), [".js", ".mjs"])];
+    // `.html` 必须在列：`server/admin.html` 由后端直接发（`server/index.js:72`）且随发布包走
+    // （`scripts/lib/pack-gate.mjs:11` 那句注释就是为它加的），而它从今天起要收云地址与钥匙——
+    // 不扫它，这条判据就正好在唯一会存凭证的那个文件上失效。
+    const files = [...collect(path.join(ROOT, "src"), [".ts", ".tsx", ".js"]), ...collect(path.join(ROOT, "server"), [".js", ".mjs", ".html"])];
     // 扫不到文件本身就是问题（路径写错会给出"全绿"的假象）
     expect(files.length).toBeGreaterThan(100);
     expect(findings(files)).toEqual([]);

@@ -24,7 +24,7 @@ import { useNovelStore } from "@/stores/novel-store";
 import { useUIStore } from "@/stores/ui-store";
 import { useRAGStore } from "@/stores/rag-store";
 import { useBuildStore } from "@/stores/build-store";
-import { loadAllNovelMeta } from "@/db/repositories";
+import { loadAllNovelMeta, setNovelContentHash } from "@/db/repositories";
 import { createFakeCloud, fakeBook, type FakeCloud } from "@/cloud/fake-cloud";
 import { CLOUD_ERROR_TEXT } from "@/cloud/client";
 import type { NovelMeta } from "@/parsers/types";
@@ -40,6 +40,12 @@ const cloudStub = vi.hoisted(() => ({
   reads: 0,
 }));
 const parser = vi.hoisted(() => ({ parseFile: vi.fn() }));
+/**
+ * 一期＝进度那一只手要读本机列表（`novels.toArray()`）。这里留一颗开关：
+ * 判「进度那一发红不许盖掉目录那一发的成功」时要让**本机库**炸，而不是让云端炸
+ * （云端炸那一格 `listCloudData` 自己会收成 `failed`，测不到"抛出函数外"这条路径）。
+ */
+const dbStub = vi.hoisted(() => ({ failNovels: false }));
 
 vi.mock("@/cloud/auth", () => ({
   loadCloudConfig: vi.fn(async () => {
@@ -60,11 +66,26 @@ vi.mock("@/db/repositories", () => ({
   loadAllNovelMeta: vi.fn().mockResolvedValue([]),
   deleteNovel: vi.fn().mockResolvedValue(undefined),
   loadNovel: vi.fn().mockResolvedValue(null),
+  // 第 3 步（㉜）新增的出口：整只 mock 少一个出口会变成"未处理拒绝"，红会砸在别处（坑账那条）
+  setNovelContentHash: vi.fn().mockResolvedValue(true),
+  // 一期＝进度下云要按**索引**换回本机章节 id。同样一句规矩：mock 少一只出口，红会砸在别处。
+  // 这里一律回 `null`＝"这本没那么多章"，进度那一格对不上时不许动本机（`cloud-progress.test.ts` 判它的手感）
+  getChapterIdAt: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock("@/db/database", () => ({
   sharedDB: { ragCache: { toArray: vi.fn().mockResolvedValue([]) } },
-  getUserDB: () => ({ novels: { put: vi.fn() }, chapters: { put: vi.fn() } }),
+  getUserDB: () => ({
+    novels: {
+      put: vi.fn(),
+      get: vi.fn().mockResolvedValue(undefined),
+      toArray: vi.fn(async () => {
+        if (dbStub.failNovels) throw new Error("IDB 炸了");
+        return [];
+      }),
+    },
+    chapters: { put: vi.fn() },
+  }),
 }));
 
 vi.mock("@/lib/api-client", () => ({ apiFetch: vi.fn() }));
@@ -112,6 +133,13 @@ async function mintSession() {
 }
 
 const restCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/"));
+/**
+ * 一期＝进度之后，一颗「读取云端书库」出去的是**两发** GET：列目录（`cloud_books`）＋进度那一格（`cloud_data`）。
+ * 所以旧的判据全部改成按路径数——"列目录只发一发、不白打公网第二遍"那颗牙必须留在 `cloud_books` 上，
+ * 拿总数当判据会把这一族改成恒等式（改口径不许顺手把牙磨掉）。
+ */
+const booksCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_books"));
+const dataCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data"));
 const objectCalls = () => fake.calls.filter((c) => c.path.includes("/storage/v1/"));
 
 let fake: FakeCloud;
@@ -129,6 +157,7 @@ async function settle(reads: number) {
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("sync-username", USER);
+  dbStub.failNovels = false;
   useNovelStore.setState({ currentNovel: null, novels: [], readingPositions: {} });
   useUIStore.setState({ offlineMode: false });
   useRAGStore.setState({ engine: ENGINE, cachedKeys: new Set(), lruKeys: new Set() });
@@ -156,7 +185,8 @@ describe("三态分得开（§19-D-3）", () => {
     const { container } = render(<BookSelect />);
     await settle(1);
     expect(container.querySelector("[data-cloud-state]")).toBeNull();
-    expect(screen.queryByText("云端书库")).toBeNull();
+    // 标题现在是「云端书库（全家共用一份）」，所以这里按**子串**找——拿整句精确匹配会退化成一发恒真
+    expect(screen.queryByText(/云端书库/)).toBeNull();
     expect(fake.calls).toHaveLength(0);
   });
 
@@ -185,10 +215,40 @@ describe("三态分得开（§19-D-3）", () => {
     const scan = container.querySelector("#cloud-scan") as HTMLButtonElement;
     expect(scan.disabled).toBe(false);
     fireEvent.click(scan);
-    await screen.findByText("云端书库里还没有你的书");
-    // 一发列目录（`getLiveSession` 那发续期由 auth 层自己判，这里桩好了所以不出网）
-    expect(restCalls()).toHaveLength(1);
-    expect(restCalls()[0].hasSession).toBe(true);
+    await screen.findByText(/云端书库里还没有书/);
+    // 列目录那一发**恰好一发**（`getLiveSession` 那发续期由 auth 层自己判，这里桩好了所以不出网）。
+    // 一期＝进度之后还多一发 `cloud_data`，所以这一句按路径数——总数判据会把"白打第二遍列目录"放过去。
+    expect(booksCalls()).toHaveLength(1);
+    expect(booksCalls()[0].hasSession).toBe(true);
+    // 进度那一格跟着出的这一发也要有名字：它带会话、且只有一发（不许每刷一次界面就多打一次公网）
+    expect(dataCalls()).toHaveLength(1);
+    expect(dataCalls()[0].hasSession).toBe(true);
+  });
+
+  /**
+   * 一期＝进度：书架那颗按钮顺手合一次云端进度。**这一发红不许把已经成功的目录那一发一起带走**。
+   * 炸的是本机库（不是云端）——`listCloudData` 自己会把云端那一发收成 `failed`，测不到"抛出函数外"
+   * 这条路径；而真机上 Dexie 读不出列表是会发生的（别的标签页把库锁住／配额炸了）。
+   * 红的方式（两支都打过）：刀 **G17** 摘掉 `pullCloudProgress` 的兜底 catch ⇒ 第一句红（《起风了》不见了）；
+   * 刀 **G19** 摘掉 `progressPullText` 里 `local` 那一句分支 ⇒ 后两句红（本机没成却说成云端的错）。
+   */
+  it("进度那一发炸了（本机库读不出列表）：目录照常摆出来，回执单独说实话", async () => {
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
+    dbStub.failNovels = true;
+    await mintSession();
+    const { container } = render(<BookSelect />);
+    await settle(2);
+
+    fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
+    // 目录那一发是成功的：书要摆出来、取回出口要给、整段不许被判成错误态
+    await screen.findByText("《起风了》");
+    expect(container.querySelectorAll("[data-cloud-pull]").length).toBe(1);
+    expect(container.querySelector("[data-cloud-error]")).toBeNull();
+    // 但进度这一格得说实话，不许静默吞掉；而且要**说对是谁没成**——这台机器读不出列表，不能甩锅给云端
+    const notice = container.querySelector("[data-cloud-notice]")?.textContent ?? "";
+    expect(notice).toContain("云端进度没取回来");
+    expect(notice).toContain("读不出自己的书架");
+    expect(notice).not.toContain("云端回了一个没认出来的错");
   });
 
   it("库里有书：书名、作者、章数都摆出来", async () => {
@@ -303,7 +363,7 @@ describe("红要分开说（照登录页 aff23c0 那五种实话）", () => {
     fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
 
     await screen.findByText(CLOUD_ERROR_TEXT.key_bad);
-    expect(screen.queryByText("云端书库里还没有你的书")).toBeNull();
+    expect(screen.queryByText(/云端书库里还没有书/)).toBeNull();
   });
 
   /**
@@ -335,5 +395,133 @@ describe("红要分开说（照登录页 aff23c0 那五种实话）", () => {
     expect(objectCalls()).toHaveLength(0);
     await waitFor(() =>
       expect(container.querySelector("[data-cloud-state]")?.getAttribute("data-cloud-state")).toBe("on-signed-out"));
+  });
+});
+
+/**
+ * 口径 ㉚／㉜（制作人 2026-10-09 拍）：云端是**全家共用的一个池子**，书架上列的是"我的 ∪ 池子里的"，
+ * 所以每一本都得说清**是谁传上来的**——不是按书名认，是按会话里那只 `userSub` 认。
+ *
+ * 为什么单独钉这一簇：把 `book.owner_id === cloudMe` 写成恒真（或恒假）在界面上看不出区别，
+ * 只有"我自己的那本说『我传的』、别人的那本说『别人传的』"**两条同时成立**才是真的在分人。
+ * 云上那一行没带主人时不许猜——猜"我传的"会让人以为删得动，猜"别人传的"会让人以为自己读不到。
+ */
+describe("池子里这一本是谁传的（㉚㉜）", () => {
+  const ME = "s1";
+  const OTHER = "9e2a7c10-0000-4000-8000-aaaaaaaaaaaa";
+
+  async function renderWithOwners(books: Array<{ hash: string; title: string; owner?: string | null }>) {
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
+    // 会话**必须由假云自己 mint**：手写 `accessToken:"a"` 打到假云上等于"云不认这把会话"，
+    // 它回 401、列表是空的，红会落在"我的等待方式"上而不是判据上（坑账 94 复发一次，就写在这）。
+    // `mintSession()` 把 `userSub` 定成 `s1`，所以下面 `owner_id:"s1"` 那几本才是"我自己的"。
+    await mintSession();
+    fake.setBooks(
+      books.map((b) => fakeBook({ content_hash: b.hash, title: b.title, body: BODY, owner_id: b.owner === undefined ? ME : b.owner })),
+    );
+    const { container } = render(<BookSelect />);
+    await settle(2);
+    fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
+    // 等**列表本身**落定而不是等书名：下面那条"重名的两本"用 `findByText(《同一书名》)` 会撞
+    // testing-library 的 multiple matches，那个红是我的等待方式错了，不是产品坏了（坑账 95 同族）
+    await waitFor(() => expect(container.querySelectorAll("[data-cloud-pull]").length).toBe(books.length));
+    return container;
+  }
+
+  const label = (container: HTMLElement, hash: string) =>
+    container.querySelector(`[data-cloud-uploader="${hash}"]`)?.textContent ?? null;
+
+  it("同一池子里：我传的说「我传的」，别人传的说「别人传的」（两只同时成立才叫在分人）", async () => {
+    const container = await renderWithOwners([
+      { hash: "mine", title: "我传的那本", owner: ME },
+      { hash: "theirs", title: "别人传的那本", owner: OTHER },
+    ]);
+    expect(label(container, "mine")).toBe("我传的");
+    expect(label(container, "theirs")).toBe("别人传的");
+  });
+
+  it("云上那一行没带主人 → 说「主人不明」，不许猜成我传的或不显示", async () => {
+    const container = await renderWithOwners([{ hash: "nobody", title: "没盖主人的那本", owner: null }]);
+    expect(label(container, "nobody")).toBe("主人不明");
+  });
+
+  it("认的是 `owner_id` 而不是书名（同名两本分属两个人时不会一起说成「我传的」）", async () => {
+    const container = await renderWithOwners([
+      { hash: "mine-twin", title: "重名的那本", owner: ME },
+      { hash: "theirs-twin", title: "重名的那本", owner: OTHER },
+    ]);
+    expect(label(container, "mine-twin")).toBe("我传的");
+    expect(label(container, "theirs-twin")).toBe("别人传的");
+  });
+});
+
+/**
+ * 口径 ㉜ 的第 3 步（制作人 2026-10-09「3和4都同意」）：**同一本只认 `content_hash`，不认文件名**。
+ *
+ * 为什么这一簇单独立：文档 §27 那格缺陷的形状是「从云端重新导入会在服务端书库留下第二份原文」——
+ * 旧判定只看 `fileName`，所以把同一本书换个文件名取回来就会真的再入一本（新 id、新章节、新的一份原文）。
+ * 这四条把那一格钉死：①异名同内容＝同一本（卡片直接说「已在书架」）；②运行时那道闸也按哈希查
+ * （列表是旧的时不许白下一遍）；③**不同名且不同内容必须照常给出口**（不许把新格子长成一扇挡人的门）；
+ * ④取回成功后要把云端那一行的哈希落到本机那一本上——不然第②条在这台机器上永远命中不了。
+ */
+describe("取回按内容哈希并入（㉜ 第 3 步）", () => {
+  /** 云端那本固定是 `h1`／`起风了.txt`；本机那本故意换成别的文件名 */
+  async function renderScanned(localTwin: NovelMeta | null) {
+    vi.mocked(loadAllNovelMeta).mockResolvedValue(localTwin ? [localTwin] : []);
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
+    await mintSession();
+    fake.setBooks([fakeBook({ content_hash: "h1", title: "起风了", body: BODY })]);
+    const { container } = render(<BookSelect />);
+    await settle(2);
+    fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
+    await screen.findByText("《起风了》");
+    return container;
+  }
+
+  it("本机那本换了文件名但内容哈希相同 → 卡片直接显示「已在书架」，不给取回出口", async () => {
+    const container = await renderScanned(
+      shelfNovel({ id: "n7", title: "本机这一本", fileName: "本机这一本.txt", contentHash: "h1" } as NovelMeta),
+    );
+    expect(container.querySelector('[data-cloud-pull="h1"]')).toBeNull();
+    expect(container.textContent).toContain("已在书架");
+    expect(objectCalls(), "认出同一本之后一个字节都不该再下").toHaveLength(0);
+  });
+
+  it("书架列表是旧的（别的标签页刚取回过）→ 点下去仍要先按哈希查库，不许白下一遍", async () => {
+    const container = await renderScanned(null);
+    const pull = container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement;
+    expect(pull).toBeTruthy();
+
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([
+      shelfNovel({ id: "n7", title: "本机这一本", fileName: "本机这一本.txt", contentHash: "h1" } as NovelMeta),
+    ]);
+    parser.parseFile.mockResolvedValue(shelfNovel({ id: "n8", title: "起风了", fileName: "起风了.txt" }));
+    fireEvent.click(pull);
+
+    await screen.findByText(/本机已经有《起风了》这一本（按内容认出来的），这次没再下载/);
+    expect(objectCalls(), "命中哈希就不该再打对象那一发").toHaveLength(0);
+    expect(parser.parseFile).not.toHaveBeenCalled();
+  });
+
+  it("不同名**也不同哈希**的一本书必须照常给取回出口（哈希那一格不许长成一扇挡人的门）", async () => {
+    const container = await renderScanned(
+      shelfNovel({ id: "n7", title: "别的书", fileName: "别的书.txt", contentHash: "deadbeef" } as NovelMeta),
+    );
+    const pull = container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement;
+    expect(pull).toBeTruthy();
+
+    parser.parseFile.mockResolvedValue(shelfNovel({ id: "n8", title: "起风了", fileName: "起风了.txt" }));
+    fireEvent.click(pull);
+    await screen.findByText(/已从云端导入《起风了》：2 章/);
+    expect(objectCalls()).toHaveLength(1);
+  });
+
+  it("取回成功之后要把云端那一行的 `content_hash` 落到本机那一本上（下一次才按内容认得出）", async () => {
+    parser.parseFile.mockResolvedValue(shelfNovel({ id: "n8", title: "起风了", fileName: "起风了.txt" }));
+    const container = await renderScanned(null);
+    fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
+    await screen.findByText(/已从云端导入《起风了》：2 章/);
+
+    expect(setNovelContentHash).toHaveBeenCalledWith("n8", "h1");
   });
 });

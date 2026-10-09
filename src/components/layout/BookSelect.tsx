@@ -2,7 +2,7 @@ import { useCallback, useRef, useState, useEffect, useMemo } from "react";
 import { Upload, BookOpen, Cloud, FolderOpen, FileText, Search } from "lucide-react";
 import { useFileParser } from "@/hooks/useFileParser";
 import { useNovelStore, getLastOpenedTimes } from "@/stores/novel-store";
-import { loadAllNovelMeta, deleteNovel, loadNovel } from "@/db/repositories";
+import { loadAllNovelMeta, deleteNovel, loadNovel, setNovelContentHash } from "@/db/repositories";
 import { sharedDB, getUserDB } from "@/db/database";
 import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
@@ -45,7 +45,8 @@ import {
   type CloudListRow,
 } from "@/cloud/client";
 import { getLiveSession, loadCloudConfig, loadCloudSession } from "@/cloud/auth";
-import { cloudPendingText, deleteCloudBookCompletely, flushCloudPending } from "@/cloud/write";
+import { cloudPendingText, flushCloudPending } from "@/cloud/write";
+import { progressPullText, pullCloudProgress } from "@/cloud/progress";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import type { NovelMeta } from "@/parsers/types";
 
@@ -131,7 +132,8 @@ export function BookSelect() {
    */
   const [cloudPending, setCloudPending] = useState<CloudPendingItem[]>([]);
   const [cloudFlushing, setCloudFlushing] = useState(false);
-  const [cloudForgetting, setCloudForgetting] = useState<string | null>(null);
+  /** 会话里"我是谁"（`userSub`）：共享池里要分得出「我传的」与「别人传的」（口径 ㉚㉜） */
+  const [cloudMe, setCloudMe] = useState("");
 
   /**
    * 挂载只读本机：配置与会话都从 `sharedDB.settings` 拿，**这一趟一发请求都不许往外走**
@@ -472,6 +474,10 @@ export function BookSelect() {
     setCloudListing(true);
     setCloudError(null);
     setCloudNotice(null);
+    // 「读取云端书库」＝用户主动要一次新鲜列表，本机那一份也一起重读。
+    // 卡片上「已在书架」那枚徽章（㉜：按内容哈希认）读的是 `savedNovels`，而刚导入那本的哈希是**后台**写进去的
+    // （㉔-A 上架不等云端），不重读就会一直说"没在书架上"，白给一个取回出口。
+    reloadShelf();
     try {
       const live = await getLiveSession(cloudCfg);
       if (!live.ok) {
@@ -482,7 +488,13 @@ export function BookSelect() {
         return;
       }
       setCloudSignedIn(true);
+      setCloudMe(live.session.userSub);
       setCloudBooks(await listCloudBooks(cloudCfg, live.session));
+      // 一期＝进度：这颗按钮顺手把云上那几格进度拿来合一次（㉞——它是"用户主动要一次新鲜"的那只手，
+      // 不是每次开书架都打）。这一发红**不许**盖掉目录那一发的成功，所以它自己把失败收成 summary。
+      const progress = await pullCloudProgress({}, { cfg: cloudCfg, session: live.session });
+      if (progress.status === "failed") setCloudNotice(progressPullText(progress));
+      else if (progress.status === "done" && (progress.applied + progress.unreachable + progress.absurd) > 0) setCloudNotice(progressPullText(progress));
       setCloudScanned(true);
     } catch (e) {
       const kind = e instanceof CloudError ? e.kind : "server";
@@ -494,7 +506,7 @@ export function BookSelect() {
     } finally {
       setCloudListing(false);
     }
-  }, [cloudCfg]);
+  }, [cloudCfg, reloadShelf]);
 
   /**
    * 读腿：云端字节 → `File` → 现有 `parseFile`。**这是唯一一条入库路**，
@@ -513,8 +525,20 @@ export function BookSelect() {
         return;
       }
       const name = cloudObjectName(row);
-      const existing = await loadAllNovelMeta();
-      if (existing.some((n) => n.fileName === name)) {
+      // 两道闸都在那一发下载**前面**，且都只读本机（㉜ 第 3 步）：
+      // ①内容哈希——换了文件名的同一本也算同一本，§27「云端重导会在书架留下第二份原文」那一格就是从这条漏的；
+      // ②同名——旧闸留着，同名多半就是同一本，白下一遍 21 MB 没必要。
+      // `savedNovels` 是这一页开机时读的那份，别的标签页刚取回过一本它不知道，所以没命中时要重读一次库；
+      // 重读失败就按这一份判——宁可多下一遍，也不许把一本他还没有的书说成"已有"。
+      let shelf = savedNovels;
+      if (!shelf.some((n) => n.contentHash === row.content_hash) && !shelf.some((n) => n.fileName === name)) {
+        try { shelf = await loadAllNovelMeta(); } catch (e) { console.warn("[cloud] 重读书架失败:", e); }
+      }
+      if (shelf.some((n) => n.contentHash === row.content_hash)) {
+        setCloudNotice(`本机已经有《${row.title}》这一本（按内容认出来的），这次没再下载`);
+        return;
+      }
+      if (shelf.some((n) => n.fileName === name)) {
         setCloudNotice(`《${row.title}》书架上已经有同名的一本，这次没再下载`);
         return;
       }
@@ -526,12 +550,15 @@ export function BookSelect() {
         setCloudError(`《${row.title}》没解析出正文，书架上没加这本`);
         return;
       }
+      // 云端那一行的哈希落到本机这一行上：不落，下一次就还是只能按名字认，上面第①道闸在这台机器上永远命中不了
+      await setNovelContentHash(novel.id, row.content_hash);
       setSavedNovels((prev) => {
         const meta: NovelMeta = {
           id: novel.id, title: novel.title, author: novel.author,
           fileName: novel.fileName, fileFormat: novel.fileFormat,
           totalChars: novel.totalChars, chapterCount: novel.chapterCount,
           createdAt: novel.createdAt, updatedAt: novel.updatedAt,
+          contentHash: row.content_hash,
         };
         return [meta, ...prev.filter((n) => n.id !== meta.id)];
       });
@@ -541,7 +568,7 @@ export function BookSelect() {
     } finally {
       setCloudPulling(null);
     }
-  }, [cloudCfg, parseFile, txtEncoding]);
+  }, [cloudCfg, parseFile, txtEncoding, savedNovels]);
 
   /**
    * 「补发」＝把挂着的那几本一次推上去（口径 ㉖-A 的手动那一半）。
@@ -564,29 +591,6 @@ export function BookSelect() {
     }
   }, [cloudCfg]);
 
-  /**
-   * 「从云端删除」——㉗-A 的另一半：**删本机永远不走这里**，这是单独一枚动作＋一次确认。
-   * 顺序照 §7：先删对象、成功了才删行（反过来会留下永远扫不到的孤儿文件占钱）。
-   */
-  const forgetCloudBook = useCallback(async (row: CloudListRow) => {
-    if (cloudCfg?.enabled !== true) return;
-    const yes = window.confirm(`要把《${row.title}》从**云端**删掉吗？\n\n这一步不可撤销：云上那份原文会没掉。本机书架上这本不动（删本机用卡片上那颗「删除」）。`);
-    if (!yes) return;
-    setCloudForgetting(row.content_hash);
-    setCloudError(null);
-    try {
-      const outcome = await deleteCloudBookCompletely({ content_hash: row.content_hash, storage_path: row.storage_path });
-      if (outcome.status === "half") setCloudError(`只删了一半：${outcome.detail}`);
-      else setCloudNotice(outcome.status === "deleted" ? `《${row.title}》已经从云端删掉（本机那本没动）` : `云端已经没有《${row.title}》这一本`);
-      // 重列一次：删没删掉要看得见的"能看见全量的那一面"，不是这一发的返回值（坑 81／86）
-      const live = await getLiveSession(cloudCfg);
-      setCloudBooks(live.ok ? await listCloudBooks(cloudCfg, live.session) : []);
-    } catch (e) {
-      setCloudError(CLOUD_ERROR_TEXT[e instanceof CloudError ? e.kind : "server"]);
-    } finally {
-      setCloudForgetting(null);
-    }
-  }, [cloudCfg]);
   const processFiles = useCallback(
     async (files: File[]) => {
       const valid = files.filter(isNovelFile);
@@ -1061,7 +1065,7 @@ export function BookSelect() {
           <div className="space-y-4 mt-8" data-cloud-state={cloudSignedIn ? "on-signed-in" : "on-signed-out"}>
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold flex items-center gap-2 text-muted-foreground">
-                <Cloud className="h-5 w-5" />云端书库
+                <Cloud className="h-5 w-5" />云端书库（全家共用一份）
               </h2>
               <Button variant="outline" size="sm" id="cloud-scan" onClick={scanCloud} disabled={cloudListing || !cloudSignedIn}>
                 <Search className="h-4 w-4 mr-2" />
@@ -1077,7 +1081,7 @@ export function BookSelect() {
             {cloudNotice && <p className="text-xs text-muted-foreground" data-cloud-notice>{cloudNotice}</p>}
             {/*
               还没上云的那几本（口径 ㉖-A：失败挂着、手动补发）。这一段说的是**本机有、云端没有**，
-              与上面那一句"云端书库里还没有你的书"是两格不同的事实，不许合并。
+              与上面那一句"云端书库里还没有书"是两格不同的事实，不许合并。
             */}
             {cloudPending.length > 0 && (
               <div className="space-y-1.5 rounded border border-dashed p-3" data-cloud-pending-list>
@@ -1095,12 +1099,16 @@ export function BookSelect() {
               </div>
             )}
             {cloudScanned && cloudBooks.length === 0 && !cloudError && (
-              <p className="text-sm text-muted-foreground text-center py-4">云端书库里还没有你的书</p>
+              <p className="text-sm text-muted-foreground text-center py-4" data-cloud-empty>云端书库里还没有书——谁传上来的都会列在这儿</p>
             )}
             {cloudScanned && cloudBooks.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 md:gap-4" data-cloud-list>
                 {cloudBooks.map((book) => {
-                  const onShelf = savedNovels.some((n) => n.fileName === cloudObjectName(book));
+                  // ㉜：同一本**只认内容哈希**（换了文件名的同一本也是同一本，§27 那格就在这里收口）；
+                  // 同名那一判留着兜底——旧账上那些本机行还没有哈希。
+                  const onShelf = savedNovels.some((n) =>
+                    (!!book.content_hash && n.contentHash === book.content_hash)
+                    || n.fileName === cloudObjectName(book));
                   return (
                     <Card key={book.content_hash} className="transition-all hover:shadow-md">
                       <CardContent className="p-5">
@@ -1121,6 +1129,10 @@ export function BookSelect() {
                           {typeof book.total_chars === "number" && (
                             <Badge variant="secondary" className="text-xs">{formatCharCount(book.total_chars)}</Badge>
                           )}
+                          {/* ㉚：这一段列的是**全家共享池**，所以要说清这一本是谁传上来的（认 `owner_id`，不认书名） */}
+                          <Badge variant="outline" className="text-xs text-muted-foreground" data-cloud-uploader={book.content_hash}>
+                            {!book.owner_id ? "主人不明" : book.owner_id === cloudMe ? "我传的" : "别人传的"}
+                          </Badge>
                         </div>
                         <div className="flex justify-end gap-2">
                           {onShelf ? (
@@ -1136,16 +1148,11 @@ export function BookSelect() {
                               {cloudPulling === book.content_hash ? "下载解析中..." : "加入书架"}
                             </Button>
                           )}
-                          {/* ㉗-A：云端删除是**单独一枚动作＋一次确认**，与卡片上那颗「删除此书」不同职 */}
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            data-cloud-forget={book.content_hash}
-                            onClick={() => forgetCloudBook(book)}
-                            disabled={cloudForgetting !== null}
-                          >
-                            {cloudForgetting === book.content_hash ? "删云端中..." : "从云端删除"}
-                          </Button>
+                          {/*
+                            这里**没有**删除按钮，也不许加回来（口径 ㉝）：池子里那一份是全家共用的，
+                            删它一发会让别人的书架也读不到，所以这权力只在管理页（admin）那一档。
+                            有一条静态判据按源码扫着钉这件事（`cloud-no-user-facing-delete.test.ts`）。
+                          */}
                         </div>
                       </CardContent>
                     </Card>

@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { Novel } from "@/parsers/types";
 import { userKey } from "@/lib/user-utils";
 
-interface ReadPosition { chapterId: string; chapterIndex: number; scrollTop?: number; /** 章节内偏移量（像素），相对于章节元素顶部 */ chapterOffset?: number; /** 同步冲突解决时间戳 */ updatedAt?: number }
+export interface ReadPosition { chapterId: string; chapterIndex: number; scrollTop?: number; /** 章节内偏移量（像素），相对于章节元素顶部 */ chapterOffset?: number; /** 同步冲突解决时间戳 */ updatedAt?: number }
 
 // Shallow equality helper for Zustand selectors
 export function shallow<T>(a: T, b: T): boolean {
@@ -34,6 +34,12 @@ interface NovelState {
   saveScrollTop: (scrollTop: number, chapterOffset?: number) => void;
   /** 给指定那本书更新滚动字段（切书时上一本的收尾落盘要用，不能靠 currentNovel） */
   saveScrollTopFor: (novelId: string, scrollTop: number, chapterOffset: number) => void;
+  /**
+   * 云端那条进度落成"本机这一条"。**唯一不许照 `saveReadingPosition` 抄的一格是 `updatedAt`**：
+   * 那一只手现造 `Date.now()`，用它落云端下来的旧位置会把旧值盖成"这台最新"，
+   * 下一发上云就拿它去盖另一台的新进度（㉛ 那把设备戳必须跟着云端那份走）。
+   */
+  applyCloudPosition: (novelId: string, pos: { chapterId: string; chapterIndex: number; scrollTop?: number; chapterOffset?: number; updatedAt: number }) => void;
   addChapters: (chapters: Novel["chapters"]) => void;
   /**
    * 从 localStorage 重新加载阅读进度（登录/切换用户后调用）。
@@ -226,6 +232,23 @@ export const useNovelStore = create<NovelState>((set, get) => ({
     const positions = {
       ...readingPositions,
       [novelId]: { ...existingPos, scrollTop, chapterOffset },
+    };
+    savePositions(positions);
+    set({ readingPositions: positions });
+  },
+
+  applyCloudPosition: (novelId, pos) => {
+    // 与 `saveReadingPosition` 差在一格：那一只手现造 `Date.now()`，这一只**照云端那一把设备时刻落**。
+    // 刷新成"现在"会把刚从云上拿下来的旧进度变成本机最新，下一发再推回去就盖掉了另一台的新值（㉛）。
+    const positions = {
+      ...get().readingPositions,
+      [novelId]: {
+        chapterId: pos.chapterId,
+        chapterIndex: pos.chapterIndex,
+        scrollTop: pos.scrollTop,
+        chapterOffset: pos.chapterOffset,
+        updatedAt: pos.updatedAt,
+      },
     };
     savePositions(positions);
     set({ readingPositions: positions });

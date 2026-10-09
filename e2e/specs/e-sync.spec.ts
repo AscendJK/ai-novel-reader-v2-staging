@@ -271,6 +271,10 @@ test("E4 自动离线期间读到的章节，恢复之后会随 push 补上去�
 });
 
 test("E5 同一浏览器换用户：另一个标签页必须真的重绑到新身份（不许停在旧用户的书架上）", async ({ page, context }) => {
+  // 这一条要开两个标签页＋换身份＋重绑，**单拎实测 16.3 秒**（`读数/11-E5单拎.log`），而默认预算是 30 秒：
+  // 满档八工一起跑时它在 2026-10-09 夜红过一次（`Test timeout of 30000ms exceeded`，断言本身没失败）。
+  // 抬的是这一条的时间预算，不动它的判据——慢在跨标签页重绑那一段，不是断言在猜。
+  test.setTimeout(60_000);
   const OTHER = "e2e-sync-other";
   await signInOnline(page, baseTable());
   await importFiles(page, [txtFile("A 的书.txt", miniNovel())]);

@@ -39,6 +39,12 @@ export interface FakeBook {
    * 用量是从**表里那一列**加出来的，所以只能伪造那一列，不能伪造 body。
    */
   size_bytes?: number;
+  /**
+   * 这一本是谁传的。**真云上这一列由云端盖章**（`DEFAULT (auth.jwt() ->> 'sub')`），
+   * 客户端填不进去；假云在写入那一发同样按登录者的 `sub` 盖，预置的行则按调用方给的算。
+   * 界面上的「我传的／别人传的」读的就是这一列（口径 ㉚㉜）。
+   */
+  owner_id?: string | null;
 }
 
 export interface FakeAccount {
@@ -73,6 +79,14 @@ export interface FakeCloudOptions {
   uploadFails?: { status: number; body?: unknown };
   /** 让"写目录那一行"失败：原文已经在云上了，只有那一行没落住 */
   rowWriteFails?: { status: number; body?: unknown };
+  /** `cloud_data` 那张表还没建：回第 5 步同形的 404 `PGRST205`，正文里点的是 `cloud_data` */
+  dataTableMissing?: boolean;
+  /** 表在但角色没被授权：401 `42501 permission denied for table cloud_data` */
+  dataGrantDenied?: boolean;
+  /** 四条策略没配：写那一行回 403 `42501 ... for table "cloud_data"`（A6 冒名那一发的形状） */
+  dataWriteForbidden?: boolean;
+  /** 回 200 但正文是空数组＝那一行根本没落住（坑 85 那一形） */
+  dataWriteEmpty?: boolean;
 }
 
 export interface FakeCloudCall {
@@ -93,13 +107,38 @@ export interface FakeCloud {
   expireTokens: () => void;
   /** 跑到一半改注入条件用（例如"第一次上传失败、补发时成功"） */
   setOptions: (patch: Partial<FakeCloudOptions>) => void;
-  /** 桶里现在有哪些对象路径（判"云端真删掉了"要看这一格，不能只看返回值） */
-  storedObjectPaths: () => string[];
   /** 桶里那个对象现在装的是哪些字节（写腿的"传上去的就是用户那份原文"要逐字节比） */
   storedObjectBytes: (storagePath: string) => Uint8Array | null;
+  /** 六类那张表现在有哪些行（**重列**才算落住，坑 86／87） */
+  dataRows: () => FakeDataRow[];
+  /** 台架直接往云上摆一行（绕开网络那一发，用来造"云上已经有别人的写"那种现场） */
+  putData: (row: { kind: string; key: string; json: unknown } & Partial<FakeDataRow>) => void;
+  /** 把那一行翻成软删（真表的 ㉝：行不消失，只翻那一格） */
+  softDeleteData: (kind: string, key: string) => void;
+  /** 某一发真正送出去的正文（判"我们送没送那一列"要看这个，不看返回值） */
+  lastBody: (method: string) => string;
+  /** 那一发假云的时钟往前挪（触发器那把 `arrived_at` 才量得出"两次写不一样"） */
+  advanceClock: (ms: number) => void;
+}
+
+/** `cloud_data` 那一行：主键是 `(owner_id, kind, key)`，没有单独的 `id` */
+export interface FakeDataRow {
+  owner_id: string;
+  kind: string;
+  key: string;
+  json: unknown;
+  updated_at: string | null;
+  arrived_at: string | null;
+  deleted: boolean;
 }
 
 const FAKE_BASE = "http://127.0.0.1:59999/cloud";
+
+/**
+ * 假云上那枚默认账号（**唯一出处**：单测与浏览器层都从这里抄，spec 里再手抄一遍就会漂）。
+ * `sub` 就是真表里 `owner_id` 会被盖成的那个值，界面上的「我传的」按它认。
+ */
+export const FAKE_ACCOUNT: FakeAccount = { email: "reader@example.org", password: "hunter2-hunter2", sub: "11111111-1111-1111-1111-111111111111" };
 
 interface FakeToken {
   accessToken: string;
@@ -144,13 +183,22 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
   const key = opts.key ?? "fake-publishable-key";
-  const accounts = opts.accounts ?? [{ email: "reader@example.org", password: "hunter2-hunter2", sub: "11111111-1111-1111-1111-111111111111" }];
+  const accounts = opts.accounts ?? [FAKE_ACCOUNT];
   let books = opts.books ?? [];
   let live: FakeCloudOptions = { ...opts };
   /** 桶里的对象：路径 → 字节。与 `books`（目录行）是两张面，写腿要两张都对得上才算落住 */
   const objects = new Map<string, Uint8Array>();
   const tokens = new Map<string, FakeToken>();
   const calls: FakeCloudCall[] = [];
+  /** `cloud_data` 那张表（第 5 步建的那张）：主键 `(owner_id, kind, key)`，没有单独的 id */
+  let data: FakeDataRow[] = [];
+  /** 假云的"云端时钟"偏移：量触发器那把 `arrived_at` 每次写都要不一样，得能让它走起来 */
+  let clockOffset = 0;
+  /** 每一发真正送出去的正文，按方法留着（判"我们送没送那一列"要看这个，不看返回值） */
+  const sentBodies = new Map<string, string>();
+  const cloudNow = () => new Date(Date.now() + clockOffset).toISOString();
+  /** 表上那一列的 CHECK：真云只收这六枚（第 5 步 A7 量到坏 kind 回 400 `23514 cloud_data_kind_in`） */
+  const DATA_KINDS = ["progress", "notes", "summaries", "maps", "graphs", "preferences"];
   let seq = 0;
 
   const seedObjects = () => {
@@ -183,6 +231,7 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
     total_chars: b.total_chars ?? null,
     status: b.status ?? "ok",
     uploaded_at: b.uploaded_at ?? "2026-10-08T12:00:00Z",
+    owner_id: b.owner_id ?? null,
   });
 
   const fetchImpl: CloudFetch = async (input, init) => {
@@ -193,6 +242,9 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
     const authorization = headers.Authorization ?? headers.authorization ?? "";
     const apikey = headers.apikey ?? "";
     calls.push({ url, method, hasSession: authorization.startsWith("Bearer "), path });
+    // 判"我们到底送没送那一列"（②：`arrived_at` 不许客户端填）要看的**是这一发出去的正文字面**，
+    // 不是返回值——返回值是假云自己造的，产品送了什么它说了不算。
+    if (typeof init?.body === "string") sentBodies.set(method, init.body);
 
     // 云商家查 apikey 在查会话之前：key 错时连"你没登录"都报不出来
     if (apikey !== key) {
@@ -212,6 +264,20 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
     };
     const deniedByPolicy = (): Response =>
       json(403, { code: "42501", message: `new row violates row-level security policy for table "cloud_books"` });
+
+    // 2026-10-09 口径 ㉝：App 这一侧**一根手指都不许碰池子里的删除**，所以假云不再演"删成功了"，
+    // 而是一律明拒（原来那两支"演删除"的分支已经删掉）。为什么不干脆删掉了事、让 DELETE 掉进默认分支：
+    // 那样桩会拿"读到 200＋一堆字节"回它，谁把删除手加回来只看见一个像成功的回执，
+    // "App 里没人发 DELETE"那两条判据（e2e 的 BC13＋静态那条）就少了牙。
+    // 管理页那一档要真演删除，用的是另一只桩（`e2e/serve-admin.mjs`），不受这一条影响。
+    if (method === "DELETE") {
+      return json(400, {
+        statusCode: "405",
+        error: "MethodNotAllowed",
+        message: "假云拒绝 DELETE：云端那一池是全家共用的，删只归管理页（口径 ㉝）",
+        code: "MethodNotAllowedByFake",
+      });
+    }
 
     if (path.endsWith("/auth/v1/token")) {
       let body: Record<string, string> = {};
@@ -268,7 +334,9 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
         return /^eq\.(.+)$/i.exec(raw)?.[1] ?? raw;
       };
       const onlySize = (params.get("select") ?? "").toLowerCase() === "size_bytes";
-      // RLS 的替身：只回这张账号自己的行。界面上"库里没书"与"没登录"必须是两种红
+      // RLS 的替身（**2026-10-09 第 4 步之后对齐真云**：`anr_books_select` 是 `using (true)`，
+      // 任何登录者都列得到全量——那一趟量到「乙列目录 2 行、看得见甲那一行」）。
+      // 界面上"库里没书"与"没登录"必须是两种红，所以这里不猜身份、只按路径与过滤参数回。
       let rows = books.map(rowOf);
       const hashFilter = eqParam("content_hash");
       if (hashFilter) rows = rows.filter((r) => r.content_hash === hashFilter);
@@ -281,21 +349,96 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
         const sent = JSON.parse((await textOfBody(init?.body)) || "{}") as Record<string, unknown>;
         const hash = String(sent.content_hash ?? "");
         if (!hash) return json(400, { message: "Failing row contains null content_hash" });
-        // `on_conflict=content_hash`＋merge-duplicates 的替身：有那行就并字段，没有就插一行
+        // `on_conflict=content_hash`＋merge-duplicates 的替身：有那行就并字段，没有就插一行。
+        // **`owner_id` 由云端盖章**（真表是 `DEFAULT (auth.jwt() ->> 'sub')`，客户端送什么都盖不掉），
+        // 所以这里接住 `sent` 之后仍然把登录者的 `sub` 按上去——`㉜` 那条"认人不认书名"才判得出来。
         books = books.some((b) => b.content_hash === hash)
-          ? books.map((b) => (b.content_hash === hash ? ({ ...b, ...sent } as FakeBook) : b))
-          : [...books, seedBook(sent)];
+          ? books.map((b) => (b.content_hash === hash ? ({ ...b, ...sent, owner_id: b.owner_id ?? who.sub } as FakeBook) : b))
+          : [...books, seedBook(sent, who.sub)];
         const written = books.find((b) => b.content_hash === hash) as FakeBook;
         return json(201, [rowOf(written)]);
       }
-      if (method === "DELETE") {
-        if (live.writeForbidden) return deniedByPolicy();
-        if (!hashFilter) return json(400, { message: "删除要带 content_hash=eq.<hash>，假云不接整表删除" });
-        const removed = rows;
-        books = books.filter((b) => b.content_hash !== hashFilter);
-        return json(200, removed);
-      }
+      // DELETE 在上面那一发就统一拒了（㉝），这里不再演"删成功"
       return json(200, rows);
+    }
+
+    if (path.includes("/rest/v1/cloud_data")) {
+      // 形状全部照 2026-10-09 傍晚第 5 步在他真云量回来的八臂（文档 §38.4）
+      if (live.dataTableMissing) {
+        return json(404, { code: "PGRST205", details: null, hint: null, message: "Could not find the table 'public.cloud_data' in the schema cache" });
+      }
+      if (live.dataGrantDenied) {
+        return json(401, { code: "42501", details: null, hint: "Grant the required privileges to the current role with: GRANT SELECT ON public.cloud_data TO anon;", message: "permission denied for table cloud_data" });
+      }
+      const dataToken = tokens.get(token);
+      if (!dataToken || dataToken.expiresAt <= Date.now()) {
+        // 没会话＝走 `anon` 那一档，而那张表对 anon 是全撤（第 5 步 A7 真云回 401）
+        return json(401, { code: "42501", details: null, hint: null, message: "permission denied for table cloud_data" });
+      }
+      const who = dataToken.sub;
+      const params = new URL(url).searchParams;
+      const eqParam = (name: string): string | null => {
+        const raw = params.get(name);
+        if (!raw) return null;
+        return /^eq\.(.+)$/i.exec(raw)?.[1] ?? raw;
+      };
+      const wantKind = eqParam("kind");
+      const wantKey = eqParam("key");
+      const hideDeleted = (params.get("deleted") ?? "").toLowerCase() === "is.false";
+      const matches = (r: FakeDataRow) =>
+        r.owner_id === who && (!wantKind || r.kind === wantKind) && (!wantKey || r.key === wantKey) && (!hideDeleted || !r.deleted);
+
+      if (method === "GET") return json(200, data.filter(matches));
+
+      if (method === "POST") {
+        if (live.dataWriteForbidden) {
+          return json(403, { code: "42501", details: null, hint: null, message: 'new row violates row-level security policy for table "cloud_data"' });
+        }
+        const sent = JSON.parse((await textOfBody(init?.body)) || "{}") as Record<string, unknown>;
+        const kind = String(sent.kind ?? "");
+        const key = String(sent.key ?? "");
+        if (!key) return json(400, { code: "23502", message: "null value in column 'key' of relation 'cloud_data' violates not-null constraint" });
+        // 那一列的 CHECK 是真表上的那条（A7 原话），不是开关——送一枚清单外的 kind 就回这一发
+        if (!DATA_KINDS.includes(kind)) {
+          return json(400, { code: "23514", details: null, hint: null, message: `new row for relation "cloud_data" violates check constraint "cloud_data_kind_in"` });
+        }
+        // **`owner_id` 由云端按登录者盖章**：客户端送什么都盖不掉（A6 冒名那一发在真云回 403，这里按同一形状演）
+        // **`arrived_at` 每次写都重盖**（那只触发器，A3 量到：客户端自填 2020 被盖成"现在"）
+        const stamp = cloudNow();
+        const next = {
+          owner_id: who,
+          kind,
+          key,
+          json: sent.json ?? {},
+          updated_at: typeof sent.updated_at === "string" ? sent.updated_at : stamp,
+          arrived_at: stamp,
+          deleted: typeof sent.deleted === "boolean" ? sent.deleted : false,
+        };
+        const at = data.findIndex((r) => r.owner_id === who && r.kind === kind && r.key === key);
+        if (at >= 0) data = data.map((r, i) => (i === at ? next : r));
+        else data = [...data, next];
+        if (live.dataWriteEmpty) return json(200, []);
+        return json(201, [data[at >= 0 ? at : data.length - 1]]);
+      }
+
+      if (method === "PATCH") {
+        const sent = JSON.parse((await textOfBody(init?.body)) || "{}") as Record<string, unknown>;
+        const stamp = cloudNow();
+        let touched = 0;
+        data = data.map((r) => {
+          if (!matches(r)) return r;
+          touched += 1;
+          return {
+            ...r,
+            json: "json" in sent ? sent.json : r.json,
+            updated_at: typeof sent.updated_at === "string" ? sent.updated_at : r.updated_at,
+            deleted: typeof sent.deleted === "boolean" ? sent.deleted : r.deleted,
+            arrived_at: stamp,
+          };
+        });
+        return json(200, touched ? data.filter(matches) : []);
+      }
+      return json(200, data.filter(matches));
     }
 
     if (path.includes("/storage/v1/object/")) {
@@ -321,14 +464,7 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
         objects.set(storagePath, await bytesOfBody(init?.body));
         return json(200, { Id: `fake-${storagePath.length}`, Key: `library/${storagePath}`, Path: `library/${storagePath}` });
       }
-      if (method === "DELETE") {
-        if (live.writeForbidden) return deniedByPolicy();
-        if (!objects.has(storagePath)) {
-          return json(400, { statusCode: "404", error: "not_found", message: "Object not found", code: "NoSuchKey" });
-        }
-        objects.delete(storagePath);
-        return json(200, { Message: "Successfully deleted" });
-      }
+      // 桶里的对象同样不许 App 删（上面那一发统一的 DELETE 拒绝已经把这一支挡在外面）
 
       const bytes = objects.get(storagePath);
       if (!bytes) return json(400, { statusCode: "404", error: "not_found", message: "Object not found", code: "NoSuchKey" });
@@ -345,19 +481,36 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
     calls,
     setBooks: (next) => { books = next; seedObjects(); },
     setOptions: (patch) => { live = { ...live, ...patch }; },
-    storedObjectPaths: () => [...objects.keys()],
     /** 桶里那个对象现在的字节（写腿的字节级判据要读这一格：云端存的必须是**用户选的那份原文**） */
     storedObjectBytes: (storagePath: string) => objects.get(storagePath) ?? null,
+    /** 六类那张表现在有哪些行（判"落没落到那一行"要重列，坑 86／87） */
+    dataRows: () => data.map((r) => ({ ...r })),
+    /** 台架直接摆一行到云上（绕开网络那一发）：造"云上已经有别人写的那一格"那种现场用这一支 */
+    putData: (row: { kind: string; key: string; json: unknown } & Partial<FakeDataRow>) => {
+      const owner = row.owner_id ?? FAKE_ACCOUNT.sub;
+      const full: FakeDataRow = { arrived_at: cloudNow(), deleted: false, updated_at: null, ...row, owner_id: owner };
+      const at = data.findIndex((r) => r.owner_id === owner && r.kind === row.kind && r.key === row.key);
+      data = at >= 0 ? data.map((r, i) => (i === at ? full : r)) : [...data, full];
+    },
+    /** 翻成软删（㉝：行不消失，只翻那一格） */
+    softDeleteData: (kind: string, key: string) => {
+      data = data.map((r) => (r.kind === kind && r.key === key ? { ...r, deleted: true, arrived_at: cloudNow() } : r));
+    },
+    /** 那一发真正送出去的正文字面 */
+    lastBody: (method: string) => sentBodies.get(method.toUpperCase()) ?? "",
+    /** 假云的云端时钟走起来：触发器那把 `arrived_at` 两次写要不一样才量得出"每次写盖一次" */
+    advanceClock: (ms: number) => { clockOffset += ms; },
     // 把已发出去的令牌都判成过期：测"会话过期要说实话、不许静默重试"那一格
     expireTokens: () => { for (const t of tokens.values()) t.expiresAt = Date.now() - 1000; },
   };
 }
 
 /** 写腿落进来的行在假云上还没有对应的 `FakeBook` 时，按那一行造一本（正文留空：谁要读它就该先上传） */
-function seedBook(sent: Record<string, unknown>): FakeBook {
+function seedBook(sent: Record<string, unknown>, ownerSub: string): FakeBook {
   const hash = String(sent.content_hash ?? "unknown");
   return {
     content_hash: hash,
+    owner_id: ownerSub,
     title: String(sent.title ?? "（云端行）"),
     file_name: String(sent.file_name ?? `${hash}.txt`),
     file_format: (String(sent.file_format ?? "txt") as "txt" | "epub"),
@@ -386,5 +539,6 @@ export function fakeBook(overrides: Partial<FakeBook> & { content_hash: string; 
     status: overrides.status ?? "ok",
     uploaded_at: overrides.uploaded_at,
     size_bytes: overrides.size_bytes,
+    owner_id: overrides.owner_id ?? null,
   };
 }

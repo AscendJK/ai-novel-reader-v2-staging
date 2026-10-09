@@ -43,6 +43,7 @@ async function writeNovelOnce(db: ReturnType<typeof getUserDB>, novel: Novel): P
       totalChars: novel.totalChars,
       createdAt: novel.createdAt,
       updatedAt: novel.updatedAt,
+      contentHash: novel.contentHash,
     });
 
     const chapterRecords = novel.chapters.map((ch) => ({
@@ -62,6 +63,45 @@ async function writeNovelOnce(db: ReturnType<typeof getUserDB>, novel: Novel): P
       await db.chapters.bulkPut(chapterRecords.slice(i, i + BATCH_SIZE));
     }
   });
+}
+
+/**
+ * 只补 `contentHash` 那一格（口径 ㉜ 第 3 步）。
+ *
+ * 为什么不叫调用方用 `saveNovel`：那一只手要重写整本书的章节，而几十 MB 的正文
+ * 在补发／取回这一刻根本没在手边；`update` 只碰那一行那一格，`novels` 里别的字段与 `chapters` 一个字都不动。
+ * 返回 false 表示"这台机器上没有这一本"（本机删掉之后待传账还在，补发路上真会这样）。
+ */
+export async function setNovelContentHash(novelId: string, contentHash: string): Promise<boolean> {
+  if (!novelId || !contentHash) return false;
+  const db = getUserDB();
+  try {
+    const changed = await db.novels.update(novelId, { contentHash });
+    return changed === 1;
+  } catch (e) {
+    console.error("setNovelContentHash failed:", e);
+    return false;
+  }
+}
+
+/**
+ * 这本书第 `index` 章在本机叫什么 id（云端那份进度落回本机时要用）。
+ *
+ * 为什么云端不直接存 `chapterId`：那是导入那一刻现造的 UUID（`parsers/utils.ts:17-38`），
+ * 同一本书在另一台设备上压根不是那串。所以云上只存**第几章**，回到本机再按索引查这一台的 id；
+ * 查不到就是这一台的书没那么多章（换过文件／重导过），调用方要把它当"对不上"而不是当第 0 章。
+ */
+export async function getChapterIdAt(novelId: string, index: number): Promise<string | null> {
+  if (!novelId || !Number.isInteger(index) || index < 0) return null;
+  const db = getUserDB();
+  try {
+    const rows = await db.chapters.where("novelId").equals(novelId).toArray();
+    const hit = rows.find((r) => r.index === index && !r.deleted);
+    return hit?.id ?? null;
+  } catch (e) {
+    console.error("getChapterIdAt failed:", e);
+    return null;
+  }
 }
 
 export async function loadNovel(novelId: string, chapterIndex?: number, loadAllContent?: boolean): Promise<Novel | null> {
@@ -103,6 +143,7 @@ export async function loadNovel(novelId: string, chapterIndex?: number, loadAllC
       fileName: record.fileName, fileFormat: record.fileFormat,
       totalChars: record.totalChars, chapterCount: totalCount,
       createdAt: record.createdAt, updatedAt: record.updatedAt,
+      contentHash: record.contentHash,
       chapters,
     };
   } catch (e) {
@@ -169,6 +210,7 @@ export async function loadAllNovelMeta(): Promise<NovelMeta[]> {
       fileName: r.fileName, fileFormat: r.fileFormat,
       totalChars: r.totalChars, chapterCount: countMap.get(r.id) || 0,
       createdAt: r.createdAt, updatedAt: r.updatedAt,
+      contentHash: r.contentHash,
     }));
   } catch (e) {
     // 数据库被并发关闭（如切换用户/重新登录导致 setCurrentUser 关闭旧实例）：
@@ -197,6 +239,7 @@ export async function loadAllNovels(): Promise<Novel[]> {
         fileName: record.fileName, fileFormat: record.fileFormat,
         totalChars: record.totalChars, chapterCount: chapterRecords.length,
         createdAt: record.createdAt, updatedAt: record.updatedAt,
+        contentHash: record.contentHash,
         chapters: chapterRecords.map((ch) => ({
           id: ch.id, novelId: ch.novelId, index: ch.index,
           title: ch.title, content: ch.content,

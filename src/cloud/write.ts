@@ -9,8 +9,9 @@
  *    问到了就**一发 PUT 都不发**，回执写「云端已有这一本，没重传」。
  * 3. **㉖-A 失败挂着手动补发**：任何一步红 → 记 `cloud-pending:${user}` ＋ 停放原文字节，
  *    界面上「还没上云」＋一枚「补发」。不自动重试（那朵云的 paused 会把重试刷成一串没用的红）。
- * 4. **㉗-A 删本机默认不碰云端**：这一层没有任何"删本机"的入口；
- *    云端那一侧的删除是单独一只手（`deleteCloudBookCompletely`），由界面上单独的动作＋一次确认调用。
+ * 4. **㉗-A 删本机默认不碰云端**：这一层没有任何"删本机"的入口，销账只清本机那两格账。
+ *    2026-10-09 口径 ㉝ 之后，**云端那一侧也没有删除入口**：池子里那一份是全家共用的，
+ *    删它只在管理页（admin）那一档，产品代码里那一族名字由静态判据钉着不许回来（见 `client.ts` 末尾）。
  *
  * 配额闸（§21.5／§23.1）：免费档 1 GB 文件，**按全站合计**换算——制作人的库实测 7 本共 81.5 MB、
  * 最大一本 21.5 MB，所以阈值定在 800 MB（不是估的几百本）：到了线**拒写并明说「已用 X/Y」**，
@@ -18,12 +19,11 @@
  */
 
 import { formatBytes } from "@/lib/storage-stats";
+import { setNovelContentHash } from "@/db/repositories";
 import {
   CLOUD_ERROR_TEXT,
   CloudError,
   cloudNovelObjectPath,
-  deleteCloudBookRow,
-  deleteCloudObject,
   fetchCloudUsageBytes,
   findCloudBookByHash,
   putCloudObject,
@@ -120,6 +120,11 @@ async function pushTarget(
   }
   const storagePath = cloudNovelObjectPath(contentHash, extOf(target.fileFormat));
   let objectUp = target.objectUp === true;
+
+  // ㉜ 第 3 步：指纹一算出来就落到本机那一行。这一格记的是「这些字节是什么」，
+  // 与「云上有没有」无关——所以下面无论走到哪条落点（uploaded／already_there／queued）它都已经落好了，
+  // 界面与下一次取回都读它。返回 false 只表示本机没有这一本（销账之后才补发那条路），不是错误。
+  await setNovelContentHash(target.novelId, contentHash);
 
   const fail = async (reason: CloudPendingReason): Promise<CloudWriteOutcome> => {
     // 字节先停放，账再记（顺序反过来的话，中途崩了会留下一条点「补发」无字节的死账）
@@ -231,42 +236,6 @@ export async function flushCloudPending(deps: CloudWriteDeps = {}): Promise<Clou
     out.push(outcome);
   }
   return out;
-}
-
-/** 云端那一本的状态（界面「从云端删除」之后要说准是哪一种） */
-export type CloudDeleteOutcome =
-  | { status: "deleted" }
-  /** 两边本来就没有／都删干净了 */
-  | { status: "gone" }
-  /** 对象删了、行没删（或反过来）＝§7 那张表里的「待清理」，界面不许说"删好了" */
-  | { status: "half"; detail: string };
-
-/**
- * ㉗-A 的另一半：**云端删除是单独一枚动作＋一次确认**，删本机永远不走这里。
- *
- * §7 那句話在这里是硬的：**先删对象，成功后才删行**。
- * 先删行会留下"永远扫不到的孤儿文件"（占钱、没人知道它在）；先删对象万一删行失败，
- * 留下的是**可发现、可重试**的死链。所以 `half` 那一格必须报出来，不许合并成一句"删了"。
- */
-export async function deleteCloudBookCompletely(
-  row: { content_hash: string; storage_path: string },
-  deps: CloudWriteDeps = {},
-): Promise<CloudDeleteOutcome> {
-  const gate = await openGate(deps);
-  if (!gate.ok) return { status: "half", detail: gate.why === "off" ? "云端书库没开，这一本没去碰" : "云端没登录，这一本没去碰" };
-  const { cfg, session } = gate;
-  const object = await deleteCloudObject(cfg, session, row.storage_path, deps);
-  let bookRow: "deleted" | "already_gone";
-  try {
-    bookRow = await deleteCloudBookRow(cfg, session, row.content_hash, deps);
-  } catch (e) {
-    // 对象已经不在了，行还留着＝那一行现在是死链：可发现、可重试，界面必须说这一句
-    const why = e instanceof CloudError ? CLOUD_ERROR_TEXT[e.kind] : String(e);
-    return { status: "half", detail: `原文已经从云端删掉，但目录那一行还在（点了会读不到）：${why}` };
-  }
-  if (object === "deleted" && bookRow === "deleted") return { status: "deleted" };
-  // 两边现在都是空的（其中一边本来就没东西）＝对用户要的"云上没这一本"这件事，目的达成
-  return { status: "gone" };
 }
 
 /** 待传账上那一条在界面上要说的那句实话（**唯一出处**：书架那一栏与补发回执读的是这同一只手） */

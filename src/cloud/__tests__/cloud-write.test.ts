@@ -8,6 +8,7 @@
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach } from "vitest";
 import { sharedDB, getUserDB, setCurrentUser } from "@/db/database";
+import { loadAllNovelMeta } from "@/db/repositories";
 import { createFakeCloud, fakeBook, type FakeBook } from "../fake-cloud";
 import {
   listCloudBooks,
@@ -23,7 +24,6 @@ import {
   CLOUD_FILE_BLOCK_BYTES,
   cloudPendingText,
   cloudReceiptText,
-  deleteCloudBookCompletely,
   flushCloudPending,
   pushBookToCloud,
   type CloudWriteTarget,
@@ -254,7 +254,7 @@ describe("判据 6｜配额闸：到了线拒写并明说「已用 X/Y」，不�
   });
 });
 
-describe("判据 5｜㉗-A：删本机不碰云端；云端删除是单独一枚动作，先删对象再删行", () => {
+describe("判据 5｜㉗-A＋㉝：删本机只销本机那两格账，App 这一侧没有任何通往池子的删除手", () => {
   it("删本机（销账）→ 一条云端请求都不发，字节跟着清", async () => {
     fake.setOptions({ uploadFails: { status: 500, body: { message: "内部错误" } } });
     await pushBookToCloud(target("n1", "甲", BODY_A), { cloudFetch: fake.fetchImpl });
@@ -267,40 +267,12 @@ describe("判据 5｜㉗-A：删本机不碰云端；云端删除是单独一枚
     expect(item).toBeUndefined();
   });
 
-  it("云端那一本真删 → 先 DELETE 对象、后 DELETE 行；重列云端看不见、桶里也没有了", async () => {
-    const book = fakeBook({ content_hash: hashOf(BODY_A), title: "要删的", body: BODY_A });
-    fake.setBooks([book]);
-    const outcome = await deleteCloudBookCompletely({ content_hash: book.content_hash, storage_path: book.storage_path }, { cloudFetch: fake.fetchImpl });
-    expect(outcome.status).toBe("deleted");
-
-    const order = fake.calls.filter((c) => c.method === "DELETE").map((c) => (c.path.includes("/storage/v1/") ? "object" : "row"));
-    expect(order).toEqual(["object", "row"]);
-    // 换到能看见全量的那一面复核（坑 81）
-    expect(await listCloudBooks(cfg, session, { cloudFetch: fake.fetchImpl })).toHaveLength(0);
-    expect(fake.storedObjectPaths()).not.toContain(book.storage_path);
-  });
-
-  it("对象删了、行没删掉 → 报「half」并说清那是死链，不许合并成一句「删好了」", async () => {
-    const book = fakeBook({ content_hash: hashOf(BODY_A), title: "半删的", body: BODY_A });
-    fake.setBooks([book]);
-    fake.calls.length = 0;
-    const original = fake.fetchImpl;
-    const outcome = await deleteCloudBookCompletely(
-      { content_hash: book.content_hash, storage_path: book.storage_path },
-      {
-        cloudFetch: async (url, init) => {
-          if ((init?.method ?? "GET").toUpperCase() === "DELETE" && !url.includes("/storage/v1/")) {
-            return new Response(JSON.stringify({ code: "42501", message: "permission denied for table cloud_books" }), { status: 401, headers: { "content-type": "application/json" } });
-          }
-          return original(url, init);
-        },
-      },
-    );
-    expect(outcome.status).toBe("half");
-    if (outcome.status !== "half") return;
-    expect(outcome.detail).toContain("目录那一行还在");
-  });
-
+  /**
+   * 2026-10-09 ㉝ 撤掉了这一档原来的两条用例（「云端那一本真删：先对象后行」与「对象删了行没删→报 half」）：
+   * 它们判的那只手已经被产品删掉了，判一个不存在的动作不叫判据。
+   * "App 这一侧没有任何删除手"现在由两处钉：静态那条
+   * （`src/cloud/__tests__/cloud-no-user-facing-delete.test.ts`）与浏览器层的 BC13。
+   */
   it("同路径重复创建不算失败：真云把 409 写在正文里、HTTP 回 400（§26），那一句是「已经在那儿了」", async () => {
     const bytes = new TextEncoder().encode(BODY_A);
     const path = `novels/${hashOf(BODY_A)}.txt`;
@@ -329,5 +301,50 @@ describe("写腿不许碰的那几样", () => {
       "POST object",
       "POST row",
     ]);
+  });
+});
+
+/**
+ * ㉜ 第 3 步（制作人 2026-10-09「3和4都同意」）：书架上"同一本"**只认 `content_hash`**。
+ * 所以指纹得落到本机那一行上，而且它是**内容的事实**、不是"上云成功了"的回执——
+ * 传失败挂着待传的那一刻，"这一本是什么字节"也已经确定了，界面与下一次取回都读它。
+ */
+describe("㉜ 第 3 步｜指纹算出来就落到本机那一行", () => {
+  const hashOfRow = async (id: string) => (await loadAllNovelMeta()).find((m) => m.id === id)?.contentHash ?? null;
+
+  beforeEach(async () => {
+    const db = getUserDB();
+    await db.novels.clear();
+    await db.novels.put({
+      id: "n1", title: "甲", author: undefined, fileName: "甲.txt", fileFormat: "txt",
+      totalChars: BODY_A.length, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_001,
+    });
+  });
+
+  it("传成功了 → 那一行带上哈希（下一次从云端取回同一本才认得出「已经在书架上」）", async () => {
+    const outcome = await pushBookToCloud(target("n1", "甲", BODY_A), { cloudFetch: fake.fetchImpl });
+    expect(outcome.status).toBe("uploaded");
+    expect(await hashOfRow("n1")).toBe(hashOf(BODY_A));
+  });
+
+  it("云端已有同一本（一个字节没重传）→ 同样要落", async () => {
+    fake.setBooks([fakeBook({ content_hash: hashOf(BODY_A), title: "云上那一本", body: BODY_A })]);
+    const outcome = await pushBookToCloud(target("n1", "甲", BODY_A), { cloudFetch: fake.fetchImpl });
+    expect(outcome.status).toBe("already_there");
+    expect(await hashOfRow("n1")).toBe(hashOf(BODY_A));
+  });
+
+  it("传失败、挂着待传 → **照样落**：这一格记的是「这些字节是什么」，不是「云上有没有」", async () => {
+    fake.setOptions({ uploadFails: { status: 500, body: { message: "内部错误" } } });
+    const outcome = await pushBookToCloud(target("n1", "甲", BODY_A), { cloudFetch: fake.fetchImpl });
+    expect(outcome.status).toBe("queued");
+    expect(await hashOfRow("n1")).toBe(hashOf(BODY_A));
+  });
+
+  it("本机压根没有那一本（销账之后才补发的路）→ 不写，也不许凭空长出一行", async () => {
+    await getUserDB().novels.delete("n1");
+    await pushBookToCloud(target("n1", "甲", BODY_A), { cloudFetch: fake.fetchImpl });
+    expect(await hashOfRow("n1")).toBeNull();
+    expect((await loadAllNovelMeta()).map((m) => m.id)).toEqual([]);
   });
 });

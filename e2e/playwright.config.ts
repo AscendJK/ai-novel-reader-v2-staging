@@ -17,6 +17,10 @@ const BASE_URL = `http://127.0.0.1:${PORT}/ai-novel-reader-v2/`;
 const BUILD_PORT = Number(process.env.E2E_BUILD_PORT ?? 5275);
 const BUILD_BASE_URL = `http://127.0.0.1:${BUILD_PORT}/ai-novel-reader-v2/`;
 
+/** 管理页那一档再占一个端口（`e2e/serve-admin.mjs`），三个 origin 互不串台。 */
+const ADMIN_PORT = Number(process.env.E2E_ADMIN_PORT ?? 5276);
+const ADMIN_BASE_URL = `http://127.0.0.1:${ADMIN_PORT}/`;
+
 export default defineConfig({
   testDir: "./specs",
   outputDir: path.join(repoRoot, "test-results"),
@@ -44,6 +48,9 @@ export default defineConfig({
   projects: [
     { name: "chromium" },
     { name: "build", testDir: "./specs-build", use: { baseURL: BUILD_BASE_URL } },
+    // 后端管理页：`/admin` 由 Express 发（`server/index.js:71`），vite dev 那一档里它不存在，
+    // 所以单独一个 project ＋单独一只伺服（不同 origin 也就不同 baseURL）。
+    { name: "admin", testDir: "./specs-admin", use: { baseURL: ADMIN_BASE_URL } },
   ],
   webServer: [
     {
@@ -55,12 +62,20 @@ export default defineConfig({
       timeout: 120_000,
     },
     {
-      // 起之前可能要重建 dist/（源码比产物新），所以这一档的预算给到构建的量级
+      // 这一档的预算给到构建的量级
       command: `node "${path.join(here, "serve-dist.mjs")}"`,
       cwd: repoRoot,
       url: BUILD_BASE_URL,
       reuseExistingServer: !process.env.CI,
       timeout: 300_000,
+    },
+    {
+      // 后端管理页那一档（`specs-admin`）：一只小伺服发 `server/admin.html` ＋假管理端点
+      command: `node "${path.join(here, "serve-admin.mjs")}"`,
+      cwd: repoRoot,
+      url: `${ADMIN_BASE_URL}admin`,
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
     },
   ],
 });

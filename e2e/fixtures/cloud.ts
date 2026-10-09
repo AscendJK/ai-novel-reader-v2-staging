@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { createFakeCloud } from "../../src/cloud/fake-cloud";
+import { createFakeCloud, FAKE_ACCOUNT } from "../../src/cloud/fake-cloud";
 import type { FakeBook, FakeCloud, FakeCloudOptions } from "../../src/cloud/fake-cloud";
 
 /**
@@ -75,8 +75,10 @@ export async function stubCloud(page: Page, opts: FakeCloudOptions = {}): Promis
   };
 }
 
-/** 假账号：与 `fake-cloud.ts` 里那枚默认账号同一个形状，spec 不必手抄密码 */
-export const CLOUD_ACCOUNT = { email: "reader@example.org", password: "hunter2-hunter2" };
+/** 假账号：抄 `fake-cloud.ts` 里那一只出处（spec 里手抄过一次密码就会跟着漂） */
+export const CLOUD_ACCOUNT = { email: FAKE_ACCOUNT.email, password: FAKE_ACCOUNT.password };
+/** 这枚账号在表里的 `owner_id` 就是它——界面上的「我传的」按这个值认（㉚㉜） */
+export const CLOUD_ACCOUNT_SUB = FAKE_ACCOUNT.sub;
 
 export type { FakeBook, FakeCloud };
 export { fakeBook } from "../../src/cloud/fake-cloud";

@@ -58,6 +58,7 @@
   <button class="tab" data-tab="novels">小说</button>
   <button class="tab" data-tab="backups">备份</button>
   <button class="tab" data-tab="settings">设置</button>
+  <button class="tab" data-tab="cloud">云端</button>
 </div>
 <div class="content" id="content"></div>
 <div class="toast" id="toast"></div>
@@ -432,6 +433,456 @@ async function cleanBackups() {
   } catch(e) { toast("清理失败", false); }
 }
 
+// ── 云端（丁-4：管理面自己配一把管理员云账号）──
+//
+// 「这把钥匙只留在这次打开的页面里」（制作人 2026-10-09）：下面一整段不许往任何浏览器存储里
+// 落东西（那几套 API 的名字在本文件里一次都不许出现——有条静态判据按裸字符串扫这份源码），
+// 凭证只活在 `cloud` 这一只内存对象里，关掉页面就没了。
+// 关掉页面就没了。浏览器层有 AD7／AC 系列钉着，另有一条静态判据直接扫这份源码。
+// 地址与钥匙界面上自己填，代码里零默认值（口径 ㉓；那条静态判据今天起也扫 `.html`）。
+
+let cloud = { url: "", key: "", token: "", exp: 0, email: "", admin: false };
+let cloudRows = [];
+let cloudNote = "";
+
+function cloudNormUrl(input) {
+  const s = (input || "").trim().replace(/\/+$/, "");
+  if (!s) return "";
+  return /^https?:\/\//i.test(s) ? s : "https://" + s;
+}
+
+// 请求头的值只许半角 ASCII：那两格里粘进中文或全角空格时浏览器在 fetch 里当场抛，
+// 一发都出不去——这时候实话是"那一格坏了"，不是"云端不通"。
+function cloudSendable(text) { return !/[^\x20-\x7e]/.test(String(text)); }
+
+function cloudHdr(withSession) {
+  const out = { apikey: cloud.key, Accept: "application/json" };
+  if (withSession && cloud.token) out.Authorization = "Bearer " + cloud.token;
+  return out;
+}
+
+function cloudSignedIn() { return !!cloud.token && cloud.exp > Date.now(); }
+
+function cloudBrief(text) {
+  if (!text) return "（没有正文）";
+  try {
+    const j = JSON.parse(text);
+    const m = j.message || j.error || j.msg;
+    if (m) return String(m).slice(0, 180);
+  } catch (e) { /* 不是 JSON 就把原文裁短 */ }
+  return String(text).replace(/\s+/g, " ").slice(0, 180);
+}
+
+function cloudRowName(r) { return (r.title || r.file_name || r.content_hash || "").trim(); }
+
+// ─── 六类小数据（`public.cloud_data`：kind＋key＋json＋两把戳＋deleted，主键含 owner_id＝每人一格）───
+// 口径 ①／㉛／㉝＋制作人 2026-10-09 拍的「甲」：**看见＝管理员全量，清理＝管理员硬删那一格**；
+// 本人那边仍是软删并传播（这一页不做软删——那一半是 App 的手）。
+// 今天这两只手在云端有凭据：`anr_data_select`／`anr_data_delete` 带「或者 admin」，
+// `insert`／`update` 仍锁 owner（真云七臂读数在文档 §41.3）⇒ 这一页**不许**长出"替谁写一格"的手。
+const DATA_KINDS = ["progress", "notes", "summaries", "maps", "graphs", "preferences"];
+const DATA_KIND_CN = { progress: "进度", notes: "笔记", summaries: "摘要", maps: "地图", graphs: "图谱", preferences: "偏好" };
+/**
+ * ㉛ 那把尺：一行自己的两把戳差过一天，或设备那把跑到未来一天以上＝那把钟不可信，按云端到达时刻说事。
+ * ⚠ 这条规则与 App 的 `effectiveProgressTime`（`src/cloud/progress.ts`）是**同职双份**——
+ *   这里不能 import 那只 TS 模块（这一页不进打包链），所以有一条静态判据按数值钉住两边必须一致
+ *   （`src/cloud/__tests__/admin-cloud-data-static.test.ts`），改一边不改另一边就该红。
+ */
+const STAMP_ABSURD_MS = 24 * 60 * 60 * 1000;
+let dataRows = [];
+let dataNote = "";
+let dataKind = "";
+/** 点过一次「重新列六类」才算"这一档开过"：没开过不许状态行报"读到 0 格"那种半截实话 */
+let dataShown = false;
+
+/** 这一格今天哪把戳赢（与管理页"看得出哪把赢"那句口径对上）：返回 {clock, gapText} */
+function dataStampClock(row, nowMs) {
+  const deviceMs = Date.parse(String(row.updated_at || ""));
+  const arrivedMs = Date.parse(String(row.arrived_at || ""));
+  const hasArrived = Number.isFinite(arrivedMs) && arrivedMs > 0;
+  const now = typeof nowMs === "number" ? nowMs : Date.now();
+  if (!Number.isFinite(deviceMs) || deviceMs <= 0) return { clock: hasArrived ? "arrived" : "device", gapText: "设备那把没有" };
+  const gap = hasArrived ? Math.round(Math.abs(deviceMs - arrivedMs) / 3600000) : -1;
+  const absurd = (hasArrived && Math.abs(deviceMs - arrivedMs) > STAMP_ABSURD_MS) || deviceMs - now > STAMP_ABSURD_MS;
+  if (absurd) return { clock: "arrived", gapText: hasArrived ? "两把差 " + gap + " 小时＝离谱" : "设备那把跑到未来＝离谱" };
+  return { clock: "device", gapText: hasArrived ? "两把差 " + gap + " 小时" : "只有设备那把" };
+}
+
+function dataBriefJson(x) {
+  const s = typeof x === "string" ? x : JSON.stringify(x);
+  return String(s == null ? "" : s).replace(/\s+/g, " ").slice(0, 60);
+}
+
+function cloudPatchStatus() {
+  const st = document.getElementById("cloudStatus");
+  if (st) {
+    st.textContent = cloudSignedIn()
+      ? "已登录：" + cloud.email + (cloud.admin ? "（管理员：能删云端那一份、也能看与清理六类小数据）" : "（不是管理员：这一档只给管理员用）")
+        + "｜会话到 " + new Date(cloud.exp).toLocaleTimeString("zh-CN")
+      : "还没登录（或会话已过期）";
+  }
+  const err = document.getElementById("cloudErr");
+  if (err) err.textContent = cloudNote;
+  const cnt = document.getElementById("cloudCount");
+  if (cnt) cnt.textContent = cloudSignedIn() && cloud.admin ? "云端这一页读到 " + cloudRows.length + " 本" : "";
+  const dErr = document.getElementById("dataErr");
+  if (dErr) dErr.textContent = dataNote;
+  const dCnt = document.getElementById("dataCount");
+  if (dCnt) dCnt.textContent = cloudSignedIn() && cloud.admin && dataRows.length >= 0 && dataShown
+    ? "六类小数据读到 " + dataRows.length + " 格（全家的）" : "";
+}
+
+async function loadCloud() {
+  document.getElementById("content").innerHTML = `
+    <div class="card">
+      <h3>云端账号</h3>
+      <div class="form-group"><label>云端地址</label><input id="cUrl" size="42" autocomplete="off" spellcheck="false"><div class="hint">自己填。代码里没有默认地址，也没有钥匙。</div></div>
+      <div class="form-group"><label>云端钥匙</label><input id="cKey" type="password" size="42" autocomplete="off" spellcheck="false"><div class="hint">这一格与密码只留在这次打开的页面里：不落任何浏览器存储，关掉就没了。</div></div>
+      <div class="form-group"><label>邮箱</label><input id="cEmail" size="42" autocomplete="off" spellcheck="false"></div>
+      <div class="form-group"><label>密码</label><input id="cPass" type="password" size="42" autocomplete="new-password"></div>
+      <button class="primary" id="cLogin">登录云端</button>
+      <button id="cForget">清除这次的会话</button>
+      <div id="cloudStatus" style="margin-top:12px;font-size:13px"></div>
+      <div id="cloudErr" style="margin-top:6px;font-size:12px;color:#e88"></div>
+    </div>
+    <div class="card">
+      <h3>云端清单</h3>
+      <button class="primary" id="cRefresh">重新列云端</button>
+      <span id="cloudCount" style="margin-left:10px;font-size:12px;color:#888"></span>
+      <div id="cloudList" style="margin-top:12px"></div>
+    </div>
+    <div class="card">
+      <h3>六类小数据（每人一格）</h3>
+      <div class="hint">进度／笔记／摘要／地图／图谱／偏好共用一张表：一行＝一个人的某一类里的一格。
+        这一档给管理员的是**两样**：看见全家的、清理（硬删）任意一格。
+        写与改仍锁本人——这一页没有、也不许有"替谁写一格"的手（真云策略今天就是这么配的，文档 §41）。</div>
+      <div style="margin-top:10px">
+        <label for="dKind">哪一类</label>
+        <select id="dKind">
+          <option value="">全部六类</option>
+          <option value="progress">进度</option>
+          <option value="notes">笔记</option>
+          <option value="summaries">摘要</option>
+          <option value="maps">地图</option>
+          <option value="graphs">图谱</option>
+          <option value="preferences">偏好</option>
+        </select>
+        <button class="primary" id="dRefresh">重新列六类</button>
+        <span id="dataCount" style="margin-left:10px;font-size:12px;color:#888"></span>
+      </div>
+      <div id="dataErr" style="margin-top:6px;font-size:12px;color:#e88"></div>
+      <div id="dataList" style="margin-top:12px"></div>
+    </div>`;
+  document.getElementById("cUrl").value = cloud.url || "";
+  document.getElementById("cEmail").value = cloud.email || "";
+  document.getElementById("cLogin").addEventListener("click", cloudLogin);
+  document.getElementById("cForget").addEventListener("click", cloudForget);
+  document.getElementById("cRefresh").addEventListener("click", cloudRefresh);
+  document.getElementById("dKind").value = dataKind;
+  document.getElementById("dKind").addEventListener("change", (e) => { dataKind = e.target.value; renderDataList(); });
+  document.getElementById("dRefresh").addEventListener("click", cloudRefreshData);
+  renderCloudList();
+  renderDataList();
+  cloudPatchStatus();
+}
+
+function cloudForget() {
+  cloud = { url: "", key: "", token: "", exp: 0, email: "", admin: false };
+  cloudRows = [];
+  // 六类那一档跟着一起清：会话没了，屏上不该还留着全家的格子（AC9 那条量的是"不再拿旧会话去打云端"）
+  dataRows = []; dataShown = false; dataNote = "";
+  cloudNote = "这次的会话与凭证已清掉（内存里也没留）";
+  const pw = document.getElementById("cPass"); if (pw) pw.value = "";
+  renderCloudList();
+  renderDataList();
+  cloudPatchStatus();
+}
+
+async function cloudLogin() {
+  cloud.url = cloudNormUrl(document.getElementById("cUrl").value);
+  cloud.key = document.getElementById("cKey").value.trim();
+  cloud.email = document.getElementById("cEmail").value.trim();
+  const pass = document.getElementById("cPass").value;
+  // 密码填过就从控件里抹掉：它只该在这一次调用里活一下
+  document.getElementById("cPass").value = "";
+  cloud.token = ""; cloud.exp = 0; cloud.admin = false; cloudRows = [];
+
+  if (!cloud.url || !cloud.key) { cloudNote = "云端地址与钥匙还没填"; renderCloudList(); cloudPatchStatus(); return; }
+  if (!cloudSendable(cloud.url + cloud.key)) { cloudNote = "那一格里有浏览器发不出去的字符：地址与钥匙只用半角 ASCII"; renderCloudList(); cloudPatchStatus(); return; }
+
+  let res;
+  try {
+    res = await fetch(cloud.url + "/auth/v1/token?grant_type=password", {
+      method: "POST",
+      headers: { apikey: cloud.key, "Content-Type": "application/json" },
+      body: JSON.stringify({ email: cloud.email, password: pass }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (e) {
+    cloudNote = "云端没回话（网络或地址不通）：一发都没出去"; renderCloudList(); cloudPatchStatus(); return;
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) { cloudNote = "登录没成，云端回 " + res.status + "：" + cloudBrief(text); renderCloudList(); cloudPatchStatus(); return; }
+
+  let d;
+  try { d = JSON.parse(text); } catch (e) { cloudNote = "云端回了话，但不是 JSON，读不出会话"; renderCloudList(); cloudPatchStatus(); return; }
+  if (!d.access_token) { cloudNote = "云端回了话，但没给会话令牌"; renderCloudList(); cloudPatchStatus(); return; }
+  cloud.token = d.access_token;
+  cloud.exp = Date.now() + (Number(d.expires_in) || 3600) * 1000;
+  // 管理员身份认的是 JWT 里那枚 app_metadata.role（10-09 在他真云上量过：顶层 role 恒是 authenticated）
+  const meta = (d.user && d.user.app_metadata) || {};
+  cloud.admin = meta.role === "admin";
+  cloudNote = cloud.admin ? "" : "登录成了，但这把账号在云端不是管理员——那本账谁都能看见，可这一档只给管理员用，清单先不列";
+  renderCloudList();
+  cloudPatchStatus();
+  if (cloud.admin) await cloudRefresh();
+}
+
+async function cloudRefresh() {
+  if (!cloudSignedIn()) { cloudNote = "云端还没登录（或会话已过期）"; cloudRows = []; renderCloudList(); cloudPatchStatus(); return; }
+  if (!cloud.admin) { cloudNote = "这把账号在云端不是管理员——这一档只给管理员用（云端对任何登录者都放开读，所以这不是「云端看不见」，是这一页不给列）"; cloudRows = []; renderCloudList(); cloudPatchStatus(); return; }
+  let res;
+  try {
+    res = await fetch(cloud.url + "/rest/v1/cloud_books?select=*&order=uploaded_at.desc", { headers: cloudHdr(true), signal: AbortSignal.timeout(15000) });
+  } catch (e) {
+    cloudNote = "云端没回话（网络或地址不通）：一发都没出去"; cloudRows = []; renderCloudList(); cloudPatchStatus(); return;
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) { cloudNote = "清单没读到，云端回 " + res.status + "：" + cloudBrief(text); cloudRows = []; renderCloudList(); cloudPatchStatus(); return; }
+  let rows;
+  try { rows = JSON.parse(text || "[]"); } catch (e) { cloudNote = "云端回了话，但不是 JSON"; cloudRows = []; renderCloudList(); cloudPatchStatus(); return; }
+  if (!Array.isArray(rows)) { cloudNote = "云端回的不是一个列表"; cloudRows = []; renderCloudList(); cloudPatchStatus(); return; }
+  cloudRows = rows;
+  cloudNote = "";
+  renderCloudList();
+  cloudPatchStatus();
+}
+
+function renderCloudList() {
+  const host = document.getElementById("cloudList");
+  if (!host) return;
+  host.textContent = "";
+  if (!cloudSignedIn() || !cloud.admin) {
+    const p = document.createElement("p");
+    p.style.cssText = "color:#666;font-size:12px";
+    p.textContent = "登录后才会列云端清单";
+    host.appendChild(p);
+    return;
+  }
+  if (cloudRows.length === 0) {
+    const p = document.createElement("p");
+    p.style.cssText = "color:#666;font-size:12px";
+    p.textContent = "云端这一页读到 0 本";
+    host.appendChild(p);
+    return;
+  }
+  const table = document.createElement("table");
+  const thead = document.createElement("thead");
+  thead.innerHTML = "<tr><th>书名</th><th>主人</th><th>格式</th><th>大小</th><th>上传</th><th>操作</th></tr>";
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const r of cloudRows) {
+    const tr = document.createElement("tr");
+    const tdName = document.createElement("td"); tdName.textContent = cloudRowName(r);
+    const tdOwner = document.createElement("td"); tdOwner.textContent = (r.owner_id ? String(r.owner_id).slice(0, 8) : "?") + "…";
+    const tdFmt = document.createElement("td"); tdFmt.textContent = String(r.file_format || "?").toUpperCase();
+    const tdSize = document.createElement("td"); tdSize.textContent = fmtSize(Number(r.size_bytes) || 0);
+    const tdWhen = document.createElement("td"); tdWhen.textContent = r.uploaded_at ? new Date(r.uploaded_at).toLocaleString("zh-CN") : "-";
+    const td = document.createElement("td");
+    const btn = document.createElement("button");
+    btn.className = "danger"; btn.textContent = "删云端这一份";
+    btn.addEventListener("click", () => cloudDelete(r));
+    td.appendChild(btn); tr.appendChild(tdName); tr.appendChild(tdOwner); tr.appendChild(tdFmt); tr.appendChild(tdSize); tr.appendChild(tdWhen); tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  host.appendChild(table);
+}
+
+/**
+ * 先删对象再删行（方案 §7：两种失败的代价不对称——行在对象没是"点下载拿到空"，
+ * 对象在行没是"列出来点不动"）。删完一定要**重新列一次**：那才是能看见全量的面，
+ * toast 与返回值只算局部面（坑 81／86）。
+ */
+async function cloudDelete(row) {
+  const name = cloudRowName(row);
+  if (!confirm(`确认删除云端这一份《${name}》？\n\n只删云上那一份原文和它的目录行，本机书库不动。`)) return;
+  const hash = row.content_hash;
+  // 对象路径要**整段**带上（桶里的形状是 `novels/<hash>.<ext>`）：只截末段会把删除打到一只不存在的对象上，
+  // 而"没找到"照样回 400——那一发就成了一次假的成功。
+  const segs = String(row.storage_path || ("novels/" + hash + ".txt")).split("/").filter(Boolean).map(encodeURIComponent).join("/");
+  let objState = "failed", lineState = "failed", note = "";
+
+  try {
+    const r = await fetch(cloud.url + "/storage/v1/object/library/" + segs, {
+      method: "DELETE", headers: cloudHdr(true), signal: AbortSignal.timeout(60000),
+    });
+    const t = await r.text().catch(() => "");
+    if (r.ok) objState = "deleted";
+    else if (r.status === 400 || r.status === 404) {
+      const low = t.toLowerCase();
+      if (low.includes("not_found") || low.includes("nosuchkey") || low.includes("not found")) objState = "gone";
+      else { note = "云端回 " + r.status + "：" + cloudBrief(t); }
+    } else note = "云端回 " + r.status + "：" + cloudBrief(t);
+  } catch (e) { note = "云端没回话（网络或地址不通）"; }
+
+  if (objState === "deleted" || objState === "gone") {
+    try {
+      const r = await fetch(cloud.url + "/rest/v1/cloud_books?content_hash=eq." + encodeURIComponent(hash), {
+        method: "DELETE", headers: Object.assign(cloudHdr(true), { Prefer: "return=representation" }), signal: AbortSignal.timeout(15000),
+      });
+      const t = await r.text().catch(() => "");
+      if (r.ok) {
+        let back = [];
+        try { back = JSON.parse(t || "[]"); } catch (e) { back = []; }
+        lineState = Array.isArray(back) && back.length > 0 ? "deleted" : "gone";
+      } else note = note || ("那一行没删掉，云端回 " + r.status + "：" + cloudBrief(t));
+    } catch (e) { note = note || "云端没回话（网络或地址不通）"; }
+  }
+
+  if (objState === "failed") toast("云端那一份没删掉", false);
+  else if (lineState === "failed") toast("原文删了，目录行还在——重列一次确认", false);
+  else toast(objState === "gone" && lineState === "gone" ? "云端本来就没有这一份" : "云端这一份已删除", true);
+
+  await cloudRefresh();
+}
+
+/**
+ * 列六类小数据。两道闸与书那一档同形：没登录不发，不是管理员也不发——
+ * 第 4 步之后云端的 `select` 对全家放开，所以"只给管理员用"这道闸只能是**这一页自己的**，
+ * 不能拿"云端看不见"当话术（AC4 那条为这句红过一次）。
+ */
+async function cloudRefreshData() {
+  if (!cloudSignedIn()) { dataNote = "云端还没登录（或会话已过期）"; dataRows = []; dataShown = false; renderDataList(); cloudPatchStatus(); return; }
+  if (!cloud.admin) { dataNote = "这把账号在云端不是管理员——六类这一档只给管理员用（这是这一页自己的角色闸，不是云端不给它看）"; dataRows = []; dataShown = false; renderDataList(); cloudPatchStatus(); return; }
+  let res;
+  try {
+    res = await fetch(cloud.url + "/rest/v1/cloud_data" + dataQuery(), { headers: cloudHdr(true), signal: AbortSignal.timeout(15000) });
+  } catch (e) { dataNote = "云端没回话（网络或地址不通）：那一发压根没出去"; dataRows = []; dataShown = false; renderDataList(); cloudPatchStatus(); return; }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) { dataNote = "六类没读到，" + dataErrorHonest(res.status, text); dataRows = []; dataShown = false; renderDataList(); cloudPatchStatus(); return; }
+  let rows;
+  try { rows = JSON.parse(text || "[]"); } catch (e) { dataNote = "云端回了话，但不是 JSON，读不出列表"; dataRows = []; dataShown = false; renderDataList(); cloudPatchStatus(); return; }
+  if (!Array.isArray(rows)) { dataNote = "云端回的不是一个列表"; dataRows = []; dataShown = false; renderDataList(); cloudPatchStatus(); return; }
+  dataRows = rows; dataNote = ""; dataShown = true;
+  renderDataList();
+  cloudPatchStatus();
+}
+
+/**
+ * 查询串里**不带** `deleted=is.false`：软掉的那一格也要列出来（㉝ 六类是本人软删，行不会自己消失，管理员要看得见才好清理）。
+ * 也**不带** `kind=eq.`：那颗下拉只在本地筛——换一次类别就多打一发公网是多余的，
+ * 而"恰好一发"这件事本身就是判据（AC11 按表数那一发）。
+ */
+function dataQuery() { return "?select=*&order=arrived_at.desc"; }
+
+/**
+ * 三种红要说准是哪一种。拿书那张表／桶那边的原话去报六类的红，会把人支去查错的地方
+ * （同一格毛病在 `src/cloud/client.ts` 里修过一次：`cloud_books` 缺表的文案不该套到 `cloud_data` 上）。
+ */
+function dataErrorHonest(status, text) {
+  let code = "";
+  try { code = String(JSON.parse(text || "{}").code || ""); } catch (e) { code = ""; }
+  if (status === 404 || code === "PGRST205") return "云端说这张表还没建（HTTP " + status + "，缺的是 `cloud_data` 那张六类共用的表，不是书那张）";
+  if (status === 401 && code === "42501") return "表在，但这把账号没被授权读它（HTTP 401 permission denied）：去云端给 `authenticated` 补 `select`";
+  if (status === 401) return "云端没认这把会话（HTTP 401）：" + cloudBrief(text);
+  return "云端回 " + status + "：" + cloudBrief(text);
+}
+
+function renderDataList() {
+  const host = document.getElementById("dataList");
+  if (!host) return;
+  host.textContent = "";
+  if (!cloudSignedIn() || !cloud.admin) {
+    const p = document.createElement("p");
+    p.style.cssText = "color:#666;font-size:12px";
+    p.textContent = "登录后才会列六类小数据";
+    host.appendChild(p);
+    return;
+  }
+  if (!dataShown) {
+    const p = document.createElement("p");
+    p.style.cssText = "color:#666;font-size:12px";
+    p.textContent = "还没列过——按「重新列六类」才会打云端一发";
+    host.appendChild(p);
+    return;
+  }
+  const shown = dataKind ? dataRows.filter((r) => r.kind === dataKind) : dataRows;
+  if (shown.length === 0) {
+    const p = document.createElement("p");
+    p.style.cssText = "color:#666;font-size:12px";
+    p.textContent = dataKind ? "这一类在云端一格都没有" : "云端六类一张格都没有";
+    host.appendChild(p);
+    return;
+  }
+  const table = document.createElement("table");
+  const thead = document.createElement("thead");
+  thead.innerHTML = "<tr><th>主人</th><th>哪一类</th><th>那一格</th><th>内容</th><th>设备那把</th><th>云端那把</th><th>哪把算</th><th>状态</th><th>操作</th></tr>";
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const r of shown) {
+    const tr = document.createElement("tr");
+    if (r.deleted) tr.style.cssText = "opacity:.55";
+    const cell = (txt, title) => {
+      const td = document.createElement("td");
+      td.textContent = txt;
+      if (title) td.title = title;
+      return td;
+    };
+    const stamp = dataStampClock(r);
+    tr.appendChild(cell(r.owner_id ? String(r.owner_id).slice(0, 8) + "…" : "主人不明"));
+    tr.appendChild(cell(DATA_KIND_CN[r.kind] || r.kind, r.kind));
+    tr.appendChild(cell(String(r.key || "").slice(0, 12) + "…", String(r.key || "")));
+    tr.appendChild(cell(dataBriefJson(r.json)));
+    tr.appendChild(cell(r.updated_at ? new Date(r.updated_at).toLocaleString("zh-CN") : "（没有）"));
+    tr.appendChild(cell(r.arrived_at ? new Date(r.arrived_at).toLocaleString("zh-CN") : "（没有）"));
+    tr.appendChild(cell(
+      stamp.clock === "arrived" ? "云端收到的那把（" + stamp.gapText + "）" : "设备那把（" + stamp.gapText + "）",
+      "㉛ 两把戳差过 24 小时才改用云端那把"
+    ));
+    tr.appendChild(cell(r.deleted ? "已软删（本人删的，行还在）" : "活着"));
+    const td = document.createElement("td");
+    const btn = document.createElement("button");
+    btn.className = "danger"; btn.textContent = "清理云端这一格";
+    btn.dataset.dataClear = "1";
+    btn.addEventListener("click", () => dataDelete(r));
+    td.appendChild(btn); tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  host.appendChild(table);
+}
+
+/**
+ * 甲语义：**硬删**云上那一格（不是翻 `deleted`）。三格实话写在确认框里：
+ * 本机不动、删了不可回、**那位本人不会收到通知**（六类的软删传播一期没做，文档 §39.6）。
+ * 过滤必须带全 `owner_id`＋`kind`＋`key` 三段：少一段就会顺手把别人在同一 `key` 上的那一格一起打掉
+ * （主键是 `(owner_id,kind,key)`，㉛ 那条"同一 (kind,key) 两人各一格"就毁在这一发上）。
+ */
+async function dataDelete(row) {
+  const who = row.owner_id ? String(row.owner_id).slice(0, 8) + "…" : "主人不明";
+  const label = (DATA_KIND_CN[row.kind] || row.kind) + "·那一格 " + String(row.key || "").slice(0, 12) + "…";
+  if (!confirm(`确认清理云端这一格？\n\n谁的：${who}\n哪一类：${label}\n内容：${dataBriefJson(row.json)}\n\n只删云端那一格，本机与那位本人的设备都不动。\n这是硬删：删了不可回，而且对方不会收到任何通知（六类的软删传播还没做）。`)) return;
+  const q = "?kind=eq." + encodeURIComponent(row.kind)
+    + "&key=eq." + encodeURIComponent(String(row.key))
+    + "&owner_id=eq." + encodeURIComponent(String(row.owner_id));
+  let res;
+  try {
+    res = await fetch(cloud.url + "/rest/v1/cloud_data" + q, {
+      method: "DELETE", headers: Object.assign(cloudHdr(true), { Prefer: "return=representation" }), signal: AbortSignal.timeout(15000),
+    });
+  } catch (e) { toast("云端没回话，那一格还在", false); await cloudRefreshData(); return; }
+  const text = await res.text().catch(() => "");
+  let back = [];
+  try { back = JSON.parse(text || "[]"); } catch (e) { back = []; }
+  if (!res.ok) { toast("那一格没清理掉：" + cloudBrief(text), false); }
+  else if (!Array.isArray(back) || back.length === 0) {
+    // 200 但 0 行＝RLS 把那发挡了（写与改仍锁 owner）。这一句必须与"已删除"分得开，否则就是假成功
+    toast("云端说删了 0 格：那一格不是你的就是策略没放开，屏上先按复列的读数说", false);
+  } else toast("云端那一格已清理（" + back.length + " 格）", true);
+  await cloudRefreshData();
+}
+
 // Tab switching
 document.querySelectorAll(".tab").forEach(t => {
   t.addEventListener("click", () => {
@@ -443,6 +894,7 @@ document.querySelectorAll(".tab").forEach(t => {
     else if (tab === "novels") loadNovels();
     else if (tab === "backups") loadBackups();
     else if (tab === "settings") loadSettings();
+    else if (tab === "cloud") loadCloud();
   });
 });
 

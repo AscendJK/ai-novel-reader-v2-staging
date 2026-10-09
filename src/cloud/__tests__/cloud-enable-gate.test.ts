@@ -17,10 +17,16 @@ import path from "node:path";
 const SRC = path.resolve(__dirname, "../..");
 /**
  * 出口清单＝**任何**会往那朵云打东西的手，读腿与写腿都要在册。
- * P2 加写腿时把 `pushBookToCloud`／`flushCloudPending`／`deleteCloudBookCompletely` 三支补进来：
+ * P2 加写腿时把 `pushBookToCloud`／`flushCloudPending` 两支补进来：
  * 写腿是"导入那一跑"顺手做的，漏了闸的症状是**每导一本书就公网一发**，比读腿漏闸贵得多。
+ * 2026-10-09 ㉝ 之后清单上少了一支：云端删除那一族已经从产品代码里撤掉（池子里删只归管理页），
+ * 静态那条判据（`cloud-no-user-facing-delete.test.ts`）钉着它不许回来。
+ * 2026-10-09 一期（进度上云）补两支：`scheduleProgressPush`（阅读挂点）与 `pullCloudProgress`（书架那一发）。
+ * **`flushProgressPush` 不在册**，这一条要说清理由：它是"上一本那个已经排好的队立刻发"，
+ * 队是 `scheduleProgressPush` 只在闸开了之后才排的——开关关着时它手里压根没有计时器，
+ * 判它一道闸等于判一个恒不执行的动作（真漏闸的症状落在 `scheduleProgressPush` 那一支上）。
  */
-const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|deleteCloudBookCompletely)\s*\(/;
+const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress)\s*\(/;
 const GATE = /enabled\s*!==\s*true|enabled\s*===\s*true/;
 /** 闸只认函数上半段：往前看到本函数的起手为止，最多 40 行 */
 const FUNC_START = /^\s*(export\s+)?(async\s+)?function\s|^\s*const\s+\w+\s*=\s*(async\s*)?\(/;
@@ -59,8 +65,11 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
   }
 
   it(`扫到的出口数够多（命中 0 处的那叫没有判据）：实扫 ${checked} 处`, () => {
-    // 地板从 4 抬到 8：P2 写腿三条出口（`pushBookToCloud`／`flushCloudPending`／`deleteCloudBookCompletely`）
-    // 与书架那两条读腿都在册。**地板必须跟着出口一起抬**，否则以后删掉一整条链它照样绿。
+    // 地板跟着出口走。这一跑**实扫 8 处**：书架三处（列目录／取回／补发）、云端设置两处（登录云端／检查）、
+    // 导入挂点一处（`useFileParser.ts` 的 `pushBookToCloud`）、一期进度两处（阅读挂点的 `scheduleProgressPush`
+    // 与书架那一发的 `pullCloudProgress`）。
+    // 2026-10-09 ㉝ 把云端删除那一族从产品代码里撤掉，出口跟着少一支，所以 8 → 6；一期进度又补回两支。
+    // **地板跟着升降都要有实测数字撑着，悄悄不判才是允许的反面**——少的那一支现在有静态那条专门钉（`cloud-no-user-facing-delete.test.ts`）。
     expect(checked).toBeGreaterThanOrEqual(8);
   });
 

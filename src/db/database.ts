@@ -11,6 +11,8 @@ export interface NovelRecord {
   totalChars: number;
   createdAt: number;
   updatedAt: number;
+  /** 原文内容的 sha256（口径 ㉜：书架上"同一本"只认它，不认文件名）。不进索引——只有云端那条链读写它 */
+  contentHash?: string;
 }
 
 export interface ChapterRecord {

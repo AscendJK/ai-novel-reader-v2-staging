@@ -93,6 +93,9 @@ export type CloudErrorKind =
   | "object_exists"
   | "bad_credentials"
   | "illegal_char"
+  | "data_table_missing"
+  | "data_grant_missing"
+  | "bad_kind"
   | "server"
   | "offline";
 
@@ -109,6 +112,9 @@ export const CLOUD_ERROR_TEXT: Record<CloudErrorKind, string> = {
   object_exists: "云端已经有这一份原文了（路径同一个）",
   bad_credentials: "邮箱或密码不对（云端账号由管理员在控制台创建，应用里没有注册入口）",
   illegal_char: "那一格里有浏览器发不出去的字符：地址与 key 只能用半角 ASCII，中文与全角空格不行",
+  data_table_missing: "云端那张放进度／笔记的表还没建（云端说找不到 cloud_data）——先在那朵云的数据库里跑一次第 5 步那份建表 SQL",
+  data_grant_missing: "云端没给这个登录角色授权那张表（表在，但登录的人读不到它）——在那朵云的数据库里跑一次：grant usage on schema public to authenticated; 与 grant select, insert, update, delete on public.cloud_data to authenticated;（云端自己那句提示让你授权 anon，照做会把表对全世界打开）",
+  bad_kind: "云端不认这一类数据（那一列只收进度／笔记／摘要／地图／图谱／偏好这六枚名字）",
   server: "云端回了一个没认出来的错",
   offline: "连不上云端（网络或地址不通）",
 };
@@ -204,14 +210,24 @@ export interface CloudListRow {
   chapter_count?: number | null;
   status?: string | null;
   uploaded_at?: string | null;
+  /**
+   * 这一本是谁传的。**由云端盖章**（建表 SQL 里 `DEFAULT (auth.jwt() ->> 'sub')`，客户端填不进去，
+   * 别人名下那一行填了会回 403——§26 量过），所以界面可以拿它分「我传的」与「别人传的」。
+   * 认人只认这一列，不许退回去按书名认（㉜：同名两本分属两个人是合法状态）。
+   */
+  owner_id?: string | null;
 }
 
 /** 注入点：单测与假云台架换掉它，产品代码一律用默认值 */
 export type CloudFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 /**
- * 列"我的云端书库"。RLS 只回自己的行，所以这里**不写任何按人过滤的条件**——
- * 客户端自报的过滤条件是装饰，不是闸门（§10.9 S2：A 读到 1 行、B 读到 1 行、互相看不见）。
+ * 列云端书库那一张池子。**这里不写任何按人过滤的条件**——客户端自报的过滤条件是装饰，
+ * 不是闸门（§10.9 S2：A 读到 1 行、B 读到 1 行、互相看不见）。
+ *
+ * 看见的是"谁的行"由**云那侧的策略**说，产品代码不猜：今天的 `select` 仍是 `owner ∪ admin`，
+ * ㉚㉜ 要的那一版（全家共用池子）在第 4 步的策略 SQL 落地之后才成立——那一发不改这里的任何代码，
+ * 只是这里回的行从"我名下那几本"变成"全家那几本"。所以界面上每本都带 `owner_id` 那个标签。
  */
 export async function listCloudBooks(
   cfg: CloudConfig,
@@ -493,67 +509,127 @@ export async function fetchCloudUsageBytes(
   return { usedBytes: list.reduce((sum, r) => sum + (Number(r.size_bytes) || 0), 0), rows: list.length };
 }
 
-/** 先删对象再删行（§7 那句"两种失败代价不对称"）。对象已经不在了＝目的达成，要如实带回来 */
-export async function deleteCloudObject(
-  cfg: CloudConfig,
-  session: CloudSession | null,
-  storagePath: string,
-  deps: WriteDeps = {},
-): Promise<"deleted" | "already_gone"> {
-  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
-  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
-  assertSendable(cfg);
-  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 60_000 } = deps;
-  let res: Response;
-  try {
-    res = await cloudFetch(objectUrl(baseUrl, storagePath), {
-      method: "DELETE",
-      headers: cloudHeaders(cfg, session),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (e) {
-    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
-  }
-  const text = await res.text().catch(() => "");
-  if (res.ok) return "deleted";
-  const kind = classifyCloudResponse(res.status, text, !!session);
-  if (kind === "not_found") return "already_gone";
-  throw new CloudError(kind, res.status, text);
+// 2026-10-09 口径 ㉝：这里原来有**两支删除网络原语**（删桶里那一份原文、删目录那一行），
+// 供 App 上那颗「从云端删除」用。云端那一池原文现在是全家共用的（㉚），从 App 删它会把别人
+// 书架上的一本一起打掉，所以那一族名字整个从产品代码里撤掉，只留在 `server/admin.html`（管理员那一档）。
+// 有一条静态判据按源码扫着钉这件事：`src/cloud/__tests__/cloud-no-user-facing-delete.test.ts`
+// （那条判据扫的是**含注释的源码**，所以这里只描述、不把那些名字再写一遍——写一遍就把自己判红了）。
+
+// ── 六类小数据那张通用表 `public.cloud_data`（口径 ①／②／㉚／㉛；2026-10-09 第 5 步在他真云建好的那张）──
+
+export const CLOUD_TABLE_DATA = "cloud_data";
+
+/**
+ * 云端那一列的 CHECK 只收这六枚。第 5 步 A7 在他真云量到：送一枚不在清单里的 kind，
+ * REST 回 **400 `23514` `cloud_data_kind_in`**——所以这一列不能靠调用方随手填字符串。
+ */
+export const CLOUD_DATA_KINDS = ["progress", "notes", "summaries", "maps", "graphs", "preferences"] as const;
+export type CloudDataKind = (typeof CLOUD_DATA_KINDS)[number];
+export const CLOUD_PROGRESS_KIND: CloudDataKind = "progress";
+
+/** 那一行的全部列。名字照表上的列名，不另造一套话（表里没有 `id`：主键是 `(owner_id, kind, key)`） */
+export interface CloudDataRow {
+  kind: string;
+  key: string;
+  json: unknown;
+  /** 由云端按登录者盖章（`DEFAULT (auth.jwt() ->> 'sub')`）；客户端送什么都盖不掉——A6 量过 */
+  owner_id?: string | null;
+  /** **设备那一把**（㉛）：客户端填，本机时刻 */
+  updated_at?: string | null;
+  /** **云端那一把**（②）：触发器每次写盖一次，读得到、写不动 */
+  arrived_at?: string | null;
+  deleted?: boolean;
 }
 
-/** 删目录那一行。云端把删掉的行还回来；还回来是空的＝那行本来就不在 */
-export async function deleteCloudBookRow(
+/**
+ * 写／更新那一行。**送出去的正文是自己拼的那几列**（`kind/key/json/updated_at`，加可选的 `deleted`），
+ * 不是把调用方那个对象原样 `JSON.stringify` 出去——这样"客户端不许自填 `arrived_at`"（②）
+ * 就不是靠调用方自觉，而是这一只手压根不送那一列。判据钉的是假云**收到的那一发**。
+ */
+export async function upsertCloudData(
   cfg: CloudConfig,
   session: CloudSession | null,
-  contentHash: string,
+  row: CloudDataRow,
   deps: WriteDeps = {},
-): Promise<"deleted" | "already_gone"> {
+): Promise<CloudDataRow> {
   const baseUrl = normalizeCloudUrl(cfg.baseUrl);
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
   assertSendable(cfg);
+  if (!session?.accessToken) throw new CloudError("not_signed_in", 0, "");
   const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+  const body: Record<string, unknown> = {
+    kind: row.kind,
+    key: row.key,
+    json: row.json,
+    updated_at: row.updated_at ?? new Date().toISOString(),
+  };
+  if (row.deleted !== undefined && row.deleted !== null) body.deleted = row.deleted;
+
   let res: Response;
   try {
-    res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_BOOKS, `content_hash=eq.${encodeURIComponent(contentHash)}`), {
-      method: "DELETE",
-      headers: cloudHeaders(cfg, session, { Prefer: "return=representation" }),
+    res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_DATA, `on_conflict=${encodeURIComponent("owner_id,kind,key")}`), {
+      method: "POST",
+      headers: cloudHeaders(cfg, session, { "Content-Type": "application/json", Prefer: "resolution=merge-duplicates,return=representation" }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
     throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
   }
   const text = await res.text().catch(() => "");
-  if (!res.ok) {
-    const kind = classifyCloudResponse(res.status, text, !!session);
-    if (kind === "not_found") return "already_gone";
-    throw new CloudError(kind, res.status, text);
-  }
+  if (!res.ok) throw new CloudError(classifyDataResponse(res.status, text, true), res.status, text);
   let rows: unknown;
   try {
     rows = JSON.parse(text || "[]");
   } catch {
-    return "already_gone";
+    throw new CloudError("server", res.status, text);
   }
-  const gone = Array.isArray(rows) ? rows.filter((r) => (r as CloudListRow)?.content_hash === contentHash).length > 0 : false;
-  return gone ? "deleted" : "already_gone";
+  const written = Array.isArray(rows) ? (rows as CloudDataRow[]).find((r) => r.kind === row.kind && r.key === row.key) : undefined;
+  // 「回了 200」与「那一行长在那儿」是两件事（坑 81／85：载荷为空也算没成）
+  if (!written) throw new CloudError("server", res.status, `云端没把那一行还回来（写了 ${row.kind}/${row.key} 却说没有）：${text.slice(0, 200)}`);
+  return written;
+}
+
+/** 列这一类的所有行（只到自己名下——㉚：六类是每人一格，家人之间互相看不见；A1 量到别人读不到） */
+export async function listCloudData(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  kind: CloudDataKind,
+  deps: WriteDeps & { includeDeleted?: boolean } = {},
+): Promise<CloudDataRow[]> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  if (!session?.accessToken) throw new CloudError("not_signed_in", 0, "");
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000, includeDeleted = false } = deps;
+  const query = `select=*&kind=eq.${encodeURIComponent(kind)}${includeDeleted ? "" : "&deleted=is.false"}&order=updated_at.desc`;
+  let res: Response;
+  try {
+    res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_DATA, query), { headers: cloudHeaders(cfg, session), signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) throw new CloudError(classifyDataResponse(res.status, text, true), res.status, text);
+  let rows: unknown;
+  try {
+    rows = JSON.parse(text || "[]");
+  } catch {
+    throw new CloudError("server", res.status, text);
+  }
+  if (!Array.isArray(rows)) throw new CloudError("server", res.status, text);
+  return rows as CloudDataRow[];
+}
+
+/**
+ * 那张表的红要说准是**哪张表**：`classifyCloudResponse` 那几句原话引的是 `cloud_books`，
+ * 拿它去报 `cloud_data` 的缺表会把人支去建书那张表。所以只在这一双手里换帽子，判定本身还是原来那套。
+ */
+function classifyDataResponse(status: number, text: string, hadSession: boolean): CloudErrorKind {
+  const body = (text ?? "").toLowerCase();
+  if (body.includes("cloud_data_kind_in") || body.includes("23514")) return "bad_kind";
+  const base = classifyCloudResponse(status, text, hadSession);
+  if (base === "table_missing") return "data_table_missing";
+  if (base === "grant_missing") return "data_grant_missing";
+  return base;
 }
