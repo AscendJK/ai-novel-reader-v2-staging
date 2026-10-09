@@ -23,6 +23,7 @@ import { getChapterIdAt } from "@/db/repositories";
 import { useNovelStore, type ReadPosition } from "@/stores/novel-store";
 import {
   CLOUD_PROGRESS_KIND,
+  CLOUD_ERROR_TEXT,
   listCloudData,
   upsertCloudData,
   CloudError,
@@ -315,4 +316,28 @@ export function progressPullText(summary: ProgressPullSummary): string {
   if (summary.unreachable) parts.push(`${summary.unreachable} 本云端那章在这台对不上（换过文件？）`);
   if (summary.absurd) parts.push(`${summary.absurd} 本按云端收到的时刻算（那台设备的钟差得离谱）`);
   return parts.join("，");
+}
+
+/**
+ * 「指认原文件」之后要说的那句实话（文档 §43 乙＋丙；界面读这一只，别自己拼一句）。
+ *
+ * 为什么函数在这层而不是在组件里：那一发到底**出去没出去**只有这只手知道，
+ * 组件里拼会拼出"指纹补上了"这种半截真话——`skipped` 与 `failed` 都得各自有一句，
+ * 而且不许说成功（`no_hash` 那一支就是今天静默跳过的那一格，界面上一个字都没有）。
+ */
+export function progressPushText(title: string, o: ProgressPushOutcome): string {
+  switch (o.status) {
+    case "pushed":
+      return `《${title}》的指纹已补上，进度已上云`;
+    case "unchanged":
+      return `《${title}》的指纹已补上（云上那一格已经是最新的，这次没白打第二发）`;
+    case "skipped":
+      if (o.why === "off") return `《${title}》的指纹已补上，但云端开关是关的，进度没送`;
+      if (o.why === "signed_out") return `《${title}》的指纹已补上，但云端还没登录，进度这一发没出去`;
+      if (o.why === "no_position") return `《${title}》的指纹已补上，但这本在这台还没有阅读进度可送`;
+      // 刚写完指纹却还说没指纹＝那一行压根没落住（这台机器里找不到那一本），不能说补上了
+      return `《${title}》的指纹没落住：这台机器还是没认出它（刷新书架再看一次）`;
+    case "failed":
+      return `《${title}》的指纹已补上，但进度没送上去：${CLOUD_ERROR_TEXT[o.reason] ?? "云端回了一个没认出来的错"}`;
+  }
 }

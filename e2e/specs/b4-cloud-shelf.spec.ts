@@ -611,3 +611,140 @@ test.describe("一期：阅读进度那一格上云／下云（①②㉛㉞）",
     expect(dataWrites(cloud), "刚从云上拿下来的那一格本机就是最新，重读一遍不该再写一发").toHaveLength(writesAfterPull);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// §43：没指纹的那几本（乙＝点名，丙＝指认原文件）。
+//
+// 为什么要这一档：文档 §43.3 量到的形状是**他真机上全部 7 本都没有指纹**——指纹＝导入那一刻的
+// 原文字节 sha256（`src/cloud/write.ts:116`），而本机 `NovelRecord` 与后端 `novels` 都不留那份字节
+// （`src/db/database.ts:9-15`、`server/database.js:23-33`）⇒ "自动重算"这一支压根不存在。
+// 丙只能是界面上的一只手，而那只手在 jsdom 里判不了两件事：真 `input type=file` 的 filechooser
+// 走不走得通、走通之后**真浏览器算出来的那枚 sha256** 有没有落进假云那一行的 `key`（坑 92 同族）。
+//
+// 这一档用的形状就是他真机那批的形状：**云端关着的时候把书导进来**（`pushTarget` 在闸后面才算指纹，
+// 所以那一行至今没有 `contentHash`）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+const H_BODY = P_BODY;
+const H_NAME = "没指纹那本.txt";
+/** 与 BC16 同一个锚：node 的 crypto 独立算，不用产品自己那份纯 TS 核对（红了分不清是谁错） */
+const H_HASH = P_HASH;
+
+const noHashPanel = (page: Page) => page.locator("[data-hash-nohash-list]");
+const noHashRow = (page: Page, title: string) =>
+  page.locator("[data-hash-nohash]").filter({ hasText: `《${title}》` });
+const pickBtn = (page: Page, title: string) => noHashRow(page, title).locator("button[data-hash-pick]");
+const hashNotice = (page: Page) => page.locator("[data-hash-notice]");
+/**
+ * 那只隐藏的 `input`：判的就是"用完要把值清掉"这一行。
+ * 为什么单独钉：不清值的话，读者**第二次指认同一只文件**时浏览器不再发 `change`（同一只 input 的值没变），
+ * 点上没反应、也没有任何回执。⚠ 这一格在 Playwright 的 `filechooser` 路径上**撞不出来**——
+ * `setFiles()` 是直接派发事件的，摘掉那一行 BC22 照样绿（刀 HB8 实测少牙）。所以这里不演"第二次点没反应"，
+ * 改成**直接读那个观测量**：用完必须是空的。
+ */
+const hashInput = (page: Page) => page.locator("#novel-hash-input");
+const progressRows = (cloud: CloudStub) => cloud.cloud.dataRows().filter((r) => r.kind === "progress");
+
+/** 云端关着导一本 + 翻一章（那一趟必须零发）→ 回来开云端。三条用例共用。 */
+async function importWhileOff(page: Page, cloud: CloudStub): Promise<void> {
+  await openOnline(page);
+  await importFiles(page, [txtFile(H_NAME, H_BODY)]);
+  await expect(shelfTitle(page, "没指纹那本")).toBeVisible();
+
+  await openBook(page, "没指纹那本");
+  await navChapter(page, 2).click();
+  await backToShelf(page);
+  expect(dataWrites(cloud), "⑩：云端关着时读一整趟也不许出一发").toHaveLength(0);
+}
+
+test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () => {
+  test("BC21：开云端之后界面上点名「进度上不了云」；指认同一只文件 ⇒ 那一格落住、恰好一发、`key` 是那只文件的指纹", async ({ page }) => {
+    const cloud = await stubCloud(page, { books: [] });
+    await importWhileOff(page, cloud);
+    await signInCloudAndBack(page, cloud);
+
+    await expect(noHashPanel(page)).toBeVisible();
+    // 「上不了云」那句挂在**栏目标题**上（每一行是书名＋文件名＋那只手），所以按栏判而不是按行判
+    await expect(noHashPanel(page)).toContainText("上不了云");
+    await expect(noHashRow(page, "没指纹那本")).toContainText("没指纹那本.txt");
+    expect(dataWrites(cloud), "名单只读本机列表，出现它不该多打一发").toHaveLength(0);
+
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      pickBtn(page, "没指纹那本").click(),
+    ]);
+    await chooser.setFiles(txtFile(H_NAME, H_BODY));
+
+    await expect(hashNotice(page)).toContainText("已上云");
+    await expect
+      .poll(() => progressRows(cloud).length, { timeout: 20_000, message: "指认之后那一格要真落到假云表上" })
+      .toBe(1);
+    const row = progressRows(cloud)[0];
+    expect(row.key, "key 必须是那只文件的字节指纹，不是本机那枚 novelId").toBe(H_HASH);
+    expect((row.json as Record<string, unknown>).chapterIndex, "翻到第 3 章那一条要跟着上去").toBe(2);
+    expect(row.json, "本机章 id 不许上云").not.toHaveProperty("chapterId");
+    // 闭环：补完之后这本从名单里消失
+    await expect(noHashRow(page, "没指纹那本")).toHaveCount(0);
+  });
+
+  test("BC22：指认一只**名字对不上**的文件 → 先问一次；取消则一个字都不写、一发都不出去；认了才按那只文件算", async ({ page }) => {
+    const cloud = await stubCloud(page, { books: [] });
+    await importWhileOff(page, cloud);
+    await signInCloudAndBack(page, cloud);
+
+    const asked: string[] = [];
+    let accept = false;
+    page.on("dialog", async (d) => {
+      asked.push(d.message());
+      if (accept) await d.accept(); else await d.dismiss();
+    });
+
+    // 第一支：取消。按错的字节落指纹会让这本在云端认成另一本，那一发覆写下去回不来。
+    let [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      pickBtn(page, "没指纹那本").click(),
+    ]);
+    await chooser.setFiles(txtFile("改了名的另一本.txt", H_BODY));
+    await expect(hashNotice(page)).toContainText("一个字都没改");
+    // 用完要把值清掉：不清的话第二次指认**同一只文件**时浏览器不再发 `change`——点下去没反应、也没回执。
+    // 这个症状在 Playwright 的 `filechooser` 路径上撞不出来（`setFiles()` 直接派发事件，刀 HB8 实测少牙），
+    // 所以钉**观测量本身**：那一发之后这只 input 必须是空的。
+    await expect(hashInput(page)).toHaveValue("");
+    expect(asked, "名字对不上必须问一次").toHaveLength(1);
+    expect(asked[0]).toContain("文件名");
+    expect(dataWrites(cloud)).toHaveLength(0);
+    expect(progressRows(cloud)).toHaveLength(0);
+    await expect(noHashRow(page, "没指纹那本")).toBeVisible();
+
+    // 第二支：用户认了 ⇒ 就照他选的这只文件算（内容一样，所以指纹还是那一枚）
+    accept = true;
+    [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      pickBtn(page, "没指纹那本").click(),
+    ]);
+    await chooser.setFiles(txtFile("改了名的另一本.txt", H_BODY));
+    await expect(hashNotice(page)).toContainText("已上云");
+    await expect.poll(() => progressRows(cloud).length, { timeout: 20_000 }).toBe(1);
+    expect(progressRows(cloud)[0].key).toBe(H_HASH);
+    expect(asked, "两支各问一次").toHaveLength(2);
+  });
+
+  test("BC23：开了云端但没登录 → 指认照样把指纹落住，进度那一发不许出去，回执说「没登录」不说成功（㉒／⑩）", async ({ page }) => {
+    const cloud = await stubCloud(page, { books: [] });
+    await importWhileOff(page, cloud);
+    await enableCloudFromUi(page, cloudBaseUrl(page), cloud.cloud.key);
+    await leaveSettings(page);
+
+    await expect(noHashRow(page, "没指纹那本")).toBeVisible();
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      pickBtn(page, "没指纹那本").click(),
+    ]);
+    await chooser.setFiles(txtFile(H_NAME, H_BODY));
+
+    await expect(hashNotice(page)).toContainText("没登录");
+    await expect(hashNotice(page)).not.toContainText("已上云");
+    expect(dataWrites(cloud), "没有会话就不该有一发写").toHaveLength(0);
+    expect(cloud.restHits().filter((h) => h.method !== "GET").length).toBe(0);
+  });
+});

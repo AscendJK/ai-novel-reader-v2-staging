@@ -18,6 +18,7 @@
  * - 这段判的是 jsdom 层。真浏览器那一档（假云走 `page.route`）另外钉布局与真 fetch。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createHash } from "node:crypto";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { BookSelect } from "../BookSelect";
 import { useNovelStore } from "@/stores/novel-store";
@@ -25,7 +26,8 @@ import { useUIStore } from "@/stores/ui-store";
 import { useRAGStore } from "@/stores/rag-store";
 import { useBuildStore } from "@/stores/build-store";
 import { loadAllNovelMeta, setNovelContentHash } from "@/db/repositories";
-import { createFakeCloud, fakeBook, type FakeCloud } from "@/cloud/fake-cloud";
+import { createFakeCloud, fakeBook, FAKE_ACCOUNT, type FakeCloud } from "@/cloud/fake-cloud";
+import { clearProgressSchedule } from "@/cloud/progress";
 import { CLOUD_ERROR_TEXT } from "@/cloud/client";
 import type { NovelMeta } from "@/parsers/types";
 
@@ -46,6 +48,13 @@ const parser = vi.hoisted(() => ({ parseFile: vi.fn() }));
  * （云端炸那一格 `listCloudData` 自己会收成 `failed`，测不到"抛出函数外"这条路径）。
  */
 const dbStub = vi.hoisted(() => ({ failNovels: false }));
+/**
+ * 「指认原文件」那一只需要一台**能落住哈希**的本机库：真代码走 `setNovelContentHash`
+ * → `db.novels.update` → 只有那一行真存在才回 `true`（`repositories.ts:75-85`），
+ * 而 `pushNovelProgress` 读的又是同一行。所以这两只手必须落在同一张小表上，
+ * 否则测的是"我mock 了两只各说各话的桩"。表空时行为与旧桩逐字相同（`get` 回 `undefined`）。
+ */
+const hashStore = vi.hoisted(() => new Map<string, { contentHash?: string }>());
 
 vi.mock("@/cloud/auth", () => ({
   loadCloudConfig: vi.fn(async () => {
@@ -66,8 +75,13 @@ vi.mock("@/db/repositories", () => ({
   loadAllNovelMeta: vi.fn().mockResolvedValue([]),
   deleteNovel: vi.fn().mockResolvedValue(undefined),
   loadNovel: vi.fn().mockResolvedValue(null),
-  // 第 3 步（㉜）新增的出口：整只 mock 少一个出口会变成"未处理拒绝"，红会砸在别处（坑账那条）
-  setNovelContentHash: vi.fn().mockResolvedValue(true),
+  // 第 3 步（㉜）新增的出口：整只 mock 少一个出口会变成"未处理拒绝"，红会砸在别处（坑账那条）。
+  // 「指认原文件」那一条要判"落没落住"，所以这里按真的形状回：那一行不存在 ⇒ `false`（同 `db.novels.update` 改动 0 行）
+  setNovelContentHash: vi.fn(async (id: string, contentHash: string) => {
+    if (!hashStore.has(id)) return false;
+    hashStore.set(id, { contentHash });
+    return true;
+  }),
   // 一期＝进度下云要按**索引**换回本机章节 id。同样一句规矩：mock 少一只出口，红会砸在别处。
   // 这里一律回 `null`＝"这本没那么多章"，进度那一格对不上时不许动本机（`cloud-progress.test.ts` 判它的手感）
   getChapterIdAt: vi.fn().mockResolvedValue(null),
@@ -78,7 +92,7 @@ vi.mock("@/db/database", () => ({
   getUserDB: () => ({
     novels: {
       put: vi.fn(),
-      get: vi.fn().mockResolvedValue(undefined),
+      get: vi.fn(async (id: string) => hashStore.get(id)),
       toArray: vi.fn(async () => {
         if (dbStub.failNovels) throw new Error("IDB 炸了");
         return [];
@@ -158,11 +172,22 @@ beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("sync-username", USER);
   dbStub.failNovels = false;
+  hashStore.clear();
   useNovelStore.setState({ currentNovel: null, novels: [], readingPositions: {} });
   useUIStore.setState({ offlineMode: false });
   useRAGStore.setState({ engine: ENGINE, cachedKeys: new Set(), lruKeys: new Set() });
   useBuildStore.setState({ builds: new Map() });
   vi.mocked(loadAllNovelMeta).mockReset().mockResolvedValue([]);
+  /**
+   * `afterEach` 那句 `vi.restoreAllMocks()` 会把 factory 里的 `vi.fn(实现)` 一起打回"返回 undefined"，
+   * 于是第二发之后 `setNovelContentHash` 恒回假值——产品代码就走进"没落住"那支、一发都不推（实测红过一次，
+   * 红的是我的桩，不是产品）。所以实现要在**每条前面**重新装上，而不是只写在 factory 里。
+   */
+  vi.mocked(setNovelContentHash).mockReset().mockImplementation(async (id: string, contentHash: string) => {
+    if (!hashStore.has(id)) return false;
+    hashStore.set(id, { contentHash });
+    return true;
+  });
   parser.parseFile.mockReset();
 
   fake = createFakeCloud({ books: [fakeBook({ content_hash: "h1", title: "起风了", body: BODY })] });
@@ -523,5 +548,206 @@ describe("取回按内容哈希并入（㉜ 第 3 步）", () => {
     await screen.findByText(/已从云端导入《起风了》：2 章/);
 
     expect(setNovelContentHash).toHaveBeenCalledWith("n8", "h1");
+  });
+});
+
+/**
+ * `no_hash` 那一格（文档 §43；制作人 2026-10-09 拍「乙＋丙」）。
+ *
+ * **乙**＝没指纹的本子不许再静默：`pushNovelProgress` 今天回的是 `{status:"skipped",why:"no_hash"}`
+ * （`src/cloud/progress.ts:97-98`），界面上一个字都没有——那本书的进度永远上不了云，没人告诉他为什么。
+ * **丙**＝一本没指纹的书给一只「指认原文件」的手。为什么只能让用户动手：指纹＝**导入那一刻的原文字节**
+ * 的 sha256（`src/cloud/write.ts:116`），而本机 `NovelRecord`（`src/db/database.ts:9-15`）与后端
+ * `server/database.js:23-33` 都只留拆好的正文、不留那份字节 ⇒ 任何"自动重算"都算不回同一枚。
+ * 量到的影响面是全量（他真机 7 本／8 张格子，§43.3），所以这一只必须是界面。
+ *
+ * 两条要紧的牙：①指认之后**恰好一发**，`key` 是那只文件的 sha256（不是本机 novelId）；
+ * ②选中的文件名与书架那本对不上时**先问一次**——按错的字节落指纹会让这本在云端认成另一本，
+ * 而那一发覆写下去回不来（取消那一臂要一个字都不写、一发都不出去）。
+ */
+describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", () => {
+  const NOHASH = "n-nohash";
+  const WITHHASH = "n-withhash";
+  const PICK_NAME = "指认那本.txt";
+  const PICK_BODY = "第一章 起风了\n\n这段就是原文件的字节。\n";
+  /** 锚由 node 的 crypto 独立算（拿产品自己那份纯 TS 核对，红了分不清是谁错，同 b4 档 `P_HASH`） */
+  const PICK_HASH = createHash("sha256").update(Buffer.from(PICK_BODY, "utf8")).digest("hex");
+
+  const dataWrites = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data") && c.method !== "GET");
+  const line = (c: HTMLElement, id: string) => c.querySelector(`[data-hash-nohash="${id}"]`);
+  const pick = (c: HTMLElement, id: string) => c.querySelector(`[data-hash-pick="${id}"]`) as HTMLButtonElement | null;
+  const noticeOf = (c: HTMLElement) => c.querySelector("[data-hash-notice]")?.textContent ?? "";
+
+  /** 一只文件进那枚隐藏 input（点「指认原文件」只是把目标记下来并打开选择器） */
+  function pickFile(c: HTMLElement, name: string, body: string) {
+    const input = c.querySelector("#novel-hash-input") as HTMLInputElement;
+    expect(input, "隐藏的文件 input 必须在，不然「指认原文件」没有出口").toBeTruthy();
+    fireEvent.change(input, { target: { files: [new File([body], name, { type: "text/plain" })] } });
+  }
+
+  /**
+   * 书架上两本：一本没指纹（该进名单）、一本带指纹（**对照臂**：不许混进名单）。
+   * 名单读的是本机那份列表，所以这里**不点「读取云端书库」**也要出现——顺带钉住"它不多打一发公网"。
+   */
+  async function shelf(over: { signedIn?: boolean; knownRows?: boolean } = {}) {
+    const signedIn = over.signedIn !== false;
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([
+      shelfNovel({ id: NOHASH, title: "没指纹那本", fileName: PICK_NAME }) as NovelMeta,
+      shelfNovel({ id: WITHHASH, title: "带指纹那本", fileName: "另一本.txt", contentHash: "already" }) as NovelMeta,
+    ]);
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
+    if (signedIn) await mintSession();
+    // 本机库那两行：真代码里 `setNovelContentHash` 只在那一行存在时才回 `true`
+    if (over.knownRows !== false) {
+      hashStore.set(NOHASH, {});
+      hashStore.set(WITHHASH, { contentHash: "already" });
+    }
+    const { container } = render(<BookSelect />);
+    await settle(2);
+    return container;
+  }
+
+  /** 让这本有进度可送（`pushNovelProgress` 读 store 里那条，且要求 `chapterIndex` 是整数） */
+  const seedPosition = () =>
+    useNovelStore.setState({
+      readingPositions: { [NOHASH]: { chapterId: "c3", chapterIndex: 2, scrollTop: 120, updatedAt: 1_700_000_000_002 } },
+    });
+
+  /**
+   * 幂等账（`lastSent`）是**模块级**的：同一枚 `key|章|滚动|设备戳` 第二次见就回 `unchanged`，
+   * 而这几条用例用的是同一个固定 `updatedAt`。不清的话第二条"指认同一本"会被认成"内容没变"，
+   * 红在我自己的账上（实测红过一次）。`clearProgressSchedule` 就是产品留给测试的那只清账手。
+   */
+  beforeEach(() => clearProgressSchedule());
+
+  it("没指纹的本子在云端那一段里点名，说清后果与原因；带指纹那本不许混进来", async () => {
+    const c = await shelf();
+    const list = c.querySelector("[data-hash-nohash-list]");
+    expect(list, "有一本没指纹时那一栏必须出现").toBeTruthy();
+    expect(list?.textContent).toContain("没有指纹");
+    expect(list?.textContent).toContain("上不了云");
+    expect(line(c, NOHASH)?.textContent).toContain("没指纹那本");
+    expect(pick(c, NOHASH), "每一本都得有一只自己的手（不许只做一句总述）").toBeTruthy();
+    // 对照臂：带指纹的那本必须**不**在名单里——摘掉 `!n.contentHash` 那一判，这一句先红
+    expect(line(c, WITHHASH)).toBeNull();
+    // 出现这一栏本身不许打公网。`mintSession()` 那发 `/auth/v1/token` 是**测试自己**为了拿真会话打的，
+    // 所以按路径判（拿 `fake.calls` 总数会把那一发算成产品的错，实测红过一次）
+    expect(restCalls(), "名单只读本机列表，出现它不该多打一发 rest").toHaveLength(0);
+    expect(objectCalls()).toHaveLength(0);
+  });
+
+  it("云开关关着：那一栏不进 DOM，且假云一条请求都没收到（⑩）", async () => {
+    const one = [shelfNovel({ id: NOHASH, title: "没指纹那本", fileName: PICK_NAME }) as NovelMeta];
+    vi.mocked(loadAllNovelMeta).mockResolvedValue(one);
+    hashStore.set(NOHASH, {});
+
+    /**
+     * **对照臂先跑**：同一台机、同一本没指纹的书，开关开着时那一栏必须出现。
+     * 不这么写的话"关着不出现"在产品还没这一栏时是恒真的（坑账 126 第三次踩：负向判据必须
+     * 站在"东西本该出现"那一侧查一遍）。
+     */
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
+    const on = render(<BookSelect />);
+    await settle(1);
+    expect(on.container.querySelector("[data-hash-nohash-list]"), "开着必须出现，否则下面那句恒真").toBeTruthy();
+    on.unmount();
+
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: false };
+    cloudStub.reads = 0;
+    const off = render(<BookSelect />);
+    await settle(1);
+    expect(off.container.querySelector("[data-hash-nohash-list]")).toBeNull();
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("指认同名文件 → 那一格落住（`setNovelContentHash` 收的是那只文件的 sha256）→ 恰好一发进度，`key` 就是那枚哈希", async () => {
+    seedPosition();
+    const c = await shelf();
+    fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
+    pickFile(c, PICK_NAME, PICK_BODY);
+
+    await waitFor(() => expect(dataWrites()).toHaveLength(1));
+    expect(setNovelContentHash).toHaveBeenCalledWith(NOHASH, PICK_HASH);
+    expect(hashStore.get(NOHASH)?.contentHash, "本机那一行要真的落住，不是只发一发").toBe(PICK_HASH);
+
+    const row = fake.dataRows().find((r) => r.kind === "progress");
+    expect(row?.key).toBe(PICK_HASH);
+    // 主人那一格是**假云按会话盖章**的那枚（不是客户端填的，也不是组件里那份 `userSub:"s1"`）
+    expect(row?.owner_id, "owner 由云端盖章；客户端填的那把不算").toBe(FAKE_ACCOUNT.sub);
+    const json = (row?.json ?? {}) as Record<string, unknown>;
+    expect(json.chapterIndex).toBe(2);
+    expect(json, "章 id 与本机 novelId 都是导入那一刻现造的 UUID，压根不许上云").not.toHaveProperty("chapterId");
+    expect(json).not.toHaveProperty("novelId");
+    expect(noticeOf(c)).toContain("已上云");
+    // 补完之后这本不再出现在名单里（用户看得见的闭环）
+    await waitFor(() => expect(line(c, NOHASH)).toBeNull());
+  });
+
+  it("选中的文件名对不上 → 先问一次；取消则那一格没写、进度一发没出、回执说「一个字都没改」", async () => {
+    seedPosition();
+    const c = await shelf();
+    const asked = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
+    pickFile(c, "别的另一本.txt", PICK_BODY);
+
+    await waitFor(() => expect(noticeOf(c)).toContain("一个字都没改"));
+    expect(asked, "名字对不上必须问一次——按错字节落指纹回不来").toHaveBeenCalledTimes(1);
+    expect(String(asked.mock.calls[0][0])).toContain("文件名");
+    expect(vi.mocked(setNovelContentHash)).not.toHaveBeenCalled();
+    expect(hashStore.get(NOHASH)?.contentHash).toBeUndefined();
+    expect(dataWrites()).toHaveLength(0);
+    expect(line(c, NOHASH), "取消之后这本还在名单上（没补成别说补成）").toBeTruthy();
+  });
+
+  it("名字对不上但用户认了 → 就按**选中的那只文件**算（落那枚哈希，一发出去）", async () => {
+    seedPosition();
+    const c = await shelf();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
+    pickFile(c, "改了名的同一本.txt", PICK_BODY);
+
+    await waitFor(() => expect(dataWrites()).toHaveLength(1));
+    expect(hashStore.get(NOHASH)?.contentHash).toBe(PICK_HASH);
+    expect(fake.dataRows().find((r) => r.kind === "progress")?.key).toBe(PICK_HASH);
+  });
+
+  it("开了但没登录：指纹照样落住，进度那一发**不许出去**，回执要说「还没登录」不说成功（㉒）", async () => {
+    seedPosition();
+    const c = await shelf({ signedIn: false });
+
+    fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
+    pickFile(c, PICK_NAME, PICK_BODY);
+
+    await waitFor(() => expect(hashStore.get(NOHASH)?.contentHash).toBe(PICK_HASH));
+    expect(dataWrites(), "没有会话就不该有一发写").toHaveLength(0);
+    expect(noticeOf(c)).toContain("没登录");
+    expect(noticeOf(c)).not.toContain("已上云");
+  });
+
+  it("这本在这台还没有阅读进度 → 说实话「还没有阅读进度可送」，并且一发都不许出去", async () => {
+    const c = await shelf();
+
+    fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
+    pickFile(c, PICK_NAME, PICK_BODY);
+
+    await waitFor(() => expect(hashStore.get(NOHASH)?.contentHash).toBe(PICK_HASH));
+    expect(noticeOf(c)).toContain("还没有阅读进度");
+    expect(noticeOf(c)).not.toContain("已上云");
+    expect(dataWrites()).toHaveLength(0);
+  });
+
+  it("那一行在本机压根找不到（书架列表是旧的）→ 不许说「补上了」，要说没落住", async () => {
+    seedPosition();
+    const c = await shelf({ knownRows: false });
+
+    fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
+    pickFile(c, PICK_NAME, PICK_BODY);
+
+    await waitFor(() => expect(noticeOf(c)).toContain("没落住"));
+    expect(noticeOf(c)).not.toContain("已上云");
+    expect(dataWrites()).toHaveLength(0);
+    expect(line(c, NOHASH), "没落住就还得留在名单上").toBeTruthy();
   });
 });

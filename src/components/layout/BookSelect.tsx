@@ -46,7 +46,8 @@ import {
 } from "@/cloud/client";
 import { getLiveSession, loadCloudConfig, loadCloudSession } from "@/cloud/auth";
 import { cloudPendingText, flushCloudPending } from "@/cloud/write";
-import { progressPullText, pullCloudProgress } from "@/cloud/progress";
+import { progressPushText, progressPullText, pullCloudProgress, pushNovelProgress } from "@/cloud/progress";
+import { sha256Hex } from "@/cloud/content-hash";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import type { NovelMeta } from "@/parsers/types";
 
@@ -134,6 +135,17 @@ export function BookSelect() {
   const [cloudFlushing, setCloudFlushing] = useState(false);
   /** 会话里"我是谁"（`userSub`）：共享池里要分得出「我传的」与「别人传的」（口径 ㉚㉜） */
   const [cloudMe, setCloudMe] = useState("");
+  /**
+   * 没指纹的那几本（文档 §43 乙＋丙）。名单读的是 `savedNovels`（本机那份），**出现它不打公网**。
+   * 为什么必须点名：`pushNovelProgress` 对没指纹的那本回的是 `{status:"skipped",why:"no_hash"}`
+   * （`src/cloud/progress.ts:97-98`）——那本书的进度永远上不了云，而界面上一个字都没有。
+   * 补法只有一种（丙）：请用户重新指认**同一只文件**，因为指纹是导入那一刻的原文字节算的
+   * （`src/cloud/write.ts:116`），而本机与后端都不留那份字节。
+   */
+  const hashInputRef = useRef<HTMLInputElement>(null);
+  const hashTargetRef = useRef<string | null>(null);
+  const [hashingId, setHashingId] = useState<string | null>(null);
+  const [hashNotice, setHashNotice] = useState<string | null>(null);
 
   /**
    * 挂载只读本机：配置与会话都从 `sharedDB.settings` 拿，**这一趟一发请求都不许往外走**
@@ -590,6 +602,53 @@ export function BookSelect() {
       setCloudFlushing(false);
     }
   }, [cloudCfg]);
+
+  /**
+   * 名单：书架上那些还没有内容指纹的一本。只读 `savedNovels`（本机那份列表），**出现它不打公网**。
+   */
+  const noHashNovels = useMemo(() => savedNovels.filter((n) => !n.contentHash), [savedNovels]);
+
+  /** 记下"这一回点的是哪一本"，再把系统选择器打开 */
+  const startAttachHash = useCallback((novelId: string) => {
+    hashTargetRef.current = novelId;
+    setHashNotice(null);
+    hashInputRef.current?.click();
+  }, []);
+
+  /**
+   * 丙：用户指认的那只文件就是锚点的来源。两格要紧的：
+   * ①文件名与书架那本对不上时**先问一次**——按错的字节落指纹，这本在云端会认成另一本书，
+   *   而那一发覆写下去回不来（别人读的也是同一枚哈希）；
+   * ②落完指纹**顺手推一发**——不推的话用户得再翻一次页面才看得见效果，而那一下正好是"补了个寂寞"。
+   */
+  const attachHash = useCallback(async (novelId: string, file: File) => {
+    if (cloudCfg?.enabled !== true) return;
+    const novel = savedNovels.find((n) => n.id === novelId);
+    if (!novel) {
+      setHashNotice("书架列表里没有这一本（刷新一次再试）");
+      return;
+    }
+    if (file.name !== novel.fileName && !window.confirm(
+      `这只文件叫「${file.name}」，和书架上《${novel.title}》记的文件名「${novel.fileName}」不一样。\n\n确定要按这只文件算指纹吗？\n按错了，这本在云端会认成另一本书。`)) {
+      setHashNotice(`已取消，《${novel.title}》的指纹一个字都没改。`);
+      return;
+    }
+    setHashingId(novelId);
+    try {
+      const hash = await sha256Hex(new Uint8Array(await file.arrayBuffer()));
+      // 只写那一格（`setNovelContentHash` 只碰 `contentHash`）。回 false＝这台机器里没有那一行
+      if (!(await setNovelContentHash(novelId, hash))) {
+        setHashNotice(`《${novel.title}》的指纹没落住：这台机器里找不到那一本（刷新书架再看一次）`);
+        return;
+      }
+      setSavedNovels((prev) => prev.map((n) => (n.id === novelId ? { ...n, contentHash: hash } : n)));
+      setHashNotice(progressPushText(novel.title, await pushNovelProgress(novelId)));
+    } catch (e) {
+      setHashNotice(`《${novel.title}》的指纹没算出来：${e instanceof Error ? e.message : "读那只文件失败"}`);
+    } finally {
+      setHashingId(null);
+    }
+  }, [cloudCfg, savedNovels]);
 
   const processFiles = useCallback(
     async (files: File[]) => {
@@ -1101,6 +1160,58 @@ export function BookSelect() {
             {cloudScanned && cloudBooks.length === 0 && !cloudError && (
               <p className="text-sm text-muted-foreground text-center py-4" data-cloud-empty>云端书库里还没有书——谁传上来的都会列在这儿</p>
             )}
+            {/*
+              没指纹的那几本（文档 §43 乙）。这一栏**只读本机列表**，出现它不打公网。
+              为什么单独立一栏而不是在卡片上加徽章：卡片那张是 `NovelCard`（首页/移动都要用），
+              而"进度上不了云"只有开了云端的人需要知道（口径 ㉒：不许给不用云的人多问一句）。
+            */}
+            {(noHashNovels.length > 0 || hashNotice) && (
+              <div className="space-y-1.5">
+                {noHashNovels.length > 0 && (
+                  <div className="space-y-1.5 rounded border border-dashed p-3" data-hash-nohash-list>
+                    <p className="text-xs text-muted-foreground">
+                      有 {noHashNovels.length} 本没有指纹：它们的阅读进度上不了云。
+                      指纹是导入那一刻的原文字节算出来的，本机与后端都没留那份字节——所以要请你重新指认一次原文件（一次一本）。
+                    </p>
+                    {noHashNovels.map((n) => (
+                      <div key={n.id} className="flex items-center justify-between gap-2" data-hash-nohash={n.id}>
+                        <p className="text-xs truncate min-w-0">
+                          《{n.title}》<span className="text-muted-foreground">（{n.fileName}）</span>
+                        </p>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          data-hash-pick={n.id}
+                          onClick={() => startAttachHash(n.id)}
+                          disabled={hashingId !== null}
+                        >
+                          {hashingId === n.id ? "算指纹中..." : "指认原文件"}
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {/* 回执留在名单**外面**：最后一本补完之后那一栏会消失，回执不能跟着一起没了 */}
+                {hashNotice && <p className="text-xs text-muted-foreground" data-hash-notice>{hashNotice}</p>}
+              </div>
+            )}
+            <input
+              ref={hashInputRef}
+              type="file"
+              id="novel-hash-input" name="novel-hash-input"
+              aria-label="指认原文件"
+              accept={isIOS ? undefined : ".txt,.epub"}
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                const target = hashTargetRef.current;
+                // 立刻清掉：不清的话"再指认同一只文件"不再触发 change（同一只 input 的值没变）
+                e.target.value = "";
+                hashTargetRef.current = null;
+                if (!file || !target) return;
+                void attachHash(target, file);
+              }}
+            />
             {cloudScanned && cloudBooks.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 md:gap-4" data-cloud-list>
                 {cloudBooks.map((book) => {

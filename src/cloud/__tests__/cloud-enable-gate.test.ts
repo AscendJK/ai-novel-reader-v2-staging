@@ -26,7 +26,7 @@ const SRC = path.resolve(__dirname, "../..");
  * 队是 `scheduleProgressPush` 只在闸开了之后才排的——开关关着时它手里压根没有计时器，
  * 判它一道闸等于判一个恒不执行的动作（真漏闸的症状落在 `scheduleProgressPush` 那一支上）。
  */
-const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress)\s*\(/;
+const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress|pushNovelProgress)\s*\(/;
 const GATE = /enabled\s*!==\s*true|enabled\s*===\s*true/;
 /** 闸只认函数上半段：往前看到本函数的起手为止，最多 40 行 */
 const FUNC_START = /^\s*(export\s+)?(async\s+)?function\s|^\s*const\s+\w+\s*=\s*(async\s*)?\(/;
@@ -70,7 +70,9 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
     // 与书架那一发的 `pullCloudProgress`）。
     // 2026-10-09 ㉝ 把云端删除那一族从产品代码里撤掉，出口跟着少一支，所以 8 → 6；一期进度又补回两支。
     // **地板跟着升降都要有实测数字撑着，悄悄不判才是允许的反面**——少的那一支现在有静态那条专门钉（`cloud-no-user-facing-delete.test.ts`）。
-    expect(checked).toBeGreaterThanOrEqual(8);
+    // §43 丙（指认原文件）新加一支：书架上那只「指认原文件」落完指纹**顺手推一发**（`pushNovelProgress`）。
+    // 它是新写的出网点，所以 8 → **9**（红过一次：先只把它登进清单、产品还没写那一发时，`checked` 停在 8 就红）。
+    expect(checked).toBeGreaterThanOrEqual(9);
   });
 
   it("没有一处云端请求出口漏了闸", () => {
