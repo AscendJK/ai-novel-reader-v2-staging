@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { stubBackend, idleTtsStatus, type Backend } from "../fixtures/backend";
 import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT, CLOUD_ACCOUNT_SUB, fakeBook, type CloudStub } from "../fixtures/cloud";
 import { openApp, sel } from "../pages/app";
-import { openSettings, leaveSettings } from "../pages/settings";
+import { openSettings, leaveSettings, openSummaryPanel } from "../pages/settings";
+import { panel } from "../pages/panel";
 import { chapterSection, miniNovel, importFiles, txtFile, openBook, backToShelf, navChapter } from "../pages/shelf";
 
 /**
@@ -746,5 +747,140 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
     await expect(hashNotice(page)).not.toContainText("已上云");
     expect(dataWrites(cloud), "没有会话就不该有一发写").toHaveLength(0);
     expect(cloud.restHits().filter((h) => h.method !== "GET").length).toBe(0);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 二期＝笔记／摘要那一叠（文档 §45）在真页面上的两条。
+//
+// jsdom 那一档（`src/cloud/__tests__/cloud-cell.test.ts`）判的是编排手本身；这一档只多判一件事：
+// **那一叠在真页面上到底有没有出去、取回来之后在界面上有没有家。**
+// 后半个尤其要紧：摘要面板那三组是按 `type` 分组的（`SummaryPanel.tsx:277-279` 压根不看 `chapterId`），
+// 所以"哨兵落对了但 `type` 丢了"这一种形状在数据层一切正常、在界面上三张卡一张都不剩
+// ——坑 137（立判据先问它读哪个观测量）在浏览器层的版本。
+//
+// 这一档判不到的（如实点名）：**墓碑下发**只在 jsdom 判过（`cloud-cell.test.ts`＋`useNotes-internals`），
+// 这里没删笔记那一腿；真云上的并发写、真云端到端仍未量（§45.7）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+const CELL_BODY = miniNovel();
+/** 独立实现算出来的锚（同 BC16）：拿产品自己那只手核对，红了分不清是谁错 */
+const CELL_HASH = createHash("sha256").update(Buffer.from(CELL_BODY, "utf8")).digest("hex");
+const CELL_TITLE = "整叠这本";
+const CELL_FILE = "整叠这本.txt";
+/** 云上那把戳要新于本机一切，否则逐条 LWW 会把它当旧的丢掉（那条判据在 jsdom 那一档） */
+const CELL_MOM = Date.now() + 60_000;
+
+/**
+ * 下云是**按类分列**的（三类各一发 GET），判"少取了一类"只能看查询串里的 `kind=eq.X`——
+ * `path` 把查询串剥掉了，拿它判就退化成"三发都算撞过 cloud_data"（坑 147）。
+ */
+const kindGets = (cloud: CloudStub, kind: string) =>
+  dataHits(cloud).filter((h) => h.method === "GET" && h.url.includes(`kind=eq.${kind}`));
+const kindRows = (cloud: CloudStub, kind: string) => cloud.cloud.dataRows().filter((r) => r.kind === kind);
+
+/**
+ * 进书要点**自己那一格**的卡：点过「读取云端书库」之后，同一本书在「我的书架」与「云端书库」
+ * 各挂一张同名卡 ⇒ 全局按标题点会撞 strict violation（`inGrid` 那一段同一理由）。
+ */
+async function openShelfBook(page: Page, title: string): Promise<void> {
+  await shelfTitle(page, title).click();
+  await expect(page.locator(".chapter-section").first()).toBeVisible();
+}
+
+test.describe("二期：笔记／摘要整叠在真页面上出去与回来（①②㉛㉝③）", () => {
+  test("BC24：按「读取云端书库」取回那一叠摘要 ⇒「全书分析」里三条各有一张卡（不是三颗「生成」按钮）", async ({ page }) => {
+    test.setTimeout(120_000);
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: CELL_HASH, title: CELL_TITLE, file_name: CELL_FILE, body: CELL_BODY })],
+    });
+    cloud.cloud.putData({
+      owner_id: CLOUD_ACCOUNT_SUB,
+      kind: "summaries",
+      key: CELL_HASH,
+      updated_at: new Date(CELL_MOM).toISOString(),
+      json: {
+        v: 1,
+        items: [
+          { id: "g1", chapterIndex: null, chapterTitle: "全书总览", content: "云上取回的全书总览正文", type: "global", tokensUsed: 11, createdAt: CELL_MOM - 3000, updatedAt: CELL_MOM - 3000 },
+          { id: "t1", chapterIndex: null, chapterTitle: "剧情时间线", content: "云上取回的时间线正文", type: "timeline", tokensUsed: 12, createdAt: CELL_MOM - 3000, updatedAt: CELL_MOM - 3000 },
+          { id: "p1", chapterIndex: null, chapterTitle: "全书人物关系", content: "云上取回的人物关系正文", type: "characters", tokensUsed: 13, createdAt: CELL_MOM - 3000, updatedAt: CELL_MOM - 3000 },
+        ],
+      },
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile(CELL_FILE, CELL_BODY)]);
+    await expect(shelfTitle(page, CELL_TITLE)).toBeVisible();
+    // 指纹落住是这一格的前置：那一叠的 `key` 就是它，没有它下云那一发压根认不出"这叠属于这本"
+    await expect(page.getByText(/云端已有《整叠这本》这一本，没重传/)).toBeVisible({ timeout: 30_000 });
+
+    await scanBtn(page).click();
+    await expect
+      .poll(() => kindGets(cloud, "summaries").length, { timeout: 20_000, message: "摘要那一类该被列一遍" })
+      .toBeGreaterThan(0);
+    await expect
+      .poll(() => kindGets(cloud, "notes").length, { timeout: 20_000, message: "笔记那一类也该被列一遍" })
+      .toBeGreaterThan(0);
+
+    await openShelfBook(page, CELL_TITLE);
+    await openSummaryPanel(page);
+    await panel.tab(page, "全书分析").click();
+    // `exact: true` 是要的：空状态那颗按钮的名字是「生成全书总览」，含住"全书总览"这个子串——
+    // 不 exact 会在"三张卡都没了"时点到生成按钮上，把红演成一次 AI 调用（坑 126：负向判据要站在能出错的那一侧）
+    for (const [label, text] of [
+      ["全书总览", "云上取回的全书总览正文"],
+      ["剧情时间线", "云上取回的时间线正文"],
+      ["全书人物关系", "云上取回的人物关系正文"],
+    ] as const) {
+      await panel.root(page).getByRole("button", { name: label, exact: true }).click();
+      await expect(panel.text(page, text)).toBeVisible({ timeout: 20_000 });
+    }
+
+    // 刚从云上拿下来的那一叠，本机就是最新：回书架再读一遍不许把它推回去盖掉云端（合并时刷"现在"就正好是那个假绿）。
+    // 先等**进度**那一发落定再数：读这一本本身就该出一发进度（BC16 判的就是它），上一版直接拿总数比
+    // 撞在这发还没出去的窗上，报出来像"重读把摘要推回去了"（实测 1 发 POST 就是这么来的）。
+    await backToShelf(page);
+    await expect
+      .poll(() => kindRows(cloud, "progress").length, { timeout: 20_000, message: "进度那一发该落定" })
+      .toBeGreaterThan(0);
+    const writesBefore = dataWrites(cloud).length;
+    await scanBtn(page).click();
+    await expect(cloudSection(page)).toHaveAttribute("data-cloud-state", "on-signed-in");
+    expect(dataWrites(cloud), "重读一遍不该再多写一发").toHaveLength(writesBefore);
+  });
+
+  test("BC25：界面上记一条笔记 ⇒ 假云那一行装的是整叠（`key`＝指纹、条目里没有本机 id），换书那一下不等满防抖", async ({ page }) => {
+    test.setTimeout(120_000);
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: CELL_HASH, title: CELL_TITLE, file_name: CELL_FILE, body: CELL_BODY })],
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile(CELL_FILE, CELL_BODY)]);
+    await expect(shelfTitle(page, CELL_TITLE)).toBeVisible();
+    await expect(page.getByText(/云端已有《整叠这本》这一本，没重传/)).toBeVisible({ timeout: 30_000 });
+
+    await openShelfBook(page, CELL_TITLE);
+    await openSummaryPanel(page);
+    await panel.tab(page, "笔记").click();
+    await panel.root(page).locator("#note-input").fill("云上要有这一条");
+    await panel.button(page, "保存笔记").click();
+
+    // 回书架＝面板卸载：那一发不该等满 8 秒防抖（读者很可能再也不回到这一本）
+    await backToShelf(page);
+    await expect
+      .poll(() => kindRows(cloud, "notes").length, { timeout: 20_000, message: "重列假云那张表才算落住（返回值说了不算）" })
+      .toBe(1);
+    const row = kindRows(cloud, "notes")[0];
+    expect(row.key, "key 必须是内容指纹：本机 novelId 换台设备就变，拿它当键会把笔记挂错地方").toBe(CELL_HASH);
+    expect(row.owner_id).toBe(CLOUD_ACCOUNT_SUB);
+    const items = (row.json as { items: Record<string, unknown>[] }).items;
+    expect(items, "一格装的是这本书这一类的全部，不是单条").toHaveLength(1);
+    expect(items[0].content).toBe("云上要有这一条");
+    expect(items[0], "章 id 是本机现造的 UUID，压根不许上云").not.toHaveProperty("chapterId");
+    expect(items[0], "本机 novelId 同理").not.toHaveProperty("novelId");
+    expect(typeof items[0].chapterIndex, "章要用序号带过去，两边各自换算").toBe("number");
+    expect(row.updated_at, "行上那把＝叠里最新一条的设备时刻，不是『现在』").toBeTruthy();
   });
 });

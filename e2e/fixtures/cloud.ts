@@ -32,23 +32,25 @@ export function cloudBaseUrl(page: Page): string {
 
 export interface CloudStub {
   cloud: FakeCloud;
-  /** 浏览器真发出去的那些发（方法 + pathname），按发生顺序 */
-  hits(): { method: string; path: string }[];
-  restHits: () => { method: string; path: string }[];
-  objectHits: () => { method: string; path: string }[];
-  authHits: () => { method: string; path: string }[];
+  /** 浏览器真发出去的那些发（方法 + pathname + **整条 url**），按发生顺序 */
+  hits(): { method: string; path: string; url: string }[];
+  restHits: () => { method: string; path: string; url: string }[];
+  objectHits: () => { method: string; path: string; url: string }[];
+  authHits: () => { method: string; path: string; url: string }[];
 }
 
-const byPath = (hits: { method: string; path: string }[], needle: string) =>
+const byPath = (hits: { method: string; path: string; url: string }[], needle: string) =>
   hits.filter((h) => h.path.includes(needle));
 
 export async function stubCloud(page: Page, opts: FakeCloudOptions = {}): Promise<CloudStub> {
   const cloud = createFakeCloud(opts);
-  const hits: { method: string; path: string }[] = [];
+  const hits: { method: string; path: string; url: string }[] = [];
 
   await page.route((url) => url.pathname.startsWith(`${CLOUD_PREFIX}/`), async (route) => {
     const req = route.request();
-    hits.push({ method: req.method(), path: new URL(req.url()).pathname });
+    // `url` 是整条（带查询串）：`pathname` 把 `?kind=eq.summaries` 剥掉了，判"这一发列的是哪一类"
+    // 只看 path 会退化成"三发都算撞过 cloud_data"（坑 147）
+    hits.push({ method: req.method(), path: new URL(req.url()).pathname, url: req.url() });
     const res = await cloud.fetchImpl(req.url(), {
       method: req.method(),
       headers: await req.allHeaders(),

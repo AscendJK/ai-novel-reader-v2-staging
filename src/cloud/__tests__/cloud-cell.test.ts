@@ -365,6 +365,20 @@ describe("判据 C3｜下云逐条比两把戳：赢家落进本机，云上那�
     expect(rows.find((x) => x.id === "g1")?.chapterId).toBe("__global__");
     expect(rows.find((x) => x.id === "t1")?.chapterId).toBe("__timeline__");
     expect(rows.find((x) => x.id === "p1")?.chapterId).toBe("__characters__");
+    // 哨兵只是"挂在哪一格"，界面那一栏其实按 `type` 分组（`SummaryPanel.tsx:277-279` 那三组压根不看 chapterId）
+    // ⇒ 只钉哨兵不够：丢了 type 时 chapterId 照样对、判据照样绿，而「全书分析」那三张卡一张都不剩（坑 137）
+    expect(rows.find((x) => x.id === "g1")?.type).toBe("global");
+    expect(rows.find((x) => x.id === "t1")?.type).toBe("timeline");
+    expect(rows.find((x) => x.id === "p1")?.type).toBe("characters");
+  });
+
+  it("摘要那一叠送出去要带 `type`（这一发丢了＝对面那三条在面板上无家，且回执上一个字都不报）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveSummary({
+      ...summary("N1", "g1", 0, NOW), chapterId: "__global__", chapterTitle: "全书总结", type: "global",
+    } as never);
+    await pushNovelCell("N1", "summaries", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(body().json.items[0]).toMatchObject({ id: "g1", chapterIndex: null, type: "global", tokensUsed: 42 });
   });
 
   it("下云那一发必须把软删的行也读回来（查询串里不许有 `deleted=is.false`，㉝③）", async () => {
