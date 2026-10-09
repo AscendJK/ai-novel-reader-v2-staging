@@ -30,6 +30,7 @@ import { createFakeCloud, FAKE_ACCOUNT, type FakeCloud } from "../fake-cloud";
 import type { CloudConfig, CloudSession } from "../client";
 import { saveCloudConfig, signInCloud, saveCloudSession, clearCloudSession } from "../auth";
 import {
+  cellPullText,
   clearCellSchedule,
   pullCloudCells,
   pushNovelCell,
@@ -474,5 +475,123 @@ describe("判据 C5｜云端水位：推过去／取回来要盖那一枚戳（G
     await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
     expect(cloudCellMarkOf("notes", "N1")).toBe(NOW);
     expect(cloudCellMarkOf("notes", "N2")).toBeUndefined();
+  });
+});
+
+/**
+ * 判据 C6｜口径丁（制作人 2026-10-10「就按丁的方案推进」）：**先核章名，核不上再按章名找唯一命中**。
+ *
+ * 治的是**两台代码版本不同导致的整叠平移**：分章规则一改（比如新版把「引子」单算一章），
+ * 云上那句「第几章」回到另一台就整体错一位。旧形状只看索引 ⇒ 索引还在范围内就**静默挂到别一章**，
+ * 一句错都不报（比"对不上"更坏）。现在两把锚都用：索引对得上且章名逐字符相同才认；
+ * 否则只有**全库唯一命中**那一章才自动挂，命中 0 或 ≥2 一律不挂、进 `unmapped`、由界面上的卡兜住。
+ */
+describe("判据 C6｜先核章名，对不上再按章名唯一命中（口径丁）", () => {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  /** 章名由台架指定（`seedNovel` 只会造「第N章」，造不出"引子＋第一章＋第二章"那种会平移的形状） */
+  async function seedBook(novelId: string, titles: string[], contentHash: string = HASH) {
+    await saveNovel({
+      id: novelId, title: "一本", fileName: "一本.txt", fileFormat: "txt",
+      totalChars: 100, createdAt: NOW, updatedAt: NOW, contentHash,
+      chapters: titles.map((t, i) => ({
+        id: `${novelId}-ch${i}`, novelId, index: i, title: t, content: `正文${i}`, startOffset: 0, endOffset: 3,
+      })),
+    } as never);
+  }
+  const putCell = (kind: CloudCellKind, items: Record<string, unknown>[]) =>
+    fake.putData({ kind, key: HASH, json: { items }, updated_at: iso(NOW - 1000), arrived_at: ARRIVED_OK });
+  /** 云上那条笔记：`chapterIndex` 是**那台**的索引，`chapterTitle` 是那一章在那台叫什么 */
+  const item = (over: Record<string, unknown>) => ({
+    id: "c1", chapterIndex: 1, chapterTitle: "第一章", content: "云端那条",
+    source: "user", sourceLabel: "读者", createdAt: NOW - 1000, updatedAt: NOW - 1000, ...over,
+  });
+
+  it("对照臂：索引与章名都对得上 ⇒ 就挂那一章，`relocated` 与 `unmapped` 都是 0（核对不许把好数据打死）", async () => {
+    await seedBook("N1", ["引子", "第一章", "第二章"]);
+    putCell("notes", [item({})]);
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect((await localNotes()).find((n) => n.id === "c1")?.chapterId).toBe("N1-ch1");
+    expect(s.relocated).toBe(0);
+    expect(s.unmapped).toBe(0);
+  });
+
+  it("整叠平移（那台少一章：它说「第二章」是 ch1，而这台的 ch1 是「第一章」）⇒ 按章名挂回第二章，不许静默挂错", async () => {
+    await seedBook("N1", ["引子", "第一章", "第二章"]);
+    putCell("notes", [item({ id: "c2", chapterIndex: 1, chapterTitle: "第二章" })]);
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    const landed = (await localNotes()).find((n) => n.id === "c2");
+    expect(landed?.chapterId).toBe("N1-ch2");
+    expect(s.relocated).toBe(1);
+    expect(s.unmapped).toBe(0);
+  });
+
+  it("索引在这台越界、但章名全库唯一命中 ⇒ 自动挂上（旧形状这一格是 `unmapped`，人得自己重生成）", async () => {
+    await seedBook("N1", ["第一章", "第二章"]);
+    putCell("notes", [item({ chapterIndex: 40, chapterTitle: "第二章" })]);
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect((await localNotes()).find((n) => n.id === "c1")?.chapterId).toBe("N1-ch1");
+    expect(s.relocated).toBe(1);
+  });
+
+  it("章名在这台有两章同名 ⇒ 不猜（宁可进卡，也不静默挂错一章）", async () => {
+    await seedBook("N1", ["第一章", "第一章", "第二章"]);
+    putCell("notes", [item({ chapterIndex: 9, chapterTitle: "第一章" })]);
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect((await localNotes()).find((n) => n.id === "c1")?.chapterId).toBe("");
+    expect(s.unmapped).toBe(1);
+    expect(s.relocated).toBe(0);
+  });
+
+  it("章名在这台一个字都没有（那台被改过标题／本机少一章）⇒ 落成没有章的一条并数进 `unmapped`", async () => {
+    await seedBook("N1", ["第一章", "第二章"]);
+    putCell("notes", [item({ chapterIndex: 40, chapterTitle: "第四十一章 雪夜" })]);
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect((await localNotes()).find((n) => n.id === "c1")?.chapterId).toBe("");
+    expect(s.unmapped).toBe(1);
+  });
+
+  it("云上那条没带章名 ⇒ 索引是唯一可用的锚，照旧按索引挂（不许因为核不到名字就把它判成悬空）", async () => {
+    await seedBook("N1", ["第一章", "第二章"]);
+    putCell("notes", [item({ chapterIndex: 1, chapterTitle: "" })]);
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect((await localNotes()).find((n) => n.id === "c1")?.chapterId).toBe("N1-ch1");
+    expect(s.unmapped).toBe(0);
+  });
+
+  it("摘要那一类走同一只手：平移过的那条摘要按章名挂回它自己的那一章", async () => {
+    await seedBook("N1", ["引子", "第一章", "第二章"]);
+    putCell("summaries", [{
+      id: "s1", chapterIndex: 1, chapterTitle: "第二章", content: "云端那段摘要",
+      createdAt: NOW - 1000, updatedAt: NOW - 1000, type: "chapter", tokensUsed: 7,
+    }]);
+    const s = await pullCloudCells("summaries", { cloudFetch: fake.fetchImpl, now: NOW });
+    const landed = (await localSummaries()).find((x) => x.id === "s1");
+    expect(landed?.chapterId).toBe("N1-ch2");
+    expect(landed?.type).toBe("chapter");
+    expect(s.relocated).toBe(1);
+  });
+
+  it("回执要说清「按章名挪过去几条」，也要照旧说「对不上几条」", async () => {
+    // 这台多一章「引子」⇒ 那台的 ch1（第二章）在这台是 ch2，那一发走 `relocated`；另一发压根没有 ⇒ 走 `unmapped`
+    await seedBook("N1", ["引子", "第一章", "第二章"]);
+    putCell("notes", [
+      item({ id: "ok", chapterIndex: 1, chapterTitle: "第二章" }),
+      item({ id: "gone", chapterIndex: 30, chapterTitle: "第三十一章 不存在" }),
+    ]);
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    const text = cellPullText("notes", s);
+    expect(text).toContain("1 条按那一章的名字挪到了这台的对应章");
+    expect(text).toContain("1 条这台对不上（挂成没有章的一条，在「全部笔记」里能读到）");
+  });
+
+  it("悬空那一条：笔记说的是「全部笔记」、摘要说的是「全书分析」——两类出口不同，不许共用一句", async () => {
+    await seedBook("N1", ["第一章"]);
+    putCell("summaries", [{
+      id: "s9", chapterIndex: 30, chapterTitle: "第三十一章 不存在", content: "悬空那条",
+      createdAt: NOW - 1000, updatedAt: NOW - 1000, type: "chapter", tokensUsed: 7,
+    }]);
+    const s = await pullCloudCells("summaries", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(cellPullText("summaries", s)).toContain("在「全书分析」底下能读到");
+    expect(s.unmapped).toBe(1);
   });
 });

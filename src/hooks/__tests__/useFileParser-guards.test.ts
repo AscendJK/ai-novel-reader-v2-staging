@@ -24,6 +24,14 @@ vi.mock("@/stores/novel-store", () => ({
   useNovelStore: (selector: (s: { addNovel: typeof addNovel }) => unknown) => selector({ addNovel }),
 }));
 
+/**
+ * 口径丁之后指纹是**入库之前**就要拿到的东西（书的 id 就是它），所以这一只手也在导入的守卫里：
+ * 用 hoisted 是因为 `vi.mock` 会被提到 import 之前，默认那只必须给得出合法的 64 位十六进制，
+ * 否则上面十几条会一起红在 `createNovel` 的闸上，看不出是谁的错。
+ */
+const hashImpl = vi.hoisted(() => vi.fn());
+vi.mock("@/cloud/content-hash", () => ({ sha256HexOfBlob: hashImpl }));
+
 import { useFileParser } from "@/hooks/useFileParser";
 import { parseTxt } from "@/parsers/txt";
 import { parseEpub } from "@/parsers/epub";
@@ -52,6 +60,7 @@ function fileOf(name: string, size: number): File {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  hashImpl.mockReset().mockResolvedValue("a".repeat(64));
   vi.mocked(parseTxt).mockResolvedValue(parsed as never);
   vi.mocked(parseEpub).mockResolvedValue(parsed as never);
   vi.mocked(saveNovel).mockResolvedValue(undefined as never);
@@ -237,5 +246,53 @@ describe("一个字都没有的解析结果不许上架", () => {
     });
     expect(result.current.error).toBeNull();
     expect(addNovel).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * 口径丁（制作人 2026-10-10「就按丁的方案推进」）：**书的 id 就是那份字节的 sha256**。
+ *
+ * 这一格为什么要单独钉：`createNovel` 那侧只验"给来的串像不像 64 位十六进制"，
+ * 它分不清"是不是这份文件的指纹"和"随便一枚指纹"。真接错（拿了上一本的哈希、或拿了文件名的哈希）
+ * 会让两本不同的书并成一本，而那正是这一版要消灭的东西——所以判据得钉在**导入这一趟的接线**上。
+ */
+describe("指纹是入库之前就要拿到的东西（口径丁）", () => {
+  it("上架那一本的 id 与 contentHash 都＝这份字节的指纹", async () => {
+    const HASH = "f".repeat(64);
+    hashImpl.mockResolvedValue(HASH);
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("指认.txt", MB));
+    });
+    // 拿真正上架那一本当基准，不再取一次返回值：传错哈希只有在这里才看得见
+    const shelved = addNovel.mock.calls[0][0];
+    expect(shelved.id, "书 id 就是指纹，不再是现造的随机串").toBe(HASH);
+    expect(shelved.contentHash).toBe(HASH);
+    expect(hashImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("算不出指纹：不落库、不上传、不上架，文案要说清是指纹这一步没过去", async () => {
+    hashImpl.mockRejectedValue(new Error("DOMException: 内存不足"));
+    const { result } = renderHook(() => useFileParser());
+    let returned: unknown = "没调用";
+    await act(async () => {
+      returned = await result.current.parseFile(fileOf("算不出.txt", MB));
+    });
+    expect(returned).toBeNull();
+    expect(saveNovel).not.toHaveBeenCalled();
+    expect(addNovel).not.toHaveBeenCalled();
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(result.current.error).toContain("指纹");
+  });
+
+  it("拿到的不是 64 位十六进制（空串／半截）也不许上架——不许悄悄退回随机串", async () => {
+    hashImpl.mockResolvedValue("");
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("半截.txt", MB));
+    });
+    expect(addNovel).not.toHaveBeenCalled();
+    expect(saveNovel).not.toHaveBeenCalled();
+    expect(result.current.error).toContain("指纹");
   });
 });

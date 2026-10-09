@@ -57,12 +57,12 @@ test.describe("真后端：开机成本与书架规模脱钩", () => {
 
     // 书名取自文件名（`src/parsers/txt.ts:215`），不是正文里的第一行
     const t = (i: number) => `perf书-${i}-${RUN}`;
-    await importFiles(page, [txtFile(`${t(1)}.txt`, miniNovel())]);
+    await importFiles(page, [txtFile(`${t(1)}.txt`, miniNovel(t(1)))]);
     await expect(shelfCard(page, t(1))).toBeVisible({ timeout: 30_000 });
     const small = await bootOnce(page, t(1));
 
     for (let i = 2; i <= 8; i++) {
-      await importFiles(page, [txtFile(`${t(i)}.txt`, miniNovel())]);
+      await importFiles(page, [txtFile(`${t(i)}.txt`, miniNovel(t(i)))]);
       await expect(shelfCard(page, t(i))).toBeVisible({ timeout: 30_000 });
     }
     const big = await bootOnce(page, t(1));

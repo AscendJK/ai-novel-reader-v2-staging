@@ -11,11 +11,18 @@ export const CHAPTER_TITLES = ["第一章 风起", "第二章 云涌", "第三�
  * 每章正文必须长于 `MIN_STANDALONE_CHAPTER_CHARS`（chapter-detector.ts:110，50 字），
  * 否则短章会被并进上一章，样本看着"只有一章"。这条是实测撞出来的：短样本时
  * 卡片显示 1 章，判据全组红，而产品行为是对的。
+ *
+ * **`tag` 是必填的**，因为口径丁之后书的身份＝那份字节的 sha256（`src/parsers/utils.ts:31`）：
+ * 同一个台架里两本"不同的书"如果字节相同，第二次导入会把第一本**原地改名成第二本**
+ * （`writeNovelOnce` 的 `put` ＋ 按 novelId 删章节），于是书架上只有一本、判据却以为有两本。
+ * 浏览器闸门第一轮就是这么红的：L8/L10/F13/B11 各自种了两本同字节"不同的书"，
+ * 而 D16 更阴——四种同字节后最后那本的名字恰好是它一直在等的 `下拉书03`，
+ * 于是四本的下拉缩成一本还照绿。参数不给就编译不过，比注释可靠。
  */
-export function miniNovel(): string {
+export function miniNovel(tag: string): string {
   return [
     `${CHAPTER_TITLES[0]}\n洛阳城下的雪落了三天，街面上没有一个卖炭的人。守城的兵卒围着火盆打盹，铁甲上结了一层薄霜，谁也不肯先开口说话。`,
-    `${CHAPTER_TITLES[1]}\n虎牢关的鼓声一夜未停，守将把盔缨系了两遍又松开。探马第三次回报说敌军尚在三十里外，帐中无人敢信，也没人敢不信。`,
+    `${CHAPTER_TITLES[1]}\n虎牢关的鼓声一夜未停，守将把盔缨系了两遍又松开。探马第三次回报说敌军尚在三十里外，帐中无人敢信，也没人敢不信。（这一本：${tag}）`,
     `${CHAPTER_TITLES[2]}\n黑木崖上有人吹笛，笛声里带着饕餮二字的古意。山下渡口那条船等了半月，船家说从没人见崖上有人下来过。`,
   ].join("\n\n");
 }
@@ -122,4 +129,41 @@ export function navEntry(page: Page, n: number) {
 /** 这一章的内容此刻在不在阅读 DOM 里（在 = 点它走同步分支，不在 = 走懒加载分支） */
 export async function chapterRendered(page: Page, chapterId: string): Promise<boolean> {
   return (await page.locator(`.chapter-section[data-chapter-id="${chapterId}"]`).count()) > 0;
+}
+
+/**
+ * 把刚导入那一本的 `contentHash` 抹掉，造出**旧库升级上来的那一行**（§43 那三条的前提）。
+ *
+ * 为什么不再用"云端关着的时候导一本"：口径丁之后书的 id 就是那枚指纹，导入这一刻必须算得出它
+ * （`src/hooks/useFileParser.ts:88-94`），所以关着云端导的书**照样有指纹**——旧那条造形状的路
+ * 今天造不出来了。真机上还会留着没指纹行的，只剩"升级之前那份库"，这一只手演的就是那一份。
+ *
+ * 不许空转：这一行本来就没那格时直接抛，免得"抹了个寂寞"把三条用例变成恒过。
+ */
+export async function makeLegacyRow(page: Page, username: string, title: string): Promise<void> {
+  await page.evaluate(
+    ({ db, title }) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const idb = open.result;
+          const tx = idb.transaction("novels", "readwrite");
+          const store = tx.objectStore("novels");
+          const all = store.getAll();
+          all.onerror = () => reject(new Error("读不到 novels"));
+          all.onsuccess = () => {
+            const rows = all.result as Record<string, unknown>[];
+            const hit = rows.find((n) => n.title === title);
+            if (!hit) { reject(new Error(`库里没有《${title}》，只有：${rows.map((r) => String(r.title)).join("/")}`)); return; }
+            if (typeof hit.contentHash !== "string") { reject(new Error(`《${title}》本来就没有指纹，这个形状不用抹`)); return; }
+            delete hit.contentHash;
+            store.put(hit);
+            tx.onerror = () => reject(new Error("抹掉指纹那一发没写进去"));
+            tx.oncomplete = () => { idb.close(); resolve(); };
+          };
+        };
+      }),
+    { db: `ai-novel-reader-${username}`, title },
+  );
 }

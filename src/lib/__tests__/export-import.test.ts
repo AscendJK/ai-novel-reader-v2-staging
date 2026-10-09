@@ -45,6 +45,8 @@ afterEach(() => {
 });
 
 const jsonFile = (obj: unknown) => new File([JSON.stringify(obj)], "backup.json", { type: "application/json" });
+/** 口径丁之后书的 id 就是那份字节的 sha256：台架里的"新身份 id"用这个凑（前缀只许用 `0-9a-f`，补零补到 64 位） */
+const hex64 = (tag: string) => (tag + "0".repeat(64)).slice(0, 64);
 
 describe("备份导出", () => {
   it("全盘备份里不许有 API 配置与 Key，但图谱/地图/阅读进度必须在（R-16）", async () => {
@@ -117,12 +119,12 @@ describe("备份导入：坏输入不许留下半成品库", () => {
     const udb = getUserDB();
     const counts = await importFromJSON(
       jsonFile({
-        novels: [{ id: "b1", title: "回来的书" }],
-        chapters: [{ id: "c1", novelId: "b1", index: 0, title: "第一章", content: "风" }],
-        summaries: [{ id: "s1", novelId: "b1", chapterId: "c1", content: "总结" }],
-        notes: [{ id: "n1", novelId: "b1", content: "笔记" }],
-        maps: [{ id: "m1", novelId: "b1", title: "地图" }],
-        graphs: [{ id: "g1", novelId: "b1", title: "图谱" }],
+        novels: [{ id: hex64("b1"), title: "回来的书" }],
+        chapters: [{ id: `${hex64("b1")}-ch0`, novelId: hex64("b1"), index: 0, title: "第一章", content: "风" }],
+        summaries: [{ id: "s1", novelId: hex64("b1"), chapterId: `${hex64("b1")}-ch0`, content: "总结" }],
+        notes: [{ id: "n1", novelId: hex64("b1"), content: "笔记" }],
+        maps: [{ id: "m1", novelId: hex64("b1"), title: "地图" }],
+        graphs: [{ id: "g1", novelId: hex64("b1"), title: "图谱" }],
       }),
     );
     // 整份返回形状钉死（toEqual 不是 matchObject）：新加一个计数字段时这里必须一起改，
@@ -145,7 +147,7 @@ describe("备份导入：坏输入不许留下半成品库", () => {
     localStorage.setItem(`novel-reader-positions:${ME}`, JSON.stringify({ mine: { chapter: 1 } }));
 
     await importFromJSON(
-      jsonFile({ novels: [{ id: "b1", title: "别人的书" }], username: OTHER, readingPositions: { theirs: { chapter: 9 } } }),
+      jsonFile({ novels: [{ id: hex64("b1"), title: "别人的书" }], username: OTHER, readingPositions: { theirs: { chapter: 9 } } }),
     );
 
     // 键必须是当前用户那一份：写进 `${OTHER}` 等于两个人共用一份进度
@@ -167,7 +169,7 @@ describe("备份导入：坏输入不许留下半成品库", () => {
 describe("备份导入不许把 API 配置带进来", () => {
   it("外来 api-providers 与 api-active-provider 一律丢弃，普通设置照收，且报出丢了几条", async () => {
     const r = await importFromJSON(jsonFile({
-      novels: [{ id: "b9", title: "带钥匙的备份" }],
+      novels: [{ id: hex64("b9"), title: "带钥匙的备份" }],
       settings: [
         { key: `api-providers:${OTHER}`, value: [{ name: "外来服务商", apiKey: "sk-外来钥匙", baseUrl: "https://attacker.invalid/v1" }] },
         { key: `api-active-provider:${OTHER}`, value: "p1" },
@@ -184,9 +186,52 @@ describe("备份导入不许把 API 配置带进来", () => {
 
   it("备份里没有 API 配置时不许谎报「忽略了 0 条」", async () => {
     const r = await importFromJSON(jsonFile({
-      novels: [{ id: "b10", title: "干净备份" }],
+      novels: [{ id: hex64("b10"), title: "干净备份" }],
       settings: [{ key: "reading-theme", value: "dark" }],
     }));
     expect(r.ignoredSettings).toBe(0);
+  });
+});
+
+/**
+ * 口径丁（制作人 2026-10-10「①②③ 全都不兼容」＋「旧 .json 也废掉」）：书的身份换成了那份文件内容的 sha256。
+ *
+ * 判的是**拒绝的方式**：半吞半吐最坏——旧备份里的随机 UUID 若照原样 put 进来，会得到"章节在库里、
+ * 那本书不在书架上"这种谁也看不见的孤儿行。所以必须整包拒、在校验阶段就拒（事务还没开），
+ * 并且拒完库里一个字节都不许动。
+ */
+describe("备份导入：旧身份（随机 id）这一版不认（口径丁）", () => {
+  const OLD = "0f1c9b37-4a2e-4c1d-9b7a-6f2f0d3e4a5b";
+
+  it("旧备份整包拒：报的是「身份换了」，且库里一个字节没动", async () => {
+    const udb = getUserDB();
+    await udb.novels.put({ id: "keep", title: "原有的书" } as never);
+    await expect(importFromJSON(jsonFile({
+      novels: [{ id: OLD, title: "旧备份里的书" }],
+      chapters: [{ id: "ch-old", novelId: OLD, index: 0, title: "第一章", content: "旧正文" }],
+      notes: [{ id: "n-old", novelId: OLD, chapterId: "ch-old", content: "旧笔记" }],
+    }))).rejects.toThrow(/旧身份/);
+    expect(await udb.novels.count(), "拒了之后还留下半行＝比不拒更坏").toBe(1);
+    expect(await udb.novels.get(OLD)).toBeUndefined();
+    expect(await udb.chapters.count()).toBe(0);
+    expect(await udb.notes.count()).toBe(0);
+  });
+
+  it("单本导出那一份（`novel` 单数）也是旧身份 ⇒ 照样拒——它的章节引用的是同一个 id", async () => {
+    await expect(importFromJSON(jsonFile({
+      novel: { id: OLD, title: "单本备份" },
+      chapters: [{ id: "ch-old", novelId: OLD, index: 0, title: "第一章", content: "旧正文" }],
+    }))).rejects.toThrow(/旧身份/);
+    expect(await getUserDB().chapters.count()).toBe(0);
+  });
+
+  it("对照臂：新身份（64 位指纹）那份照旧进得来——这道闸不许把新备份也挡住", async () => {
+    const id = hex64("e1");
+    const r = await importFromJSON(jsonFile({
+      novels: [{ id, title: "新备份的书" }],
+      chapters: [{ id: `${id}-ch0`, novelId: id, index: 0, title: "第一章", content: "正文" }],
+    }));
+    expect(r.novels).toBe(1);
+    expect((await getUserDB().novels.get(id))?.title).toBe("新备份的书");
   });
 });

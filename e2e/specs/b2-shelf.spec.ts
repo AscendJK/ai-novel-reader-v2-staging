@@ -103,8 +103,8 @@ test("B11 搜索框：书名、作者、文件名三个字段都算命中，计�
     await epubFile("外来档案.epub", "内部题名", [
       "第一章 序\n这一章的正文写得足够长，好让章节探测器把它当成独立的一章，而不是并到上一章的尾巴上去——样本只剩一章时判据会红在错误的地方。",
     ]),
-    txtFile("洛阳旧事.txt", miniNovel()),
-    txtFile("虎牢关记.txt", miniNovel()),
+    txtFile("洛阳旧事.txt", miniNovel("洛阳旧事")),
+    txtFile("虎牢关记.txt", miniNovel("虎牢关记")),
   ]);
   await expect(shelfCard(page, "内部题名")).toBeVisible();
   await expect(shelfCard(page, "洛阳旧事")).toBeVisible();
@@ -134,7 +134,7 @@ test("B11 搜索框：书名、作者、文件名三个字段都算命中，计�
 
 test("B12 同名文件不再上第二张卡：跳过谁要点名，库里那一份也不许被覆盖", async ({ page }) => {
   await openOffline(page);
-  await importFiles(page, [txtFile("洛阳旧事.txt", miniNovel())]);
+  await importFiles(page, [txtFile("洛阳旧事.txt", miniNovel("洛阳旧事"))]);
   await expect(shelfCard(page, "洛阳旧事")).toBeVisible();
 
   // 同文件名、完全不同正文。不判重的两种坏法：同一本书上两张卡（点开是同一本），
@@ -244,7 +244,7 @@ test("B14b leave 没送达要记账，不许静默丢掉", async ({ page }) => {
 
 test("B15 离线：书库这一区不许留出口，也不许偷打接口", async ({ page }) => {
   const backend = await openOffline(page, { "GET /api/novels": { body: [serverNovel()] } });
-  await importFiles(page, [txtFile("洛阳旧事.txt", miniNovel())]);
+  await importFiles(page, [txtFile("洛阳旧事.txt", miniNovel("洛阳旧事"))]);
   await expect(shelfCard(page, "洛阳旧事")).toBeVisible();
 
   const scan = page.getByRole("button", { name: "离线不可用" });
@@ -356,7 +356,7 @@ test.describe("iPhone UA 下文件夹入口整条不出现", () => {
  */
 test("B19 整文件夹导入：先只报数量，点了确认卡片才出现", async ({ page }) => {
   await openOffline(page);
-  const sample = miniNovel();
+  const sample = miniNovel("sample");
   await page.evaluate(({ names, body }) => {
     const el = document.querySelector<HTMLInputElement>("#novel-folder-input");
     if (!el) throw new Error("#novel-folder-input 不在 DOM 里（桌面这一支被谁摘了？）");

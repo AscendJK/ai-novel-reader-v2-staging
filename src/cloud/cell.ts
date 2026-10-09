@@ -5,9 +5,11 @@
  * 一期那种"一条进度一行"的形状在这里不成立——一本书几百条笔记，逐条一行会把那格主键的设计意图（每人一格）
  * 用成每人每章一格。于是这一层全部的复杂度都集中在**整叠怎么合**这四格上：
  *
- * 1. **`key` 只用 `content_hash`**（㉜），条目里**只带章节索引**（`chapterIndex`）不带 `chapterId`／`novelId`。
- *    那两个是本机导入那一刻现造的 UUID，换设备或重导一次就变——带上去会把另一台的笔记并到这本书上，
- *    或反过来让同一本笔记在两台上变成两条。落地时按索引换回本机那一章的 id（`getChapterIdAt`，一期同一只手）。
+ * 1. **`key` 只用 `content_hash`**（㉜），条目里**只带章节索引＋那一章的章名**（`chapterIndex`／`chapterTitle`），
+ *    不带 `chapterId`／`novelId`——那两个是本机导入那一刻现造的编号，换设备或重导一次就变，带上去会把另一台的笔记并到这本书上。
+ *    落回本机时按**两把锚**认章（口径丁，见 `anchorChapter`）：索引那章的章名逐字符对得上才认，对不上就按章名找唯一命中，都不成才悬空。
+ *    （口径丁之后本机的 `novelId` 本身就是那枚哈希、`chapterId` 是 `哈希-chN`，所以正常情况下两台同 id；
+ *    留这两把锚治的是**分章规则随发版变化导致的整叠平移**。）
  * 2. **墓碑跟着整叠走**（㉝③「六类删＝本人软删并传播」）。本机软删的那一条照样进 `items`，带着 `deleted`；
  *    另一台取回时逐条比戳，云上那条赢 ⇒ 本机跟着软删。**少了这一格，删掉的笔记会在下一次整叠推回时复活**
  *    ——这正是拍形状时点名要防的那格，也是 §43.5 那句"一期欠的软删传播"在这里结清。
@@ -16,16 +18,16 @@
  *    刷成本机最新，下一发推回去就盖掉另一台的新编辑——一期的判据钉过同一格，这里是同一根规矩换了形状。
  *    整行的两把戳（设备／云端到达）差过 24 小时 ⇒ 这一行**所有**条目改用云端到达时刻那把：条目自己那把钟
  *    是同一台设备写的，不可信不会只坏一条。
- * 4. **云上那条不许被静默丢掉**。索引在这台对不上（换过文件／重导过）时照样落进本机，只是落成"这本书的笔记
- *    但没有章"（`chapterId: ""`），并数进 `unmapped` 说出来。丢=云上那一本在这台永远看不见，
- *    而"云端算第三份副本，谁活着都能重建另外两份"（制作人 2026-10-09 下午）要防的就是这个。
+ * 4. **云上那条不许被静默丢掉，也不许静默挂错章**。索引在这台指的是别一章而章名又找不出唯一命中时，
+ *    宁可落成"这本书的笔记／摘要，但没有章"（`chapterId: ""`）并数进 `unmapped`，也不能挂在索引那一章上——
+ *    挂在错章上界面看着一切正常，比挂不上难查得多。摘要那一条在面板「全书分析」底下有一张卡兜着（笔记那一条在「全部笔记」里看得见）。
+ *    丢＝云上那一本在这台永远看不见，而"云端算第三份副本，谁活着都能重建另外两份"（制作人 2026-10-09 下午）要防的就是这个。
  *
  * 两道闸（⑩／㉞）在这一层**每个出口各自设一道**，不共用一只是故意的：静态那条判据
  * （`cloud-enable-gate.test.ts`）扫的是"每一处云端请求出口的上半段得有闸"，共用一只等于让新出口绕过判据。
  */
 
 import { getUserDB } from "@/db/database";
-import { getChapterIdAt } from "@/db/repositories";
 import {
   CLOUD_ERROR_TEXT,
   CLOUD_NOTES_KIND,
@@ -116,8 +118,10 @@ export interface CellPullSummary {
   absurd: number;
   /** 云上说有这一格，可本机压根没有这本书（换了设备／还没导入） */
   orphan: number;
-  /** 落了，但那一章在这台对不上索引 ⇒ 落成"没有章"的一条 */
+  /** 云上说"这本书的某一章"，可那台的索引在这台对不上、章名也对不上 ⇒ 落成"没有章"的一条，由界面上的卡兜住 */
   unmapped: number;
+  /** 索引在这台指的是**别一章**（两台代码版本不同、整叠平移），按章名找回到它自己的那一章 */
+  relocated: number;
 }
 
 export interface CellDeps {
@@ -152,6 +156,40 @@ const NO_CHAPTER_IDS = new Set([NOTE_BOOK_ID, ...Object.values(SUMMARY_SENTINEL)
 function bookSentinel(kind: CloudCellKind, item: CellItem): string {
   if (kind === CLOUD_NOTES_KIND) return NOTE_BOOK_ID;
   return SUMMARY_SENTINEL[String(item.type ?? "")] ?? "";
+}
+
+/** 一台这本书的章锚点：按索引一份、按章名一份。**章名逐字符比**——一放宽成"像"就会认错章，那比挂不上更坏 */
+async function chapterAnchors(novelId: string) {
+  const rows = (await getUserDB().chapters.where("novelId").equals(novelId).toArray())
+    .filter((r) => !r.deleted)
+    .sort((a, b) => a.index - b.index);
+  const byIndex = new Map<number, { id: string; title: string }>();
+  const idsByTitle = new Map<string, string[]>();
+  for (const r of rows) {
+    byIndex.set(r.index, { id: r.id, title: r.title });
+    idsByTitle.set(r.title, [...(idsByTitle.get(r.title) ?? []), r.id]);
+  }
+  return { byIndex, idsByTitle };
+}
+
+type AnchorHow = "sentinel" | "exact" | "relocated" | "unmapped";
+
+/**
+ * 云上那条"这本书的某一章"在本机叫什么 id（口径丁，制作人 2026-10-10「就按丁的方案推进」）。
+ *
+ * 两把锚一起用，是因为**分章规则会随发版变**：新版把「引子」单算一章，两台之间整叠就平移一位。
+ * 只看索引（旧形状）在这种机器对上会**静默挂到别一章**——索引还在范围内，一声都不报，比"对不上"更坏。
+ * 所以：索引那章的标题与云上记的那个**逐字符相同**才认；不然就按标题找，
+ * **只有全库唯一命中**才挪过去（两卷里都有「第一章」时宁可进卡，也不能猜）；都不成才落成"没有章的一条"。
+ */
+function anchorChapter(kind: CloudCellKind, anchors: Awaited<ReturnType<typeof chapterAnchors>>, item: CellItem): { chapterId: string; how: AnchorHow } {
+  if (item.chapterIndex === null) return { chapterId: bookSentinel(kind, item), how: "sentinel" };
+  const at = anchors.byIndex.get(item.chapterIndex);
+  // 云上那条没带章名 ⇒ 索引是唯一可用的锚，照旧按索引挂（不许因为核不到名字就把好好的一条判成悬空）
+  if (at && (!item.chapterTitle || at.title === item.chapterTitle)) return { chapterId: at.id, how: "exact" };
+  const hits = anchors.idsByTitle.get(item.chapterTitle) ?? [];
+  if (hits.length === 1) return { chapterId: hits[0], how: "relocated" };
+  return { chapterId: "", how: "unmapped" };
 }
 
 function toItem(rec: Record<string, unknown>, idx: Map<string, number>): CellItem {
@@ -280,7 +318,7 @@ function itemsOf(row: CloudDataRow): { items: CellItem[] } | null {
  * 一起毁掉（坑 136 就是这么撞出来的），而且本机读不出列表不能甩锅给云端，单独标成 `local`。
  */
 export async function pullCloudCells(kind: CloudCellKind, deps: CellDeps = {}, creds?: { cfg: CloudConfig; session: CloudSession }): Promise<CellPullSummary> {
-  const summary: CellPullSummary = { status: "done", applied: 0, added: 0, updated: 0, deleted: 0, kept: 0, absurd: 0, orphan: 0, unmapped: 0 };
+  const summary: CellPullSummary = { status: "done", applied: 0, added: 0, updated: 0, deleted: 0, kept: 0, absurd: 0, orphan: 0, unmapped: 0, relocated: 0 };
   let cfg: CloudConfig;
   let session: CloudSession;
   if (creds) {
@@ -320,6 +358,8 @@ export async function pullCloudCells(kind: CloudCellKind, deps: CellDeps = {}, c
       // ㉛：这一行的设备钟不可信 ⇒ 里面**每一条**都改用云端到达时刻那把
       const eff = effectiveProgressTime(row, nowMs);
       const cellDeleted = row.deleted === true;
+      // 章锚点按本读一次（逐条查库会把几百条笔记变成几百发；`relocated` 那把还要按标题扫全叠，更要一次读齐）
+      const anchors = await chapterAnchors(novelId);
 
       for (const item of parsed.items) {
         const local = (await table.get(item.id)) as Record<string, unknown> | undefined;
@@ -334,11 +374,11 @@ export async function pullCloudCells(kind: CloudCellKind, deps: CellDeps = {}, c
           summary.kept += 1;
           continue;
         }
-        // `null`＝云上那条本来就不挂章 ⇒ 落回它自己的哨兵格；有索引但对不上 ⇒ 落成 `""` 并数进 `unmapped`
-        const chapterId = item.chapterIndex === null
-          ? bookSentinel(kind, item)
-          : (await getChapterIdAt(novelId, item.chapterIndex)) ?? "";
-        if (item.chapterIndex !== null && chapterId === "") summary.unmapped += 1;
+        // `null`＝云上那条本来就不挂章 ⇒ 落回它自己的哨兵格；有索引 ⇒ 先核章名，核不上再按章名找唯一命中（口径丁）
+        const anchor = anchorChapter(kind, anchors, item);
+        if (anchor.how === "unmapped") summary.unmapped += 1;
+        if (anchor.how === "relocated") summary.relocated += 1;
+        const chapterId = anchor.chapterId;
         const deleted = cellDeleted ? eff.ms || nowMs : item.deleted;
         const rec: Record<string, unknown> = {
           id: item.id,
@@ -413,7 +453,9 @@ export function cellPullText(kind: CloudCellKind, s: CellPullSummary): string {
   if (s.updated) parts.push(`换掉 ${s.updated} 条`);
   if (s.deleted) parts.push(`${s.deleted} 条跟着云上删掉`);
   if (s.kept) parts.push(`${s.kept} 条这台更新`);
-  if (s.unmapped) parts.push(`${s.unmapped} 条那一章在这台对不上（落成没有章的一条）`);
+  if (s.relocated) parts.push(`${s.relocated} 条按那一章的名字挪到了这台的对应章`);
+  // 两类悬空那条各有各的出口（笔记在「全部笔记」那一屏、摘要在「全书分析」底下那张卡），话说准到哪一面能读到
+  if (s.unmapped) parts.push(`${s.unmapped} 条这台对不上（挂成没有章的一条，${kind === CLOUD_NOTES_KIND ? "在「全部笔记」里能读到" : "在「全书分析」底下能读到"}）`);
   if (s.absurd) parts.push(`${s.absurd} 条按云端收到的时刻算（那台设备的钟差得离谱）`);
   return parts.join("，");
 }

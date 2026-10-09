@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useNovelStore } from "@/stores/novel-store";
 import { useRAGStore } from "@/stores/rag-store";
 import { useBuildStore } from "@/stores/build-store";
@@ -14,6 +14,7 @@ import type { GraphData } from "@/hooks/useSummarizer";
 import type { MapData } from "@/agents/types";
 import { TaskType } from "@/agents/types";
 import { saveNote, loadMap, loadGraph } from "@/db/repositories";
+import { getUserDB } from "@/db/database";
 import type { NoteItem } from "@/db/repositories";
 import { syncClient } from "@/sync/sync-client";
 
@@ -277,6 +278,23 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
   const globalSummaries = useMemo(() => summaries.filter((s) => s.type === "global"), [summaries]);
   const charSummaries = useMemo(() => summaries.filter((s) => s.type === "characters"), [summaries]);
   const tlSummaries = useMemo(() => summaries.filter((s) => s.type === "timeline"), [summaries]);
+  // 口径丁的兜底：从云上取回来时那一章在这一台对不上的那些章节总结（`chapterId` 落成空串）。
+  // 上面那四把筛子一把都不认空串、「数据管理」那一栏又只按 `type` 数个数 ⇒ 不给它们一个出口＝数据在库里而界面一格看不见。
+  const unanchoredSummaries = useMemo(() => summaries.filter((s) => s.type === "chapter" && s.chapterId === ""), [summaries]);
+  const setStoreSummaries = useSummaryStore((s) => s.setSummaries);
+  const removeUnanchored = useCallback(async (id: string) => {
+    if (!window.confirm("删除这条挂不上章的总结？")) return;
+    const db = getUserDB();
+    const existing = await db.summaries.get(id);
+    // 读不出那一行就一个字都不写：这条可能已经被别的标签页删掉了
+    if (!existing) return;
+    const now = Date.now();
+    await db.summaries.put({ ...existing, deleted: now, updatedAt: now });
+    setStoreSummaries((prev) => prev.filter((s) => s.id !== id));
+    syncClient.pushNow();
+    // 墓碑要跟着整叠上云（㉝③）：不推，对面下一次取回会把这条又发回来
+    if (currentNovel) void scheduleCellPushGated(currentNovel.id, "summaries");
+  }, [currentNovel, setStoreSummaries]);
 
   if (!currentNovel) return <div className="md:w-80 w-full border-l md:border-l border-t md:border-t-0 bg-card h-full shrink-0" />;
 
@@ -407,6 +425,8 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
               onGenerateMap={generateMap}
               onRegenerateMap={regenerateMap}
               onMapDataChange={setMapData}
+              unanchoredSummaries={unanchoredSummaries}
+              onRemoveUnanchored={removeUnanchored}
             />
           </TabsContent>
 

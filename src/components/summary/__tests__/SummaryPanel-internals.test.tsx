@@ -710,6 +710,33 @@ describe("SummaryPanel：往下发的 props 是哪一份数据", () => {
       sum("s3", "A", "characters"), sum("s4", "A", "timeline")]);
   });
 
+  it("挂不上章的那一条单独递给「全书分析」那张卡，不混进那三组、也不当本章总结（口径丁·兜底）", async () => {
+    m.novel.current = book("A");
+    m.novel.selectedChapterId = "A-c1";
+    m.summaries = [
+      sum("s1", "A", "chapter", "A-c1"),
+      sum("orphan", "A", "chapter", ""),
+      // 全书总览那类本来就"不挂章"，靠的是自己的哨兵格；这一形是"空串＋type=global"的畸形行，
+      // 它该走「全书总览」，不许被这张卡捞走（那张卡说的是"某一章的总结找不到章"）
+      sum("g-empty", "A", "global", ""),
+      sum("s2", "A", "global"),
+    ];
+    setup({ defaultTab: "book" });
+    await flush();
+    const bookProps = { ...lastOf("book") };
+    expect(bookProps.unanchoredSummaries).toEqual([sum("orphan", "A", "chapter", "")]);
+    expect(bookProps.globalSummaries, "空串那条没有章，塞进「全书总览」就会顶着别人的标题出现").toEqual([
+      expect.objectContaining({ id: "g-empty" }), expect.objectContaining({ id: "s2" }),
+    ]);
+    expect(typeof bookProps.onRemoveUnanchored, "卡上那枚删除要有手，不然这条永远删不掉").toBe("function");
+
+    // 换到本章那一格：空串那条不许被当成"当前章的总结"递出去（那道 `=== selectedChapterId` 的筛子不许放宽）。
+    // 受控 tab 状态在桩外面，`defaultTab` 换了不生效——要另起一棵树才真走到本章那一格。
+    setup({ defaultTab: "chapter" });
+    await flush();
+    expect(lastOf("chapter").chapterSummary).toMatchObject({ id: "s1" });
+  });
+
   it("本章那一格只认「选中章 + type=chapter」那一条（B 书同章号的那条不许顶上）", async () => {
     m.novel.current = book("A");
     m.novel.selectedChapterId = "A-c1";

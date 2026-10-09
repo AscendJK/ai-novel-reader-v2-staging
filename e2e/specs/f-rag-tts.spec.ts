@@ -122,7 +122,7 @@ function ragRouter(handlers: Record<string, () => Reply>) {
 }
 
 async function importOne(page: Page, title: string): Promise<void> {
-  await importFiles(page, [txtFile(`${title}.txt`, miniNovel())]);
+  await importFiles(page, [txtFile(`${title}.txt`, miniNovel(title))]);
   await expect(shelfCard(page, title)).toBeVisible({ timeout: 20_000 });
 }
 

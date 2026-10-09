@@ -5,7 +5,7 @@ import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT, CLOUD_ACCOUNT_SUB, fakeBook, ty
 import { openApp, sel } from "../pages/app";
 import { openSettings, leaveSettings, openSummaryPanel } from "../pages/settings";
 import { panel } from "../pages/panel";
-import { chapterSection, miniNovel, importFiles, txtFile, openBook, backToShelf, navChapter } from "../pages/shelf";
+import { chapterSection, miniNovel, importFiles, txtFile, openBook, backToShelf, navChapter, makeLegacyRow } from "../pages/shelf";
 
 /**
  * B4 组：书架上「云端书库」那一段（方案 §19-D 的 2／3／5 条，真浏览器层）。
@@ -29,7 +29,7 @@ import { chapterSection, miniNovel, importFiles, txtFile, openBook, backToShelf,
 
 const USER = "e2e-cloud-user";
 /** 章 3 里塞一枚 emoji（代理对）：字节级桥接最容易错的就是这一类字符（坑账 79 那一族） */
-const CLOUD_BODY = miniNovel().replace(
+const CLOUD_BODY = miniNovel("CLOUD_BODY").replace(
   "船家说从没人见崖上有人下来过",
   "船家说从没人见崖上有人下来过，😀 这一句是码点测试，故意跨代理对。",
 );
@@ -292,7 +292,7 @@ test.describe("写腿：上架不等云端（㉔-A）", () => {
     await signInCloudAndBack(page, cloud);
 
     const t0 = Date.now();
-    await importFiles(page, [txtFile("山门的雪.txt", miniNovel())]);
+    await importFiles(page, [txtFile("山门的雪.txt", miniNovel("山门的雪"))]);
     await expect(shelfTitle(page, "山门的雪")).toBeVisible({ timeout: 5_000 });
     const shelfMs = Date.now() - t0;
     // 这一条就是"不许 await 上云"的牙：改成写完才上架，这里必红（读数会写到消息里）
@@ -309,7 +309,7 @@ test.describe("写腿：上架不等云端（㉔-A）", () => {
     await openOnline(page);
     await signInCloudAndBack(page, cloud);
 
-    await importFiles(page, [txtFile("挂住的这本.txt", miniNovel())]);
+    await importFiles(page, [txtFile("挂住的这本.txt", miniNovel("挂住的这本"))]);
     await expect(shelfTitle(page, "挂住的这本")).toBeVisible();
     await expect(page.getByText(/还没上云：云端回了一个没认出来的错/)).toBeVisible({ timeout: 30_000 });
 
@@ -341,7 +341,7 @@ test.describe("写腿：上架不等云端（㉔-A）", () => {
 });
 
 test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上那份（㉗-A）、App 里没有池子的删除手（㉝）", () => {
-  const SAME_BODY = miniNovel();
+  const SAME_BODY = miniNovel("SAME_BODY");
   /** 独立实现算出来的锚（node 的 crypto）——拿我自己那份纯 TS 去预置假云，红了分不清是谁错 */
   const SAME_HASH = createHash("sha256").update(Buffer.from(SAME_BODY, "utf8")).digest("hex");
 
@@ -434,7 +434,7 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
     const cloud = await stubCloud(page, {
       books: [
         fakeBook({ content_hash: CLOUD_HASH, title: CLOUD_TITLE, body: CLOUD_BODY, owner_id: CLOUD_ACCOUNT_SUB }),
-        fakeBook({ content_hash: "cb2", title: "别人传的那本", body: miniNovel(), owner_id: OTHER }),
+        fakeBook({ content_hash: "cb2", title: "别人传的那本", body: miniNovel("别人传的那本"), owner_id: OTHER }),
       ],
     });
     await openOnline(page);
@@ -457,7 +457,7 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
  *   只活在组件 state 里的那份假象活不过刷新）；②读腿据此不再给取回出口，一个字节都不下。
  */
 test.describe("取回按内容并入（㉜ 第 3 步）", () => {
-  const BODY = miniNovel();
+  const BODY = miniNovel("BODY");
   /** 独立实现算出来的锚（node 的 crypto），不用产品自己那只手（BC11 同一口径） */
   const HASH = createHash("sha256").update(Buffer.from(BODY, "utf8")).digest("hex");
 
@@ -497,7 +497,7 @@ test.describe("取回按内容并入（㉜ 第 3 步）", () => {
 // 判"落没落到那一行"要重列它，不读 fetch 的返回值（坑 81／86／87 同一口径）。
 // ─────────────────────────────────────────────────────────────────────────────
 
-const P_BODY = miniNovel();
+const P_BODY = miniNovel("P_BODY");
 /** 独立实现算出来的锚（node 的 crypto）：拿我自己那份纯 TS 去核对，红了分不清是谁错 */
 const P_HASH = createHash("sha256").update(Buffer.from(P_BODY, "utf8")).digest("hex");
 
@@ -656,6 +656,10 @@ async function importWhileOff(page: Page, cloud: CloudStub): Promise<void> {
   await navChapter(page, 2).click();
   await backToShelf(page);
   expect(dataWrites(cloud), "⑩：云端关着时读一整趟也不许出一发").toHaveLength(0);
+  // 口径丁之后导入那一刻就有指纹了，"关着云端"不再等于"没指纹"——这里抹掉那一格，
+  // 演的正是制作人真机上那批：**升级之前**导的书（名单与「指认原文件」那只手只看 contentHash 在不在，
+  // 不看 id 长什么样，所以 id 保持派生那枚不影响这一档要判的东西）。
+  await makeLegacyRow(page, USER, "没指纹那本");
 }
 
 test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () => {
@@ -763,7 +767,7 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
 // 这里没删笔记那一腿；真云上的并发写、真云端到端仍未量（§45.7）。
 // ─────────────────────────────────────────────────────────────────────────────
 
-const CELL_BODY = miniNovel();
+const CELL_BODY = miniNovel("CELL_BODY");
 /** 独立实现算出来的锚（同 BC16）：拿产品自己那只手核对，红了分不清是谁错 */
 const CELL_HASH = createHash("sha256").update(Buffer.from(CELL_BODY, "utf8")).digest("hex");
 const CELL_TITLE = "整叠这本";

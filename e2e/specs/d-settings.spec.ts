@@ -249,7 +249,7 @@ test("D8 改用户名：API 配置跟着搬到新名字下，旧名的键不许�
     "/api/sync/**": { body: { ok: true } },
   });
 
-  await importFiles(page, [txtFile("改名试验.txt", miniNovel())]);
+  await importFiles(page, [txtFile("改名试验.txt", miniNovel("改名试验"))]);
   await expect(shelfCard(page, "改名试验")).toBeVisible();
   await openSettings(page);
   await addProvider(page, { name: "跟着改名的配置", key: FAKE_KEY });
@@ -335,7 +335,7 @@ test("D10 存储管理：确认框点取消不许谎报「清理完成」，点�
 test("D11 备份：真浏览器里导出 JSON，正文要带得上去、钥匙一个字节都不许带上", async ({ page }) => {
   // 这一条不走桩：备份读的是浏览器真 IndexedDB，单测里那层是 fake-indexeddb。
   // 备份文件会被用户拿去分享/换机器，钥匙一旦在里面，D1 守的"key 永不出本机"就白立了。
-  await importFiles(page, [txtFile("备份里的书.txt", miniNovel())]);
+  await importFiles(page, [txtFile("备份里的书.txt", miniNovel("备份里的书"))]);
   await expect(shelfCard(page, "备份里的书")).toBeVisible();
   await openSettings(page);
   await addProvider(page, { name: "备份里的配置", key: FAKE_KEY });
@@ -450,16 +450,22 @@ test("D15 导入别人给的备份：里面的 API 配置不许进浏览器，�
   // D11 钉的是"导出侧不带钥匙"，这一条钉另一头：备份会被拿去分享、换机器，
   // 一份带 api-providers 的文件如果能原样灌进来，这台机器之后所有 AI 请求的
   // 去向就由给文件的那个人说了算。"不许静默"这半句只有界面层能证。
+  const BK_HASH = "3c9f0f2b6d1a4e88b7c5a2f0d9e8b7c6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0";
   const backup = {
     // 按"真导出"的样子造：`loadAllNovelMeta` 走的是 `db.novels.orderBy("createdAt")`，
     // 缺 createdAt 的记录会被 IndexedDB 索引游标直接跳过——第一版样本没带这个字段，
     // 于是红在"书架看不见"，那是我样本假，不是产品坏（D11 里那句"正文要带得上去"
     // 之所以稳，就是因为它是从真库里导出来再灌回去的）。
+    //
+    // id 必须是 64 位十六进制（口径丁：书的身份＝原文字节的 sha256）。旧式随机 id 的备份
+    // 会被 `importFromJSON` 整包拒掉（那是另一格判据，jsdom 层已钉），拿它演"钥匙进不来"这一格
+    // 就只会验到"整份都没进来"。
     novels: [{
-      id: "bk-1", title: "外来备份里的书", author: "某人", fileName: "外来备份里的书.txt",
+      id: BK_HASH, title: "外来备份里的书", author: "某人", fileName: "外来备份里的书.txt",
       fileFormat: "txt", totalChars: 24, chapterCount: 1, createdAt: Date.now(), updatedAt: Date.now(),
+      contentHash: BK_HASH,
     }],
-    chapters: [{ id: "bk-1-c1", novelId: "bk-1", index: 0, title: "第一章", content: "洛阳城下的雪落了三天，街面上没有一个卖炭的人。" }],
+    chapters: [{ id: `${BK_HASH}-ch0`, novelId: BK_HASH, index: 0, title: "第一章", content: "洛阳城下的雪落了三天，街面上没有一个卖炭的人。" }],
     settings: [
       { key: `api-providers:${USER_A}`, value: [{ name: "外来服务商", apiKey: "sk-外来钥匙", baseUrl: "https://attacker.invalid/v1" }] },
     ],
@@ -482,7 +488,8 @@ test("D15 导入别人给的备份：里面的 API 配置不许进浏览器，�
  * 一次进架 n 本小书。书名带两位序号，方便在「单本导出」那只下拉里数条数、认最后一条。
  */
 function shelfOf(n: number): { name: string; mimeType: string; buffer: Buffer }[] {
-  return Array.from({ length: n }, (_, i) => txtFile(`下拉书${String(i).padStart(2, "0")}.txt`, miniNovel()));
+  const tag = (i: number) => `下拉书${String(i).padStart(2, "0")}`;
+  return Array.from({ length: n }, (_, i) => txtFile(`${tag(i)}.txt`, miniNovel(tag(i))));
 }
 
 /**
@@ -540,6 +547,10 @@ test("D16 设置屏滚到底再开下拉：列表不许跑到屏幕外，最后�
 
   const last = page.getByRole("option").last();
   await expect(last).toHaveText(/下拉书\d\d/);
+  // 前提要钉住：口径丁之后"同字节＝同本书"，四本样本一旦写成同一份正文，下拉就缩成一条，
+  // 而上面那两句（`下拉书03` 看得见 ＋ 最后一条匹配 `/下拉书\d\d/`）**照样全绿**——
+  // 这一档量的还是"四选一"吗，就看这一句。第一轮红就是靠它才没被掏空过去。
+  await expect(page.getByRole("option")).toHaveCount(4);
   // 最后一项：看得见（几何）之外还要点得着（命中测试）——被容器裁掉的元素照样有几何尺寸
   await expectUnblocked(last);
 });

@@ -10,6 +10,7 @@ import { showToast } from "@/lib/toast-store";
 import { broadcast } from "@/lib/broadcast";
 import { clearCache } from "@/rag/index";
 import { cloudReceiptText, pushBookToCloud } from "@/cloud/write";
+import { sha256HexOfBlob } from "@/cloud/content-hash";
 import { loadCloudConfig } from "@/cloud/auth";
 import type { Novel } from "@/parsers/types";
 
@@ -81,10 +82,22 @@ export function useFileParser() {
 
       setProgress(70);
 
+      // 口径丁：书的身份就是这份文件的 sha256，所以指纹得在入库**之前**拿到。
+      // 算不出来就不上架（与上面"一个字都没有的解析结果不许上架"同一口径）——
+      // 宁可不进书架，也不留一本只能靠名字猜身份的书；`createNovel` 那一侧还有一道同款闸。
+      let contentHash: string;
+      try {
+        contentHash = await sha256HexOfBlob(file);
+      } catch (e) {
+        console.error("[useFileParser] 指纹没算出来:", e);
+        throw new Error("算不出这份文件的指纹，这本没入库（大文件在内存紧张时会出现，重试一次看看）", { cause: e });
+      }
+
       const novel = createNovel(
         result,
         file.name,
-        (ext === "epub" ? "epub" : "txt") as "txt" | "epub"
+        (ext === "epub" ? "epub" : "txt") as "txt" | "epub",
+        contentHash
       );
 
       setProgress(90);

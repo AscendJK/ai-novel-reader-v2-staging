@@ -54,7 +54,7 @@ async function readyWithBook(
   await leaveSettings(page);
   // 三章样本够判"发的是这一章还是那一章"，但判不了"范围"——按章号取内容的那类判据
   // 需要章数明显多于范围，否则"少取一章"和"取错一章"分不开
-  await importFiles(page, [txtFile(`${bookTitle}.txt`, novelText ?? (chapters > 3 ? longNovel(chapters) : miniNovel()))]);
+  await importFiles(page, [txtFile(`${bookTitle}.txt`, novelText ?? (chapters > 3 ? longNovel(chapters) : miniNovel(bookTitle)))]);
   await openBook(page, bookTitle);
   await openSummaryPanel(page);
   return backend;

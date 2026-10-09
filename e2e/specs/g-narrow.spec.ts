@@ -28,7 +28,7 @@ async function openReaderAt390(page: Page, table: StubTable = {}): Promise<Backe
   const backend = await stubBackend(page, { ...idleTtsStatus, ...table });
   await seedSession(page, { username: USER, offline: true });
   await openApp(page);
-  await importFiles(page, [txtFile(`${BOOK}.txt`, miniNovel())]);
+  await importFiles(page, [txtFile(`${BOOK}.txt`, miniNovel(BOOK))]);
   await openBook(page, BOOK);
   return backend;
 }
@@ -160,7 +160,7 @@ async function openPlaceDetail(page: Page, places: typeof MAP_PLACES): Promise<B
   await openSettings(page);
   await addProvider(page, { name: "e2e 假商", key: FAKE_KEY, baseUrl: vendorBaseUrl(page), model: "e2e-model" });
   await leaveSettings(page);
-  await importFiles(page, [txtFile(`${BOOK}.txt`, miniNovel())]);
+  await importFiles(page, [txtFile(`${BOOK}.txt`, miniNovel(BOOK))]);
   await openBook(page, BOOK);
   await clearToasts(page);
 

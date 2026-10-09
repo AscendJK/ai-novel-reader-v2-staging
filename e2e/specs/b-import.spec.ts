@@ -32,7 +32,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("B1 导入一本 .txt：书名取文件名，章数取真章节数", async ({ page }) => {
-  await importFiles(page, [txtFile("洛阳旧事.txt", miniNovel())]);
+  await importFiles(page, [txtFile("洛阳旧事.txt", miniNovel("洛阳旧事"))]);
 
   await expect(shelfCard(page, "洛阳旧事")).toBeVisible();
   await expect(page.getByText("3 章")).toBeVisible();
@@ -57,7 +57,7 @@ test("B2 导入 .epub：书名取 dc:title 而不是文件名，spine 顺序决�
 
 test("B3 一次导入三本：三张卡各自对得上自己的章数，内容不串号", async ({ page }) => {
   await importFiles(page, [
-    txtFile("甲部.txt", miniNovel()),
+    txtFile("甲部.txt", miniNovel("甲部")),
     txtFile(
       "乙部.txt",
       `${CHAPTER_TITLES[0]}\n乙部第一句独有。后面再补几句凑够独立成章的字数，免得被并进上一章去。这一段特意写长，短于五十字会被合并。\n\n${CHAPTER_TITLES[1]}\n乙部第二句独有。这一段同样写长一些，两章各归各位才不会串号，读者一眼就能看出内容没混。`,
@@ -84,7 +84,7 @@ test("B4 不支持的扩展名：明确报错，且一本都不落库", async ({
 });
 
 test("B5 纯中文无 BOM 的 UTF-16：按 UTF-16 解，不再误判成 GBK 出乱码", async ({ page }) => {
-  await importFiles(page, [txtFileUtf16NoBom("utf16旧事.txt", miniNovel())]);
+  await importFiles(page, [txtFileUtf16NoBom("utf16旧事.txt", miniNovel("utf16旧事"))]);
   await openBook(page, "utf16旧事");
 
   // 判据取"生僻字 + 全角标点"：GBK 误判时这两处必然碎掉，而碎掉后仍可能有"第一章"字样
@@ -95,7 +95,7 @@ test("B5 纯中文无 BOM 的 UTF-16：按 UTF-16 解，不再误判成 GBK 出�
 });
 
 test("B6 打开书：三章全渲染、每章正文在自己的段落里；点目录会真的滚过去", async ({ page }) => {
-  await importFiles(page, [txtFile("滚动测试.txt", miniNovel())]);
+  await importFiles(page, [txtFile("滚动测试.txt", miniNovel("滚动测试"))]);
   await openBook(page, "滚动测试");
 
   await expect(page.locator(".chapter-section")).toHaveCount(3);
@@ -115,7 +115,7 @@ test("B6 打开书：三章全渲染、每章正文在自己的段落里；点�
 
 test("B7 读到第三章：回书架显示进度，刷新后进度还在（真 localStorage 落盘）", async ({ page }) => {
   test.setTimeout(60_000); // 刷新后的两条判据各给 20 秒，整条测试的天花板要跟着抬
-  await importFiles(page, [txtFile("进度测试.txt", miniNovel())]);
+  await importFiles(page, [txtFile("进度测试.txt", miniNovel("进度测试"))]);
   await openBook(page, "进度测试");
   await navChapter(page, 2).click();
   await backToShelf(page);
@@ -143,7 +143,7 @@ test("B7 读到第三章：回书架显示进度，刷新后进度还在（真 l
 
 test("B8 刷新后书架不空：导入的结果落在浏览器本地库里", async ({ page }) => {
   test.setTimeout(60_000); // 见 B7 那条注释：满并行时"重 boot + 读回"要走十几秒
-  await importFiles(page, [txtFile("刷新测试.txt", miniNovel())]);
+  await importFiles(page, [txtFile("刷新测试.txt", miniNovel("刷新测试"))]);
   await expect(shelfCard(page, "刷新测试")).toBeVisible();
 
   await page.reload();
@@ -184,7 +184,7 @@ test("B9 读到全书最末：最后一章再短也算读到它，停在中间�
   // 第三章顶部落在容器内 182px 处，而检测区是顶部 5%~15%（26~78px）——末章够不到检测区，
   // 检测把"当前章"判成第二章，进度从 100% 退回 66.67%。jsdom 量不到布局，只有浏览器层看得见。
   test.setTimeout(60_000);
-  await importFiles(page, [txtFile("末章测试.txt", miniNovel())]);
+  await importFiles(page, [txtFile("末章测试.txt", miniNovel("末章测试"))]);
   await openBook(page, "末章测试");
   // 等过"打开书时恢复位置"的静默期：useContinuousScroll 在恢复期间把检测整个关掉
   // （100ms 定位 + 500ms 解锁），这 600ms 里滚动，检测根本不会跑，测的就不是检测了。

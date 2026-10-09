@@ -47,7 +47,7 @@ async function ready(page: Page, table: Parameters<typeof vendorTable>[0], tab?:
   await openSettings(page);
   await addProvider(page, { name: "e2e 慢商", key: FAKE_KEY, baseUrl: vendorBaseUrl(page), model: "e2e-model" });
   await leaveSettings(page);
-  await importFiles(page, [txtFile("折叠书.txt", miniNovel())]);
+  await importFiles(page, [txtFile("折叠书.txt", miniNovel("折叠书"))]);
   await openBook(page, "折叠书");
   await openSummaryPanel(page);
   if (tab) await panel.tab(page, tab).click();
@@ -188,7 +188,7 @@ test("L8 切到另一本书再切回来：两边的活儿各归各", async ({ pa
   await panel.button(page, "总结本章").click();
   await inFlight(backend, "切书");
   await backToShelf(page);
-  await importFiles(page, [txtFile("另一本.txt", miniNovel())]);
+  await importFiles(page, [txtFile("另一本.txt", miniNovel("另一本"))]);
   await openBook(page, "另一本");
   await page.waitForTimeout(SETTLE_MS);
   await backToShelf(page);
@@ -224,7 +224,7 @@ test("L10 不同书：一本在飞时另一本照样能开跑", async ({ page })
   await inFlight(backend, "异书并行·甲");
 
   await backToShelf(page);
-  await importFiles(page, [txtFile("乙书.txt", miniNovel())]);
+  await importFiles(page, [txtFile("乙书.txt", miniNovel("乙书"))]);
   await openBook(page, "乙书");
   await ensurePanelOpen(page);
   // 此刻甲书那发还在飞：乙书的面板必须已经换到"这本书手上没活儿"，

@@ -18,7 +18,7 @@ export interface NovelMeta {
   chapterCount: number;
   createdAt: number;
   updatedAt: number;
-  /** 原文内容的 sha256（口径 ㉜：书架上"同一本"只认它，不认文件名）。由上云/取回那条链填，导入时为 undefined */
+  /** 原文内容的 sha256（口径 ㉜：书架上"同一本"只认它，不认文件名）。口径丁之后它**同时是这本书的 id**，导入那一刻就填 */
   contentHash?: string;
 }
 

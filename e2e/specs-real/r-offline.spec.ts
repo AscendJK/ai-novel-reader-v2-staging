@@ -27,7 +27,7 @@ test.describe.serial("真后端：断网重开与包内清单", () => {
   test("R-F1 真后端上断网重开：外壳回来、登录态还在、书架与正文照样读得到", async ({ page, context, baseURL }) => {
     test.setTimeout(6 * 60_000);
     await signIn(page, baseURL!, USER);
-    await importFiles(page, [txtFile(`${BOOK}.txt`, miniNovel())]);
+    await importFiles(page, [txtFile(`${BOOK}.txt`, miniNovel(BOOK))]);
     await expect(shelfCard(page, BOOK)).toBeVisible({ timeout: 30_000 });
     await openBook(page, BOOK);
     // 先让这一版被 SW 接管并把外壳与资源预cache好（首启那一刷在 signIn 里已经过去了）

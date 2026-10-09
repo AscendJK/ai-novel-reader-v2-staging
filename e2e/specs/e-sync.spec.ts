@@ -233,7 +233,7 @@ test("E4 自动离线期间读到的章节，恢复之后会随 push 补上去�
 
   // 先在健康态把书导入并打开：导入那条路有 2 秒重试等待（useFileParser.ts:141），
   // 放在离线阶段会让假时钟和真实重试搅在一起，症状是"偶发不等"
-  await importFiles(page, [txtFile("离线进度.txt", miniNovel())]);
+  await importFiles(page, [txtFile("离线进度.txt", miniNovel("离线进度"))]);
   await expect(shelfCard(page, "离线进度")).toBeVisible();
   await openBook(page, "离线进度");
 
@@ -277,7 +277,7 @@ test("E5 同一浏览器换用户：另一个标签页必须真的重绑到新�
   test.setTimeout(60_000);
   const OTHER = "e2e-sync-other";
   await signInOnline(page, baseTable());
-  await importFiles(page, [txtFile("A 的书.txt", miniNovel())]);
+  await importFiles(page, [txtFile("A 的书.txt", miniNovel("A 的书"))]);
   await expect(shelfCard(page, "A 的书")).toBeVisible();
 
   // 第二个标签页：同一个 context → 共享 localStorage，所以它不需要重新登录
@@ -337,7 +337,7 @@ test("E8 两个标签页同一个用户：A 页导入的书必须出现在 B 页
   await expect(sel.loginGate(second)).toHaveCount(0, { timeout: 20_000 });
   await expect(sel.emptyShelf(second)).toBeVisible();
 
-  await importFiles(page, [txtFile("A 新装的书.txt", miniNovel())]);
+  await importFiles(page, [txtFile("A 新装的书.txt", miniNovel("A 新装的书"))]);
   await expect(shelfCard(page, "A 新装的书")).toBeVisible({ timeout: 20_000 });
 
   // 判据：用户在另一个标签页里看到的书架必须是真的那份库的书架。两条路都算数——
@@ -367,7 +367,7 @@ test("E9 两个标签页同一个用户：A 页删掉的书必须从 B 页书架
   await openApp(second);
   await expect(sel.loginGate(second)).toHaveCount(0, { timeout: 20_000 });
 
-  await importFiles(page, [txtFile("会被删掉的书.txt", miniNovel())]);
+  await importFiles(page, [txtFile("会被删掉的书.txt", miniNovel("会被删掉的书"))]);
   await expect(shelfCard(page, "会被删掉的书")).toBeVisible({ timeout: 20_000 });
   await expect(shelfCard(second, "会被删掉的书")).toBeVisible({ timeout: 20_000 });
 

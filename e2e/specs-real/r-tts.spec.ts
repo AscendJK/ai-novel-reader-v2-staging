@@ -140,7 +140,7 @@ test.describe.serial("真后端：模型真下载、SSE 真逐帧、音频真出
     // 那样这条判据红的会是引擎选错，而不是服务端没出声。
     await openSettingsWithEngine(page, baseURL!, "朗读引擎：服务端推理");
     await leaveSettings(page);
-    await importFiles(page, [txtFile(`${BOOK}.txt`, miniNovel())]);
+    await importFiles(page, [txtFile(`${BOOK}.txt`, miniNovel(BOOK))]);
     await expect(shelfCard(page, BOOK)).toBeVisible({ timeout: 30_000 });
 
     // 先按接口量字节：这一句钉的是"服务器真的用模型算出了声音"，不是"接口回了 200"

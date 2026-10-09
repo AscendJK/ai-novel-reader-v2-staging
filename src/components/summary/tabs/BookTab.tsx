@@ -4,8 +4,9 @@
  */
 
 import { useState, useEffect } from "react";
-import { Clock, Users, BookOpen } from "lucide-react";
+import { Clock, Users, BookOpen, Unlink } from "lucide-react";
 import { SubItem } from "../shared/SubItem";
+import { MiniCard } from "../shared/MiniCard";
 import { NovelMapSection } from "../shared/NovelMapSection";
 import { CharacterGraphSection } from "../shared/CharacterGraphSection";
 import type { SummaryItem } from "@/stores/summary-store";
@@ -62,6 +63,14 @@ interface BookTabProps {
   onRegenerateMap: () => Promise<MapData | null>;
   /** 地图数据变化回调（同步到 SummaryPanel） */
   onMapDataChange?: (data: MapData | null) => void;
+  /**
+   * 从云上取回来、但**在本机挂不上任何一章**的那几条章节总结（口径丁的兜底出口）。
+   * 它们既不在「本章分析」（那栏只找当前章）也不在「全书总览」那三组里（只按 `type` 收），
+   * 不给这一张卡就落在库里谁也看不见。
+   */
+  unanchoredSummaries?: SummaryItem[];
+  /** 删掉其中一条（软删＋墓碑跟着整叠上云，㉝③） */
+  onRemoveUnanchored?: (id: string) => void;
 }
 
 export function BookTab({
@@ -89,6 +98,8 @@ export function BookTab({
   onGenerateMap,
   onRegenerateMap,
   onMapDataChange,
+  unanchoredSummaries = [],
+  onRemoveUnanchored,
 }: BookTabProps) {
   // 地图数据状态
   const [mapData, setMapData] = useState<MapData | null>(null);
@@ -212,6 +223,35 @@ export function BookTab({
           }
         }}
       />
+
+      {/* 口径丁的兜底出口：从云上取回来、在这一台挂不上任何一章的那几条章节总结。
+          它们既进不了「本章分析」（那一栏只找当前章）也进不了上面那三组（只按 `type` 收），
+          不给这张卡就是"数据在库里、界面上一格都看不见"——而这一台恰恰最需要在场。 */}
+      {unanchoredSummaries.length > 0 && (
+        <div className="pt-1.5 border-t space-y-1">
+          <div className="flex items-center gap-1 text-xs font-medium text-amber-600">
+            <Unlink className="h-3 w-3 shrink-0" />
+            挂不上本章的总结（{unanchoredSummaries.length}）
+          </div>
+          <p className="text-[10px] text-muted-foreground leading-snug">
+            这几条从云上取回来时，那一章在这一台对不上（第几章与章名都不符）。正文一个字没丢，只是不知道归哪一章。
+          </p>
+          <div className="space-y-1.5 pl-4">
+            {unanchoredSummaries.map((s) => (
+              <MiniCard
+                key={s.id}
+                title={s.chapterTitle || "云上没写章名"}
+                content={s.content}
+                tokens={s.tokensUsed}
+                date={s.updatedAt || s.createdAt}
+                loading={loading}
+                usedFallback={s.usedFallback}
+                onRemove={onRemoveUnanchored ? () => onRemoveUnanchored(s.id) : undefined}
+              />
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

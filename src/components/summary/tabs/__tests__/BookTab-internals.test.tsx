@@ -299,3 +299,40 @@ describe("BookTab · 地图那一段的数据链", () => {
     expect(handlers.onMapDataChange).toHaveBeenCalledWith(fresh);
   });
 });
+
+/**
+ * 口径丁的兜底那半（制作人 2026-10-10「就按丁的方案推进」）。
+ *
+ * 云上取回来的那条摘要如果在本机**挂不上任何一章**（索引与章名两把锚都对不上），
+ * 以前它落在库里却没有一个出口：「本章分析」只找当前章（`SummaryPanel.tsx:276`）、
+ * 「全书分析」只按 `type` 收那三种（`:277-279`）、「数据管理」那一栏压根**不列条目**（只按 `type` 数个数，
+ * `DataMgr.tsx:94,98-99`——文档 §45.8 我原来写"看得见"是错的，已纠正）。这一格给它一张能读、能删的卡。
+ */
+describe("BookTab｜挂不上章的那几条有自己的卡（口径丁·兜底）", () => {
+  const orphan = (id: string, title: string, content: string) =>
+    ({ ...summary(id, title, content), chapterId: "" }) as SummaryItem;
+
+  it("有一条就画一张卡：正文读得到，并说清它为什么悬空", () => {
+    setup({ unanchoredSummaries: [orphan("o-1", "第七章 雪夜", "云上那条摘要的正文")] } as never);
+    expect(document.body.textContent).toContain("挂不上本章的总结");
+    expect(document.body.textContent).toContain("云上那条摘要的正文");
+    // 章名是云上那台写的那一个——界面要靠它说清"那台的第七章"在这台是什么
+    expect(screen.getAllByText(/第七章 雪夜/).length).toBeGreaterThan(0);
+  });
+
+  it("一条都没有时这一段压根不出现（不许给没云过的人留一个空壳）", () => {
+    setup();
+    expect(document.body.textContent).not.toContain("挂不上本章的总结");
+  });
+
+  it("卡上那枚删除点的就是这一条，不许顺手删掉同类的其它条", () => {
+    const onRemoveUnanchored = vi.fn();
+    setup({
+      unanchoredSummaries: [orphan("o-1", "第七章 雪夜", "第一条正文"), orphan("o-2", "第八章 桥那头", "第二条正文")],
+      onRemoveUnanchored,
+    } as never);
+    fireEvent.click(screen.getByRole("button", { name: "删除 第七章 雪夜" }));
+    expect(onRemoveUnanchored).toHaveBeenCalledTimes(1);
+    expect(onRemoveUnanchored).toHaveBeenCalledWith("o-1");
+  });
+});

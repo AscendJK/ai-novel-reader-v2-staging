@@ -145,7 +145,7 @@ test("H2 导入之后断网重开：书架还在、正文还读得到，离线�
   await waitControlled(page);
   await dismissBanner(page);
 
-  await importFiles(page, [txtFile("离线测试.txt", miniNovel())]);
+  await importFiles(page, [txtFile("离线测试.txt", miniNovel("离线测试"))]);
   await expect(shelfCard(page, "离线测试")).toBeVisible();
   await openBook(page, "离线测试");
   await expect(chapterSection(page, 1)).toContainText("虎牢关的鼓声一夜未停");

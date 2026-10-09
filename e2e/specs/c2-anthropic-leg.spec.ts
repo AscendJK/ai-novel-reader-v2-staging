@@ -84,7 +84,7 @@ async function readyWithAnthropic(page: Page, script: AnthropicLegScript, legs?:
     key: FAKE_KEY, baseUrl: vendorBaseUrl(page), model: "e2e-model",
   });
   await leaveSettings(page);
-  await importFiles(page, [txtFile("AN 测试书.txt", miniNovel())]);
+  await importFiles(page, [txtFile("AN 测试书.txt", miniNovel("AN 测试书"))]);
   await openBook(page, "AN 测试书");
   await openSummaryPanel(page);
   return backend;

@@ -87,6 +87,8 @@ export async function exportAllAsJSON() {
 }
 
 interface ImportData {
+  /** 单本导出（`exportNovelAsJSON`）那份用的是**单数** `novel`；这一只手今天只写复数那一份，但旧身份要一起查 */
+  novel?: { id: string; title: string; [key: string]: unknown };
   novels?: Array<{ id: string; title: string; [key: string]: unknown }>;
   chapters?: Array<{ id: string; novelId: string; [key: string]: unknown }>;
   summaries?: Array<{ id: string; novelId: string; [key: string]: unknown }>;
@@ -124,6 +126,21 @@ export async function importFromJSON(file: File): Promise<{
   }
   if (!Array.isArray(data.novels) && !Array.isArray(data.chapters)) {
     throw new Error("备份里既没有书籍也没有章节，不像本应用的备份文件");
+  }
+
+  // 口径丁（制作人 2026-10-10「①②③ 全都不兼容」＋「旧 .json 也废掉」）：**书的身份换成了那份文件内容的 sha256**。
+  // 旧备份里躺着的是导入那一刻现造的随机 UUID，硬灌进来会变成"书在书架上、笔记挂在另一本上"的孤儿行——
+  // 那种半吞半吐比直接拒更坏，所以这里整包拒，且**在校验阶段就拒**（下面那一发事务还没开，一个字节都没动）。
+  // 单本导出那份（`novel` 单数）也查：它的章节引用的是同一个 id。
+  const legacy = [
+    ...(data.novels ?? []).map((n) => String(n.id ?? "")),
+    ...(data.novel ? [String((data.novel as { id?: unknown }).id ?? "")] : []),
+  ].filter((id) => !/^[0-9a-f]{64}$/.test(id));
+  if (legacy.length > 0) {
+    throw new Error(
+      `这份备份用的是旧身份（随机 id），这一版不再认——书的身份现在就是那份文件内容的指纹（sha256）。`
+      + `请改用「重新导入原文件」，笔记与摘要走云端那一份（${legacy.length} 条对不上，未改动任何数据）`,
+    );
   }
 
   let novelCount = 0, chapterCount = 0, summaryCount = 0, noteCount = 0, mapCount = 0, graphCount = 0;
