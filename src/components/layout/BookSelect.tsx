@@ -47,6 +47,7 @@ import {
 import { getLiveSession, loadCloudConfig, loadCloudSession } from "@/cloud/auth";
 import { cloudPendingText, flushCloudPending } from "@/cloud/write";
 import { progressPushText, progressPullText, pullCloudProgress, pushNovelProgress } from "@/cloud/progress";
+import { cellPullText, pullCloudCells } from "@/cloud/cell";
 import { sha256Hex } from "@/cloud/content-hash";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import type { NovelMeta } from "@/parsers/types";
@@ -505,8 +506,20 @@ export function BookSelect() {
       // 一期＝进度：这颗按钮顺手把云上那几格进度拿来合一次（㉞——它是"用户主动要一次新鲜"的那只手，
       // 不是每次开书架都打）。这一发红**不许**盖掉目录那一发的成功，所以它自己把失败收成 summary。
       const progress = await pullCloudProgress({}, { cfg: cloudCfg, session: live.session });
-      if (progress.status === "failed") setCloudNotice(progressPullText(progress));
-      else if (progress.status === "done" && (progress.applied + progress.unreachable + progress.absurd) > 0) setCloudNotice(progressPullText(progress));
+      // 二期＝笔记／摘要那一叠（㉝③ 含墓碑一起取回）。与进度同一颗按钮、同一条规矩：**红了不许把目录那一发盖掉**，
+      // 所以这三只都只往 summary 里收，不往外抛。
+      const cells = [
+        ["notes", await pullCloudCells("notes", {}, { cfg: cloudCfg, session: live.session })],
+        ["summaries", await pullCloudCells("summaries", {}, { cfg: cloudCfg, session: live.session })],
+      ] as const;
+      const receipt: string[] = [];
+      if (progress.status === "failed") receipt.push(progressPullText(progress));
+      else if (progress.status === "done" && (progress.applied + progress.unreachable + progress.absurd) > 0) receipt.push(progressPullText(progress));
+      for (const [kind, s] of cells) {
+        if (s.status !== "done" || s.applied + s.unmapped + s.orphan > 0) receipt.push(cellPullText(kind, s));
+      }
+      // 一句不剩地并上：这一栏只有 20 秒，说三句会盖掉前一句，所以真没动什么时一个字都不说
+      if (receipt.length) setCloudNotice(receipt.join("；"));
       setCloudScanned(true);
     } catch (e) {
       const kind = e instanceof CloudError ? e.kind : "server";

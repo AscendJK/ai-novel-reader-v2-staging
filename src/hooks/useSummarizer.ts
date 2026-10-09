@@ -13,6 +13,7 @@ import { TaskType } from "@/agents/types";
 import { runAgentTask as runAgentTaskPure, formatAPIError, type TaskStatusHooks } from "@/agents/runTask";
 import { getProvider } from "@/api/registry";
 import { saveSummary, saveMap, saveGraph, deleteMap, loadChapters, loadNovel } from "@/db/repositories";
+import { scheduleCellPushGated } from "@/hooks/useCloudCellSync";
 import { getUserDB } from "@/db/database";
 import { APIError } from "@/api/error-handler";
 import { getTokenBudget, requireUsableInput, resolveOutputReserve, estimateTokens } from "@/api/token-manager";
@@ -232,6 +233,7 @@ export function useSummarizer() {
         };
         await saveSummary(summary);
         addSummary(summary);
+        void scheduleCellPushGated(novelId, "summaries");
       }
     },
     [addSummary]
@@ -251,6 +253,7 @@ export function useSummarizer() {
       };
       await saveSummary(summary);
       addSummary(summary);
+      void scheduleCellPushGated(novelId, "summaries");
     },
     [addSummary]
   );

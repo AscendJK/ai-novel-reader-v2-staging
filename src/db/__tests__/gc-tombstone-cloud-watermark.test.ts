@@ -1,0 +1,102 @@
+/**
+ * 二期那一格安全：**没上云的墓碑不许被 GC 物理抹掉**（口径 ㉝③，文档 §43.5 制作人在拍二期形状时点名要防的那条）。
+ *
+ * 现场是这一串：云开关默认关着（⑩）→ 用户在这台删了一条笔记（软删＝留一枚墓碑）→ 三十天以上没开过云
+ * → GC 按后端的同步水位看"这条早就推过了"，把墓碑物理抹掉 → 之后开了云、第一次取回，
+ * 云上那一叠里那条笔记还活着 ⇒ **删掉的笔记在这台机器上复活**。
+ *
+ * 所以 GC 要认**两个副本**的水位：后端那一份（原有的 `lastPushTime`）与云端那一份（`cloud/marks.ts`）。
+ * 三格最容易写错的都在这里各有一支臂：
+ * - 云端水位**更新**时必须删得掉（对照臂：只留不删＝这条判据没牙，而且从没开过云的人盘上永远堆着墓碑）；
+ * - 没有云端水位（这本这一类压根没推过）＝云端没这一份，按老规矩走；
+ * - 这一道**只挂 notes／summaries**：maps／graphs 三期才接云端，现在挂上去＝它们的墓碑永远删不掉。
+ */
+import "fake-indexeddb/auto";
+import { describe, it, expect, beforeEach } from "vitest";
+import { cleanupDeletedRecords, saveNote } from "../repositories";
+import { getUserDB, setCurrentUser } from "../database";
+import { cloudCellMarkOf, markCellSynced } from "@/cloud/marks";
+import { userKey } from "@/lib/user-utils";
+
+const USER = "gc-cloud-user";
+const NOVEL = "book-1";
+const DAY = 24 * 60 * 60 * 1000;
+/** 比 GC 的三十天年龄更老：进到"该被物理清掉"那一档 */
+const OLD = Date.now() - 40 * DAY;
+
+function tombstone(id: string, updatedAt: number) {
+  return {
+    id, novelId: NOVEL, chapterId: `${NOVEL}-ch1`, chapterTitle: "第一章",
+    content: "被删掉的一条笔记", source: "user", sourceLabel: "读者",
+    createdAt: updatedAt - DAY, updatedAt, deleted: updatedAt,
+  } as never;
+}
+
+/** 后端那一份的水位：推成功了才允许物理删（这里一律摆成"早就推过"，让云端那一份单独决定） */
+function setBackendWatermark(ms: number) {
+  localStorage.setItem(userKey("novel-reader-last-push-time"), String(ms));
+}
+
+const row = (id: string) => getUserDB().notes.get(id);
+const graphRow = (id: string) => getUserDB().graphs.get(id);
+
+beforeEach(async () => {
+  localStorage.clear();
+  localStorage.setItem("sync-username", USER);
+  setCurrentUser(USER);
+  const db = getUserDB();
+  await db.notes.clear();
+  await db.summaries.clear();
+  await db.graphs.clear();
+  await db.maps.clear();
+});
+
+describe("判据 T1｜云端那份副本没见过这条删除 ⇒ 墓碑留着（删掉的笔记不许复活）", () => {
+  it("云端水位比这条墓碑**更旧**＝那一叠里还没带上这次删除 → 一个字都不许抹", async () => {
+    await saveNote(tombstone("t-old", OLD));
+    setBackendWatermark(OLD + 1000);
+    markCellSynced("notes", NOVEL, OLD - 1000);
+    await cleanupDeletedRecords();
+    expect(await row("t-old")).toBeTruthy();
+    expect(cloudCellMarkOf("notes", NOVEL)).toBe(OLD - 1000);
+  });
+
+  it("云端水位比这条墓碑**更新**＝云上那一格已经带着这次删除 → 抹得掉（对照臂，这条不绿＝只留不删，判据没牙）", async () => {
+    await saveNote(tombstone("t-new", OLD));
+    setBackendWatermark(OLD + 1000);
+    markCellSynced("notes", NOVEL, OLD + DAY);
+    await cleanupDeletedRecords();
+    expect(await row("t-new")).toBeUndefined();
+  });
+
+  it("这台**从没往云上推过**这一叠＝没有云端水位，按老规矩照删（不许把没开云的用户的墓碑永久堆在盘上）", async () => {
+    await saveNote(tombstone("t-never", OLD));
+    setBackendWatermark(OLD + 1000);
+    expect(cloudCellMarkOf("notes", NOVEL)).toBeUndefined();
+    await cleanupDeletedRecords();
+    expect(await row("t-never")).toBeUndefined();
+  });
+
+  it("后端那一份还没推过（老规矩那一半不许被我这一道换掉）→ 一样留着", async () => {
+    await saveNote(tombstone("t-back", OLD));
+    setBackendWatermark(OLD - 1000);
+    markCellSynced("notes", NOVEL, OLD + DAY);
+    await cleanupDeletedRecords();
+    expect(await row("t-back")).toBeTruthy();
+  });
+});
+
+describe("判据 T2｜这一道只挂在笔记／摘要上（三期才轮到地图／图谱）", () => {
+  it("图谱那一本写了云端水位也不受影响（写错了就是地图的墓碑永远删不掉）", async () => {
+    const db = getUserDB();
+    await db.graphs.put({
+      id: "g-old", novelId: NOVEL, data: "{}", createdAt: OLD - DAY, updatedAt: OLD, deleted: OLD,
+    } as never);
+    setBackendWatermark(OLD + 1000);
+    // 摆的那枚水位要摆在**会拦下删除**那一侧（比墓碑更旧）：刀 J16 第一版把它摆成更新（`OLD + DAY`），
+    // 于是"挂上这一道"与"没挂"给出的读数一模一样＝判据恒真、刀打不出红（我自己的桩方向写反，不是产品少牙）
+    localStorage.setItem(userKey("novel-reader-cloud-cell-v1"), JSON.stringify({ graphs: { [NOVEL]: OLD - 1000 } }));
+    await cleanupDeletedRecords();
+    expect(await graphRow("g-old")).toBeUndefined();
+  });
+});

@@ -8,6 +8,7 @@ import { getEngineDisplayName, isEmbeddingEngine } from "@/rag/engines";
 import { apiFetch } from "@/lib/api-client";
 import { useSummaryStore } from "@/stores/summary-store";
 import { useSummarizer } from "@/hooks/useSummarizer";
+import { scheduleCellPushGated, useCloudCellSync } from "@/hooks/useCloudCellSync";
 import { uuid } from "@/parsers/utils";
 import type { GraphData } from "@/hooks/useSummarizer";
 import type { MapData } from "@/agents/types";
@@ -53,6 +54,8 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
 
   const currentNovel = useNovelStore((s) => s.currentNovel);
   const selectedChapterId = useNovelStore((s) => s.selectedChapterId);
+  // 笔记／摘要那一叠的挂点：换书或关掉这一面时，上一本欠着的那两叠立刻补发（不等满 8 秒防抖）
+  useCloudCellSync();
   const {
     isRunning, currentTask, currentTaskType, error, progress, isQueued,
     summarizeChapter, summarizeAllChapters, regenerateChapter,
@@ -211,6 +214,7 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
       await saveNote(note);
       notesHook.setNotes((prev) => [note, ...prev]);
       syncClient.pushNow();
+      void scheduleCellPushGated(currentNovel.id, "notes");
     } catch (err) {
       console.error("[SummaryPanel] 收藏笔记失败:", err);
     }

@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { loadAllNotes, deleteNote, loadAllNovelMeta, type NoteItem } from "@/db/repositories";
 import type { NovelMeta } from "@/parsers/types";
 import { syncClient } from "@/sync/sync-client";
+import { scheduleCellPushGated } from "@/hooks/useCloudCellSync";
 
 interface Props {
   onBack: () => void;
@@ -57,9 +58,12 @@ export function GlobalNotes({ onBack }: Props) {
 
   const handleDelete = async (id: string) => {
     if (!confirm("确定删除这条笔记？")) return;
+    const gone = notes.find((n) => n.id === id);
     await deleteNote(id);
     setNotes((prev) => prev.filter((n) => n.id !== id));
     syncClient.pushNow();
+    // 那一叠按**书**归类，所以得先认出这条挂在哪本上（这一页是跨书的列表，手里没有 currentNovel）
+    if (gone) void scheduleCellPushGated(gone.novelId, "notes");
   };
 
   return (

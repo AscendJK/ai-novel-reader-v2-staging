@@ -25,6 +25,10 @@ vi.mock("@/db/repositories", () => ({
 }));
 vi.mock("@/sync/sync-client", () => ({ syncClient: { pushNow: repo.pushNow } }));
 vi.mock("@/parsers/utils", () => ({ uuid: () => "n-new" }));
+// 二期那扇门（`useCloudCellSync` 里的 `scheduleCellPushGated`）在这里换成一只探针：
+// 这一档判的是"每一处写库之后有没有把那一叠排上队"，真门后面的闸由 hook 那一档判
+const cloud = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("@/hooks/useCloudCellSync", () => ({ scheduleCellPushGated: cloud.push }));
 
 import { useNotes } from "../useNotes";
 import type { NoteItem } from "@/db/repositories";
@@ -303,5 +307,67 @@ describe("useNotes · 加载", () => {
       act(async () => { await hook.result.current.loadNotesList(); }),
     ).resolves.toBeUndefined();
     expect(hook.result.current.notes).toHaveLength(2);
+  });
+});
+
+describe("useNotes · 二期挂点：每一处写库之后要把那一叠排上云（㉝③）", () => {
+  /** 四只手：新建／删除／改正文／移到全书——少挂一只手的症状是"那一条在云上永远是旧的"，界面上一个字都不报 */
+  it("新建一条 → 排这一本书的 notes", async () => {
+    const hook = renderNotes();
+    act(() => hook.result.current.setNoteContent("雪落了三天。"));
+    await hook.result.current.handleSaveNote();
+    await flush();
+    expect(cloud.push).toHaveBeenCalledWith("book-1", "notes");
+  });
+
+  it("删除一条 → 排这一本书的 notes（墓碑就是靠这一发传出去的）", async () => {
+    const hook = renderNotes({ notes: two });
+    await hook.result.current.handleDeleteNote("n-1");
+    await flush();
+    expect(cloud.push).toHaveBeenCalledWith("book-1", "notes");
+  });
+
+  it("改一条的正文 → 排这一本书的 notes", async () => {
+    const hook = renderNotes({ notes: two });
+    act(() => {
+      hook.result.current.handleEditNote(two[0]);
+      hook.result.current.setEditingContent("改过的正文");
+    });
+    await hook.result.current.handleSaveEditNote();
+    await flush();
+    expect(cloud.push).toHaveBeenCalledWith("book-1", "notes");
+  });
+
+  it("把一条移到全书 → 排这一本书的 notes", async () => {
+    const hook = renderNotes({ notes: two });
+    await hook.result.current.handleMoveToBook(two[0]);
+    await flush();
+    expect(cloud.push).toHaveBeenCalledWith("book-1", "notes");
+  });
+
+  it("写库抛了 → 一个字都不排（那一叠没变，排上去只是把旧的再推一遍）", async () => {
+    repo.saveNote.mockRejectedValueOnce(new Error("IDB 炸了"));
+    const hook = renderNotes();
+    act(() => hook.result.current.setNoteContent("落不住的一条。"));
+    await hook.result.current.handleSaveNote();
+    await flush();
+    expect(cloud.push).not.toHaveBeenCalled();
+  });
+
+  it("换到另一本书之后，删除那一发推的是**这一本**（旧闭包拿 `[]` 依赖会还停在上一本）", async () => {
+    // `handleDeleteNote` 原来那份依赖表是 `[]`：本机删除按 id 走，看不出问题，
+    // 而云端那一叠是按书归类的——推错书的后果是把另一本的旧叠盖上去＋这一本的墓碑发不出去
+    let id = "book-1";
+    const hook = renderHook(() => useNotes({
+      novelId: id,
+      selectedChapterId: "c-1",
+      chapters: [{ id: "c-1", title: "第一章 风起" }, { id: "c-2", title: "第二章 云涌" }],
+    }));
+    act(() => hook.result.current.setNotes(two));
+    id = "book-2";
+    await act(async () => { hook.rerender(); });
+    await hook.result.current.handleDeleteNote("n-1");
+    await flush();
+    expect(cloud.push).toHaveBeenCalledWith("book-2", "notes");
   });
 });

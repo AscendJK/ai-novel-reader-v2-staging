@@ -526,6 +526,15 @@ export const CLOUD_TABLE_DATA = "cloud_data";
 export const CLOUD_DATA_KINDS = ["progress", "notes", "summaries", "maps", "graphs", "preferences"] as const;
 export type CloudDataKind = (typeof CLOUD_DATA_KINDS)[number];
 export const CLOUD_PROGRESS_KIND: CloudDataKind = "progress";
+/**
+ * 二期那两类（制作人 2026-10-09 深夜拍「一格装这本书的这一类整叠」，文档 §34／§43.5）。
+ *
+ * 写成字面量再 `satisfies`，而不是直接戴 `: CloudDataKind` 那顶帽子：帽子会把类型放宽成**六枚全集**，
+ * 于是 `CloudCellKind` 跟着变成"六类都收"，编译期那道"这一层只管两类"的闸（`CLOUD_CELL_LABEL` 那个 Record）当场失效
+ * ——这是 typecheck 真抓到的一格，不是猜的。
+ */
+export const CLOUD_NOTES_KIND = "notes" as const satisfies CloudDataKind;
+export const CLOUD_SUMMARIES_KIND = "summaries" as const satisfies CloudDataKind;
 
 /** 那一行的全部列。名字照表上的列名，不另造一套话（表里没有 `id`：主键是 `(owner_id, kind, key)`） */
 export interface CloudDataRow {

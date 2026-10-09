@@ -245,9 +245,13 @@ describe("三态分得开（§19-D-3）", () => {
     // 一期＝进度之后还多一发 `cloud_data`，所以这一句按路径数——总数判据会把"白打第二遍列目录"放过去。
     expect(booksCalls()).toHaveLength(1);
     expect(booksCalls()[0].hasSession).toBe(true);
-    // 进度那一格跟着出的这一发也要有名字：它带会话、且只有一发（不许每刷一次界面就多打一次公网）
-    expect(dataCalls()).toHaveLength(1);
-    expect(dataCalls()[0].hasSession).toBe(true);
+    // 进度那一格跟着出的这一发也要有名字：它带会话（不许每刷一次界面就多打一次公网）
+    expect(dataCalls()[0]!.hasSession).toBe(true);
+    // 二期＝笔记／摘要那一叠，各再加一发读：一颗按钮下面**每一类恰好一发**。
+    // 按类数而不是一句"总共 3 发"——把三类并成一个总数，就把"某一类白打了第二遍"放过去了（坑 135 同一族）
+    const kindOf = (u: { url: string }) => (u.url.match(/kind=eq\.(\w+)/) ?? [])[1] ?? "?";
+    const byKind = dataCalls().filter((c) => c.method === "GET").map((c) => kindOf(c)).sort();
+    expect(byKind).toEqual(["notes", "progress", "summaries"]);
   });
 
   /**

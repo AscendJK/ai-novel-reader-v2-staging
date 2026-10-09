@@ -7,6 +7,8 @@ import { useRAGStore } from "@/stores/rag-store";
 import { clearCache } from "@/rag/index";
 import { withQuotaRetry } from "@/lib/quota-guard";
 import { userKey } from "@/lib/user-utils";
+// 只拿云端水位那一格（`cloud/marks.ts` 不 import 库，起不成循环依赖）
+import { cloudCellMarks, CLOUD_CELL_MARK_KEY } from "@/cloud/marks";
 import type { GraphData } from "@/hooks/useSummarizer";
 
 export type { MapRecord, GraphRecord };
@@ -591,11 +593,15 @@ function getLastPushTime(): number {
  *   保留到推送成功后的下一轮 GC。updatedAt 缺失的记录同样保留——增量同步
  *   用 where("updatedAt") 查询，缺失字段从未被收集推送过。
  *   chapters 不参与同步（无 updatedAt 字段），不做此校验。
+ * @param cloudMarkOf 二期（笔记／摘要）那一朵云的水位：**两个副本都得见过这条删除才许物理抹**。
+ *   只给 notes 与 summaries 传（ maps/graphs 还没接云端，传了会把它们的墓碑永久留在盘上）。
+ *   水位 `undefined`＝这本这一类从没往云上推过 ⇒ 云端没有它的一份副本，没有东西能复活它，按老规矩走。
  */
 async function collectExpired<T extends { id: string; deleted?: number; updatedAt?: number }>(
   table: Table<T, string>,
   cutoff: number,
   syncedBefore?: number,
+  cloudMarkOf?: (rec: T) => number | undefined,
 ): Promise<T[]> {
   const expired: T[] = [];
   await table.each((rec) => {
@@ -603,6 +609,10 @@ async function collectExpired<T extends { id: string; deleted?: number; updatedA
     if (syncedBefore !== undefined) {
       if (typeof rec.updatedAt !== "number") return;
       if (rec.updatedAt >= syncedBefore) return;
+    }
+    if (cloudMarkOf) {
+      const mark = cloudMarkOf(rec);
+      if (mark !== undefined && typeof rec.updatedAt === "number" && rec.updatedAt >= mark) return;
     }
     expired.push(rec);
   });
@@ -631,6 +641,11 @@ async function doCleanupDeletedRecords() {
   } catch { return; } // 未登录时无用户库，跳过
   const cutoff = Date.now() - GC_MAX_AGE_MS;
   const lastPushTime = getLastPushTime();
+  // 二期云端水位：一次读整份，逐条按 (类, 这本) 查（`cloud/marks.ts` 在推／取成功时盖章）。
+  // 只给 notes 与 summaries 挂这一道：maps／graphs 还没接云端，挂上去＝它们的墓碑永远删不掉（白占盘）
+  const cloudMarks = cloudCellMarks();
+  const cloudNoteMark = (rec: { novelId: string }) => cloudMarks.notes?.[rec.novelId];
+  const cloudSummaryMark = (rec: { novelId: string }) => cloudMarks.summaries?.[rec.novelId];
   try {
     // 分批收集（游标流式，不一次性加载全表到内存）
     // 其余四表要求 tombstone 已推送（updatedAt < lastPushTime）才物理删除；
@@ -638,8 +653,8 @@ async function doCleanupDeletedRecords() {
     // 的墓碑必须保留标记（见下方 R-17 分支）
     const [oldChapters, oldSummaries, oldNotes, oldGraphs, oldMaps] = await Promise.all([
       collectExpired(db.chapters, cutoff),
-      collectExpired(db.summaries, cutoff, lastPushTime),
-      collectExpired(db.notes, cutoff, lastPushTime),
+      collectExpired(db.summaries, cutoff, lastPushTime, cloudSummaryMark),
+      collectExpired(db.notes, cutoff, lastPushTime, cloudNoteMark),
       collectExpired(db.graphs, cutoff, lastPushTime),
       collectExpired(db.maps, cutoff, lastPushTime),
     ]);
@@ -799,6 +814,7 @@ export async function deleteUserData(username: string) {
     `novel-reader-last-opened:${username}`,
     `novel-reader-last-sync-time:${username}`,
     `novel-reader-last-push-time:${username}`, // GC 同步水位（sync-client 写入）
+    `${CLOUD_CELL_MARK_KEY}:${username}`, // 二期云端水位（cloud/marks.ts 写入）——留着＝下一个人拿上一台的账判"已上云"
     `novel-reader-tts-position:${username}`, // TTS 朗读断点（按用户隔离）
   ];
   for (const key of userKeys) {

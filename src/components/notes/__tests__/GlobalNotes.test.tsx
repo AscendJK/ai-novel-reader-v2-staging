@@ -83,6 +83,9 @@ vi.mock("@/db/repositories", () => ({
   deleteNote: h.deleteNote,
 }));
 vi.mock("@/sync/sync-client", () => ({ syncClient: { pushNow: h.pushNow } }));
+// 二期那扇门（`useCloudCellSync` 里的 `scheduleCellPushGated`）换成探针：这一屏判"删掉的那条有没有把所属那一本排上队"
+const cloud = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("@/hooks/useCloudCellSync", () => ({ scheduleCellPushGated: cloud.push }));
 
 /** 正好 100 字／101 字：用来卡「超过 100 才有展开」那一格的下边界 */
 const EXACT_100 = "落".repeat(100);
@@ -508,6 +511,23 @@ describe("GlobalNotes · 删除这一条链", () => {
     fireEvent.click(cards()[0]);
     await flush();
     expect(h.pushNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("删完把**那一条所属的那本书**的 notes 那一叠排上云（这一屏没有 currentNovel，只能按条认书，㉝③）", async () => {
+    await setup();
+    // 第一枚卡片是 `n-snow`，它的 `novelId` 是 `nv-b`（夹具故意不按 novelId 排）——
+    // 拿"当前在读书"当参数在这一屏压根没有，写成别的书就是把另一本的旧叠盖上去
+    fireEvent.click(cards()[0]);
+    await flush();
+    expect(cloud.push).toHaveBeenCalledWith("nv-b", "notes");
+  });
+
+  it("取消确认框＝一条都不排（那一叠没变，排上去只是把旧的再推一遍）", async () => {
+    h.confirm.mockReturnValueOnce(false);
+    await setup();
+    fireEvent.click(cards()[0]);
+    await flush();
+    expect(cloud.push).not.toHaveBeenCalled();
   });
 
   it("筛选状态下删掉当前可见的那条，筛子照旧生效", async () => {

@@ -25,8 +25,12 @@ const SRC = path.resolve(__dirname, "../..");
  * **`flushProgressPush` 不在册**，这一条要说清理由：它是"上一本那个已经排好的队立刻发"，
  * 队是 `scheduleProgressPush` 只在闸开了之后才排的——开关关着时它手里压根没有计时器，
  * 判它一道闸等于判一个恒不执行的动作（真漏闸的症状落在 `scheduleProgressPush` 那一支上）。
+ * 2026-10-09 深夜二期（笔记／摘要整叠）再补两支：`scheduleCellPush` 与 `pullCloudCells`。
+ * 写腿那一侧产品代码**只有 `useCloudCellSync.ts` 里那一处**能拿到 `scheduleCellPush`（八个调用点走的是
+ * `scheduleCellPushGated` 那一扇门，闸就在那扇门里）——这一条不靠自觉，由下面那条"谁能 import `cell.ts`"钉住。
+ * `flushCellPush` 同理不在册（与 `flushProgressPush` 同一根理由）。
  */
-const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress|pushNovelProgress)\s*\(/;
+const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress|pushNovelProgress|scheduleCellPush|pullCloudCells)\s*\(/;
 const GATE = /enabled\s*!==\s*true|enabled\s*===\s*true/;
 /** 闸只认函数上半段：往前看到本函数的起手为止，最多 40 行 */
 const FUNC_START = /^\s*(export\s+)?(async\s+)?function\s|^\s*const\s+\w+\s*=\s*(async\s*)?\(/;
@@ -72,10 +76,37 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
     // **地板跟着升降都要有实测数字撑着，悄悄不判才是允许的反面**——少的那一支现在有静态那条专门钉（`cloud-no-user-facing-delete.test.ts`）。
     // §43 丙（指认原文件）新加一支：书架上那只「指认原文件」落完指纹**顺手推一发**（`pushNovelProgress`）。
     // 它是新写的出网点，所以 8 → **9**（红过一次：先只把它登进清单、产品还没写那一发时，`checked` 停在 8 就红）。
-    expect(checked).toBeGreaterThanOrEqual(9);
+    // 二期（笔记／摘要整叠）再 +3 → **12**：门轴里那一处 `scheduleCellPush`，加书架那两发 `pullCloudCells`（笔记、摘要各一发）。
+    // 八个组件调用点**不在这 12 里**，这是设计好的：它们调的是 `scheduleCellPushGated`，正则按名字扫不到它（名字后面跟的是 `Gated(`），
+    // 那一格的闸在门轴函数体内两行处——"绕过门轴自己 import 发射手"由上面那条名单钉，不是没判。
+    expect(checked).toBeGreaterThanOrEqual(12);
   });
 
   it("没有一处云端请求出口漏了闸", () => {
     expect(violations).toEqual([]);
+  });
+});
+
+/**
+ * 二期那一扇门的形状：产品代码里**只有一个地方**能拿到写腿发射手（`useCloudCellSync.ts` 里那一句
+ * `scheduleCellPush`，闸在它上面两行），八个调用点拿到的是 `scheduleCellPushGated` 那个名字——
+ * 正则按名字扫，`scheduleCellPush(` 匹配不上 `scheduleCellPushGated(`，所以调用点不会被误判成出口，
+ * 而"新写的调用点绕过那扇门直接 import 发射手"这一格由这一条钉住（上面那条扫得到漏闸，扫不到绕过门）。
+ */
+describe("二期写腿那一扇门只有一个门轴（`cell.ts` 的 import 处要点名）", () => {
+  // 相对路径是从 `src/` 起算的（`SRC` 就是 `src`），别写成带 `src/` 前缀那一套——写错的那一版三条全落在名单外
+  const ALLOWED = ["hooks/useCloudCellSync.ts", "hooks/useCloudProgressSync.ts", "components/layout/BookSelect.tsx"];
+  const hits: string[] = [];
+  for (const file of walk(SRC)) {
+    const text = readFileSync(file, "utf8");
+    if (/from\s+"@\/cloud\/(cell|progress)"/.test(text)) hits.push(path.relative(SRC, file).replace(/\\/g, "/"));
+  }
+
+  it("确有 import 处（命中 0 处＝这条判据是空的）", () => {
+    expect(hits.length).toBeGreaterThan(0);
+  });
+
+  it("除两扇门轴与书架那一发之外，谁都不许自己拿到云端那两手", () => {
+    expect(hits.filter((f) => !ALLOWED.includes(f))).toEqual([]);
   });
 });

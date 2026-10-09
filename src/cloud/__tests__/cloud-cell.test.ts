@@ -1,0 +1,464 @@
+/**
+ * 二期＝笔记／摘要上云／下云（口径 ①／②／㉛／㉜／㉝③，文档 §34 与 §43.5）。
+ *
+ * 这一批的形状是**一格装这本书的这一类整叠**（制作人 2026-10-09 深夜拍），所以最容易写错的五格都在这里各有一支能红的臂：
+ *
+ * 1. **`key` 只用 `content_hash`**（㉜）：本机的 `novelId`／`chapterId` 是导入那一刻现造的 UUID，换设备就变。
+ *    判据打在**送出去的那一发正文**上（坑 85：只看返回值＝假云自己造的形状说了不算）。
+ * 2. **`chapterIndex: null` 是"这一条不挂章"，落回去要各归各的哨兵**：笔记那一条回 `__book__`，
+ *    摘要那三条回 `__global__`／`__timeline__`／`__characters__`。一律塞成同一个（或塞成空串）＝
+ *    那条在界面上永远找不到家（面板按 `chapterId` 的字面量筛，`SummaryPanel.tsx:241-245`）。
+ * 3. **墓碑必须跟着整叠走**（㉝③）：云上那一格是"这本书的这一类"的**全部**，本机软删的那一条也要在里面带着
+ *    `deleted`。少了这一格，另一台设备下一次整叠推回来就把删掉的笔记复活了——这正是制作人在拍形状时点名要防的那格。
+ * 4. **逐条比两把戳，赢家不许刷新设备戳**（㉛）：条目自己那把设备时刻与它所属那一行的云端到达时刻差过 24 小时
+ *    ＝那把钟不可信，改用云端那把。两个方向各一支臂，另一臂必须绿，否则这条判据没牙。
+ * 5. **下云不许把云上那条丢掉**：索引在本机对不上（换过文件／重导过）时**照样落**，只是落成"这本书的笔记但没有章"，
+ *    并计入 `unmapped` 说出来。静默丢＝云上那本笔记在这台永远看不见，而那恰好是"云端是第三份副本"要防的事。
+ *
+ * ⚠ 未判（写清楚，别让"这一档有测试了"盖住）：
+ * - **`unmapped` 那一条在这台到底看得见吗**：笔记落 `chapterId: ""` 在「全部笔记」里看得见（那一页不按章筛），
+ *   摘要落 `""` 在摘要面板里**没有归属的卡片**——数据在库里、回执点名了，但界面这一半没测过，也没修。
+ * - **真云上的并发写**没测：两个人同一本同一类同时改是**同一行**（主键含 `owner_id`，所以只有同一人的两台会撞），
+ *   那一格要的是"后写的那一发把前一发整叠盖掉"——真云里同一人两台的时序今天没量过（同 §10.9 那格"未量"）。
+ * - 挂点（什么时候推／什么时候取）在 `BookSelect`／笔记那一侧，判据另在组件那一档；这里只判这只编排手本身。
+ */
+import "fake-indexeddb/auto";
+import { describe, it, expect, beforeEach } from "vitest";
+import { sharedDB, getUserDB, setCurrentUser } from "@/db/database";
+import { saveNovel, setNovelContentHash, saveNote, saveSummary, deleteNote } from "@/db/repositories";
+import { createFakeCloud, FAKE_ACCOUNT, type FakeCloud } from "../fake-cloud";
+import type { CloudConfig, CloudSession } from "../client";
+import { saveCloudConfig, signInCloud, saveCloudSession, clearCloudSession } from "../auth";
+import {
+  clearCellSchedule,
+  pullCloudCells,
+  pushNovelCell,
+  scheduleCellPush,
+  type CloudCellKind,
+} from "../cell";
+import { CLOUD_CLOCK_ABSURD_MS } from "../progress";
+import { cloudCellMarkOf } from "../marks";
+
+const USER = "cell-user";
+const NOW = Date.parse("2026-10-10T10:00:00.000Z");
+/** 行上那把云端到达时刻（假云自己盖的是"真现在"，台架里要的是可对拍的常数） */
+const ARRIVED_OK = "2026-10-10T09:59:00.000Z";
+const HASH = "hash-A";
+
+let fake: FakeCloud;
+let cfg: CloudConfig;
+let session: CloudSession;
+
+const posts = () => fake.calls.filter((c) => c.method === "POST" && c.path.includes("/rest/v1/cloud_data"));
+/** 打到 `cloud_data` 那一张表的那些发。`fake.calls` 里还可能有 auth 层续期那一发 `POST /auth/v1/token`（见 no_hash 那一臂） */
+const dataCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data"));
+/** 下云那一读的**整条 URL**（`c.path` 是剥掉查询的那一半，判"查询串里有没有 `deleted=is.false`"必须看 url） */
+const getCalls = (kind: CloudCellKind) =>
+  fake.calls.filter((c) => c.method === "GET" && c.url.includes("/rest/v1/cloud_data") && c.url.includes(`kind=eq.${kind}`));
+const rowsOf = (kind: CloudCellKind) => fake.dataRows().filter((r) => r.kind === kind);
+/** 那一格真正送出去的正文（不是假云造出来的返回值） */
+const body = () => JSON.parse(fake.lastBody("POST")) as { kind: string; key: string; json: { items: Record<string, unknown>[] }; updated_at: string; arrived_at?: string; deleted?: boolean };
+const localNotes = () => getUserDB().notes.toArray();
+const localSummaries = () => getUserDB().summaries.toArray();
+
+async function seedNovel(novelId: string, title: string, chapterCount: number, contentHash?: string) {
+  const chapters = Array.from({ length: chapterCount }, (_, i) => ({
+    id: `${novelId}-ch${i}`, novelId, index: i, title: `第${i + 1}章`, content: `正文${i}`, startOffset: 0, endOffset: 3,
+  }));
+  await saveNovel({
+    id: novelId, title, fileName: `${title}.txt`, fileFormat: "txt",
+    totalChars: 100, createdAt: NOW, updatedAt: NOW, chapters,
+  } as never);
+  if (contentHash) await setNovelContentHash(novelId, contentHash);
+}
+
+function note(novelId: string, id: string, chapterIndex: number, updatedAt: number, content = `笔记${id}`) {
+  return {
+    id, novelId, chapterId: `${novelId}-ch${chapterIndex}`, chapterTitle: `第${chapterIndex + 1}章`,
+    content, source: "user" as const, sourceLabel: "读者", createdAt: updatedAt, updatedAt,
+  };
+}
+
+function summary(novelId: string, id: string, chapterIndex: number, updatedAt: number, content = `摘要${id}`) {
+  return {
+    id, novelId, chapterId: `${novelId}-ch${chapterIndex}`, chapterTitle: `第${chapterIndex + 1}章`,
+    content, tokensUsed: 42, createdAt: updatedAt, updatedAt, type: "chapter" as const,
+  };
+}
+
+beforeEach(async () => {
+  localStorage.clear();
+  localStorage.setItem("sync-username", USER);
+  setCurrentUser(USER);
+  await sharedDB.settings.clear();
+  await getUserDB().novels.clear();
+  await getUserDB().chapters.clear();
+  await getUserDB().notes.clear();
+  await getUserDB().summaries.clear();
+  clearCellSchedule();
+  fake = createFakeCloud({ books: [] });
+  cfg = await saveCloudConfig({ baseUrl: fake.baseUrl, publishableKey: fake.key, enabled: true });
+  const signed = await signInCloud(cfg, FAKE_ACCOUNT.email, FAKE_ACCOUNT.password, { cloudFetch: fake.fetchImpl });
+  if (!signed.ok) throw new Error(`假云登录没通：${signed.kind}`);
+  session = signed.session;
+  await saveCloudSession(session);
+  fake.calls.length = 0;
+});
+
+describe("判据 C1｜两道闸与没指纹：一发都不许出去（⑩／㉞／㉜）", () => {
+  it("开关关着＝零请求，落点 skipped(off)", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 1, NOW) as never);
+    await saveCloudConfig({ ...cfg, enabled: false });
+    expect(await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW }))
+      .toEqual({ status: "skipped", why: "off" });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("没登录＝零请求，落点 skipped(signed_out)", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 1, NOW) as never);
+    await clearCloudSession();
+    expect(await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW }))
+      .toEqual({ status: "skipped", why: "signed_out" });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("这一本没指纹＝不发（拿本机 novelId 顶上去会把笔记挂到别本书上）", async () => {
+    await seedNovel("N1", "一本", 5);
+    await saveNote(note("N1", "n1", 1, NOW) as never);
+    expect(await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW }))
+      .toEqual({ status: "skipped", why: "no_hash" });
+    // 判的是**数据出口**零发。这一臂传的 `now` 比会话到期时刻更晚，auth 层会自己续一发 `POST /auth/v1/token`
+    // （量到的就是那一发），它不是往表里写东西；关着／没登录那两臂才许判"总请求＝0"，那两道闸在建会话之前就短路
+    expect(dataCalls()).toHaveLength(0);
+    expect(fake.calls.every((c) => c.path.includes("/auth/v1/token"))).toBe(true);
+    expect(fake.dataRows()).toEqual([]);
+  });
+
+  it("这一本这一类一格都没有＝不发（空叠不去占云上那一格）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    expect(await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW }))
+      .toEqual({ status: "skipped", why: "empty" });
+    expect(dataCalls()).toHaveLength(0);
+  });
+});
+
+describe("判据 C2｜那一行长什么样：key 认指纹、条目只带索引、那一列不送（㉜／②）", () => {
+  it("key＝content_hash，条目里没有 chapterId 也没有 novelId", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 2, NOW) as never);
+    const out = await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(out.status).toBe("pushed");
+    expect(posts()).toHaveLength(1);
+    const sent = body();
+    expect(sent.kind).toBe("notes");
+    expect(sent.key).toBe(HASH);
+    expect(sent.json.items).toHaveLength(1);
+    const item = sent.json.items[0];
+    expect(item.chapterIndex).toBe(2);
+    expect(item.chapterTitle).toBe("第3章");
+    // 本机会变的两个 UUID 一个字都不许出现在那一发里
+    expect(JSON.stringify(sent.json)).not.toContain("N1-ch2");
+    expect("chapterId" in item).toBe(false);
+    expect("novelId" in item).toBe(false);
+  });
+
+  it("②：`arrived_at` 不在送出去的正文里，`updated_at` 是设备那一把", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveSummary(summary("N1", "s1", 0, NOW) as never);
+    await pushNovelCell("N1", "summaries", { cloudFetch: fake.fetchImpl, now: NOW });
+    const sent = body();
+    expect("arrived_at" in sent).toBe(false);
+    expect(sent.updated_at).toBe(new Date(NOW).toISOString());
+  });
+
+  it("全书那条（本机挂在 `__book__`）送出的是 `chapterIndex: null`，不许猜一个 0 把它推到第一章上", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote({ ...note("N1", "b1", 0, NOW), chapterId: "__book__", chapterTitle: "全书笔记" } as never);
+    await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(body().json.items[0]).toMatchObject({ id: "b1", chapterIndex: null, chapterTitle: "全书笔记" });
+  });
+
+  it("㉝③：本机软删的那一条要带着 `deleted` 一起进那一叠（不带＝另一台会把删掉的笔记推回来复活）", async () => {    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "keep", 1, NOW) as never);
+    await saveNote(note("N1", "gone", 2, NOW - 1000) as never);
+    await deleteNote("gone");
+    await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    const items = body().json.items;
+    expect(items).toHaveLength(2);
+    const tomb = items.find((i) => i.id === "gone");
+    expect(typeof tomb?.deleted).toBe("number");
+    expect(items.find((i) => i.id === "keep")?.deleted).toBeUndefined();
+  });
+
+  it("同一叠第二发不发（内容没变就别白上公网），改一个字之后才发第二发", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 1, NOW) as never);
+    expect((await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW })).status).toBe("pushed");
+    expect((await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW })).status).toBe("unchanged");
+    expect(posts()).toHaveLength(1);
+    await saveNote(note("N1", "n2", 3, NOW + 1) as never);
+    expect((await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW + 1 })).status).toBe("pushed");
+    expect(posts()).toHaveLength(2);
+  });
+});
+
+describe("判据 C3｜下云逐条比两把戳：赢家落进本机，云上那条不许丢（㉛／㉜）", () => {
+  /** 云上摆一整叠（走假云的 `putData`，绕开发射），落地判据只看本机库里那一行 */
+  async function seedCloudNotes(items: Record<string, unknown>[], arrivedAt: string, updatedAt: string) {
+    fake.putData({ kind: "notes", key: HASH, json: { items }, updated_at: updatedAt, arrived_at: arrivedAt });
+  }
+
+  it("本机没有那条 → 落进来，`chapterId` 由索引换回本机那一章，且**不刷新设备戳**", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await seedCloudNotes([{ id: "c1", chapterIndex: 2, chapterTitle: "第3章", content: "云端那条", source: "user", sourceLabel: "读者", createdAt: NOW - 5000, updatedAt: NOW - 5000 }], ARRIVED_OK, new Date(NOW - 5000).toISOString());
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.status).toBe("done");
+    expect(s.added).toBe(1);
+    const landed = (await localNotes()).find((n) => n.id === "c1");
+    expect(landed?.chapterId).toBe("N1-ch2");
+    expect(landed?.content).toBe("云端那条");
+    // 刷新成"现在"＝把云端刚拿下来的旧值当成本机最新，下一发推回去会盖掉另一台的新值
+    expect(landed?.updatedAt).toBe(NOW - 5000);
+  });
+
+  it("本机那条更新 → 云端盖不动（kept），正文一个字没改", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "c1", 1, NOW, "本机写的更新的一条") as never);
+    await seedCloudNotes([{ id: "c1", chapterIndex: 1, chapterTitle: "第2章", content: "云端旧的一条", source: "user", sourceLabel: "读者", createdAt: NOW - 9000, updatedAt: NOW - 9000 }], ARRIVED_OK, new Date(NOW - 9000).toISOString());
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.kept).toBe(1);
+    expect(s.added).toBe(0);
+    const mine = (await localNotes()).find((n) => n.id === "c1");
+    expect(mine?.content).toBe("本机写的更新的一条");
+  });
+
+  it("㉝③：云上那条带墓碑 → 本机这一条跟着软删（删掉的笔记不复活，正向那一臂）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "c1", 1, NOW - 8000) as never);
+    await seedCloudNotes([{ id: "c1", chapterIndex: 1, chapterTitle: "第2章", content: "被删掉的那条", source: "user", sourceLabel: "读者", createdAt: NOW - 8000, updatedAt: NOW - 2000, deleted: NOW - 2000 }], ARRIVED_OK, new Date(NOW - 2000).toISOString());
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.deleted).toBe(1);
+    expect(s.applied).toBe(1);
+    const mine = (await localNotes()).find((n) => n.id === "c1");
+    expect(mine?.deleted).toBe(NOW - 2000);
+    // 行没被物理删掉：软删是"翻那一格"，不是把那条抹掉（㉝③）
+    expect(mine).toBeTruthy();
+  });
+
+  it("对照臂：本机那条是墓碑、云上那条还活着但**云上更旧** → 本机不许复活，一条都不动", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote({ ...note("N1", "c1", 1, NOW, "我在这台删掉的"), deleted: NOW } as never);
+    await seedCloudNotes([{ id: "c1", chapterIndex: 1, chapterTitle: "第2章", content: "另一台还没同步的旧正文", source: "user", sourceLabel: "读者", createdAt: NOW - 9000, updatedAt: NOW - 9000 }], ARRIVED_OK, new Date(NOW - 9000).toISOString());
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.kept).toBe(1);
+    expect(s.deleted).toBe(0);
+    const mine = (await localNotes()).find((n) => n.id === "c1");
+    expect(mine?.deleted).toBe(NOW);
+  });
+
+  it("㉛：条目那把设备钟与云端到达时刻差过 24 小时 → 改用云端那把算赢家", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    // 本机这条" updatedAt 很新"，但那把钟比云端收到的时刻早了两天以上 → 不可信，云端赢
+    await saveNote(note("N1", "c1", 1, NOW - 3 * CLOUD_CLOCK_ABSURD_MS, "旧钟写的一条") as never);
+    const arrived = NOW + CLOUD_CLOCK_ABSURD_MS;
+    await seedCloudNotes([{ id: "c1", chapterIndex: 1, chapterTitle: "第2章", content: "云端那条", source: "user", sourceLabel: "读者", createdAt: NOW - 1000, updatedAt: NOW - 3 * CLOUD_CLOCK_ABSURD_MS }], new Date(arrived).toISOString(), new Date(NOW - 3 * CLOUD_CLOCK_ABSURD_MS).toISOString());
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.absurd).toBe(1);
+    expect(s.applied).toBe(1);
+    expect((await localNotes()).find((n) => n.id === "c1")?.content).toBe("云端那条");
+  });
+
+  it("索引在本机对不上（换过文件）→ 照样落进来，落成'这本书的笔记但没有章'，并数进 unmapped", async () => {
+    await seedNovel("N1", "一本", 2, HASH);
+    await seedCloudNotes([{ id: "c9", chapterIndex: 40, chapterTitle: "第41章", content: "另一台的第41章笔记", source: "user", sourceLabel: "读者", createdAt: NOW - 1000, updatedAt: NOW - 1000 }], ARRIVED_OK, new Date(NOW - 1000).toISOString());
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.added).toBe(1);
+    expect(s.unmapped).toBe(1);
+    const landed = (await localNotes()).find((n) => n.id === "c9");
+    expect(landed?.chapterId).toBe("");
+    expect(landed?.novelId).toBe("N1");
+    expect(landed?.content).toBe("另一台的第41章笔记");
+  });
+
+  it("指纹对不上任何一本 → 一格都不许动（不许把笔记并到别本书上）", async () => {
+    await seedNovel("N1", "一本", 5, "hash-OTHER");
+    await seedCloudNotes([{ id: "c1", chapterIndex: 0, chapterTitle: "第1章", content: "别人的", createdAt: NOW, updatedAt: NOW }], ARRIVED_OK, new Date(NOW).toISOString());
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.orphan).toBe(1);
+    expect(await localNotes()).toEqual([]);
+  });
+
+  it("开关关着／没登录 → 下云也是零请求（⑩ 管读腿这一侧）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveCloudConfig({ ...cfg, enabled: false });
+    expect((await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW })).why).toBe("off");
+    await saveCloudConfig({ ...cfg, enabled: true });
+    await clearCloudSession();
+    expect((await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW })).why).toBe("signed_out");
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("这一只手不许抛：本机库读不出列表要单独标成 local，不甩锅给云端（㉝③／坑 136）", async () => {
+    // 打断的本机出口必须是这只手**真读的那一格**（它按 `novels.toArray()` 找指纹对得上哪本书），
+    // 拿 `notes.where` 去演＝红的是我的桩打错地方（坑 137）
+    const db = getUserDB() as unknown as { novels: { toArray: unknown } };
+    const before = db.novels.toArray;
+    db.novels.toArray = () => {
+      throw new Error("IDB 炸了");
+    };
+    try {
+      const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+      expect(s.status).toBe("failed");
+      expect(s.reason).toBe("local");
+    } finally {
+      db.novels.toArray = before;
+    }
+  });
+
+  it("㉝③：云上**整格**被本人软删 → 这一行里每一条都跟着删（不然下一次取回又把那叠发回来）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "c1", 1, NOW - 9000) as never);
+    await saveNote(note("N1", "c2", 2, NOW - 9000) as never);
+    fake.putData({
+      kind: "notes",
+      key: HASH,
+      json: { v: 1, items: [{ id: "c1", chapterIndex: 1, chapterTitle: "第2章", content: "整格删掉的第一条", createdAt: NOW - 9000, updatedAt: NOW - 1000 }] },
+      updated_at: new Date(NOW - 1000).toISOString(),
+      arrived_at: new Date(NOW - 1000).toISOString(),
+      deleted: true,
+    });
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.deleted).toBe(1);
+    expect((await localNotes()).find((n) => n.id === "c1")?.deleted).toBeTruthy();
+    // 云上那一格只说了 c1：本机另一条 c2 不在那一叠里，**不许被顺手删掉**（整格软删传播的是那一行的条目）
+    expect((await localNotes()).find((n) => n.id === "c2")?.deleted).toBeUndefined();
+  });
+
+  it("云上那条「全书笔记」（`chapterIndex: null`）落回 `__book__`，不是落成一个没有章的 id", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await seedCloudNotes([{ id: "b1", chapterIndex: null, chapterTitle: "全书笔记", content: "云上的全书笔记", source: "user", sourceLabel: "全书笔记", createdAt: NOW - 1000, updatedAt: NOW - 1000 }], ARRIVED_OK, new Date(NOW - 1000).toISOString());
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.added).toBe(1);
+    // 落错格＝「全书」那一页永远看不见它（面板按 `chapterId === "__book__"` 筛，SummaryPanel.tsx:244）
+    expect((await localNotes()).find((n) => n.id === "b1")?.chapterId).toBe("__book__");
+    expect(s.unmapped).toBe(0);
+  });
+
+  it("云上那三条「没有章的摘要」各归各的哨兵（全书／时间线／人物关系不是一格）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    fake.putData({
+      kind: "summaries",
+      key: HASH,
+      json: { v: 1, items: [
+        { id: "g1", chapterIndex: null, chapterTitle: "全书总结", content: "云上那份全书总结", type: "global", tokensUsed: 9, createdAt: NOW - 1000, updatedAt: NOW - 1000 },
+        { id: "t1", chapterIndex: null, chapterTitle: "剧情时间线", content: "云上那份时间线", type: "timeline", tokensUsed: 8, createdAt: NOW - 1000, updatedAt: NOW - 1000 },
+        { id: "p1", chapterIndex: null, chapterTitle: "人物关系分析", content: "云上那份人物关系", type: "characters", tokensUsed: 7, createdAt: NOW - 1000, updatedAt: NOW - 1000 },
+      ] },
+      updated_at: new Date(NOW - 1000).toISOString(),
+      arrived_at: ARRIVED_OK,
+    });
+    const s = await pullCloudCells("summaries", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.added).toBe(3);
+    const rows = await localSummaries();
+    expect(rows.find((x) => x.id === "g1")?.chapterId).toBe("__global__");
+    expect(rows.find((x) => x.id === "t1")?.chapterId).toBe("__timeline__");
+    expect(rows.find((x) => x.id === "p1")?.chapterId).toBe("__characters__");
+  });
+
+  it("下云那一发必须把软删的行也读回来（查询串里不许有 `deleted=is.false`，㉝③）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    const gets = getCalls("notes");
+    // 看的是 URL 那一整串：假云记的 `path` 是剥掉查询的那一半，拿它判过滤条件＝判了个恒真（坑 135）
+    expect(gets).toHaveLength(1);
+    expect(gets[0]!.url).toContain("kind=eq.notes");
+    expect(gets[0]!.url).not.toContain("deleted=is.false");
+  });
+
+  it("摘要那一类走同一只手，落进 `summaries` 那张表（串了表＝笔记列表里冒出一条摘要）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    fake.putData({
+      kind: "summaries",
+      key: HASH,
+      json: { v: 1, items: [{ id: "s1", chapterIndex: 3, chapterTitle: "第4章", content: "云端那条摘要", type: "chapter", tokensUsed: 7, createdAt: NOW - 1000, updatedAt: NOW - 1000 }] },
+      updated_at: new Date(NOW - 1000).toISOString(),
+      arrived_at: ARRIVED_OK,
+    });
+    const s = await pullCloudCells("summaries", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.added).toBe(1);
+    const landed = (await localSummaries()).find((x) => x.id === "s1");
+    expect(landed?.chapterId).toBe("N1-ch3");
+    expect(landed?.content).toBe("云端那条摘要");
+    expect(await localNotes()).toEqual([]);
+  });
+});
+
+describe("判据 C4｜挂点那一只手：防抖、按书归类、立刻收口", () => {
+  it("同一本连点两次只出去一发（防抖），而换到另一本时上一本那一发照样落", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await seedNovel("N2", "二本", 5, "hash-B");
+    await saveNote(note("N1", "n1", 1, NOW) as never);
+    await saveNote(note("N2", "n2", 1, NOW) as never);
+    // 真定时器＋小延迟（一期 P3 同一形状）：假定时器会把 fake-indexeddb 自己那发 `setTimeout` 一起冻住
+    // （实测：整条链停在第一个 Dexie await 上，判据看起来"过"了其实是链路压根没跑完＝没证，坑 140）
+    scheduleCellPush("N1", "notes", 5, { cloudFetch: fake.fetchImpl });
+    scheduleCellPush("N1", "notes", 5, { cloudFetch: fake.fetchImpl });
+    scheduleCellPush("N2", "notes", 5, { cloudFetch: fake.fetchImpl });
+    expect(fake.calls).toHaveLength(0);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(posts()).toHaveLength(2);
+    expect(rowsOf("notes").map((r) => r.key).sort()).toEqual(["hash-A", "hash-B"]);
+  });
+
+  it("摘掉发射手那一支判据不许把闸也摘掉（开关关着时挂点同样零发）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 1, NOW) as never);
+    await saveCloudConfig({ ...cfg, enabled: false });
+    scheduleCellPush("N1", "notes", 5, { cloudFetch: fake.fetchImpl });
+    await new Promise((r) => setTimeout(r, 120));
+    // 这一臂要有牙：闸被摘掉就得看见 `getLiveSession` 那一发续期出去，而不是因为链路没跑完而空过
+    expect(fake.calls).toHaveLength(0);
+  });
+});
+
+describe("判据 C5｜云端水位：推过去／取回来要盖那一枚戳（GC 靠它决定墓碑能不能物理抹，㉝③）", () => {
+  it("推成功＝水位盖到「那一叠里最新的一条」，不是盖成「现在」", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 1, NOW - 5000) as never);
+    await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    // 盖成 `NOW`（现在）会把"这条删除还没上云"判成"已经上云"，GC 就会把墓碑抹掉 → 笔记复活
+    expect(cloudCellMarkOf("notes", "N1")).toBe(NOW - 5000);
+  });
+
+  it("没发出去的那几支（关着／没登录／没指纹／空叠）一律不盖戳", async () => {
+    await seedNovel("N1", "一本", 5);
+    await saveNote(note("N1", "n1", 1, NOW) as never);
+    await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(cloudCellMarkOf("notes", "N1")).toBeUndefined();
+  });
+
+  it("取回来也盖：云上那一格装到哪儿，本机就知道哪儿（不然更老的墓碑永远抹不掉）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    fake.putData({
+      kind: "notes",
+      key: HASH,
+      json: { v: 1, items: [{ id: "c1", chapterIndex: 1, chapterTitle: "第2章", content: "云端那条", createdAt: NOW - 4000, updatedAt: NOW - 4000, deleted: NOW - 2000 }] },
+      updated_at: new Date(NOW - 2000).toISOString(),
+      arrived_at: ARRIVED_OK,
+    });
+    await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(cloudCellMarkOf("notes", "N1")).toBe(NOW - 2000);
+  });
+
+  it("两本各盖各的：推 A 不动 B 的水位（并成一枚会让 B 的墓碑被误判成「已上云」）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await seedNovel("N2", "二本", 5, "hash-B");
+    await saveNote(note("N1", "n1", 1, NOW) as never);
+    await saveNote(note("N2", "n2", 1, NOW - 7000) as never);
+    await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(cloudCellMarkOf("notes", "N1")).toBe(NOW);
+    expect(cloudCellMarkOf("notes", "N2")).toBeUndefined();
+  });
+});

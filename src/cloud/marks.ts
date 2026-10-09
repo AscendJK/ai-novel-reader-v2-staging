@@ -1,0 +1,57 @@
+/**
+ * 云端那一格"这台推到了哪儿"的水位（二期，文档 §34 口径 ㉝③／§43.5）。
+ *
+ * 为什么这一格必须**活得比进程久**：`cell.ts` 里那份 `lastSent` 只在内存，重启就空。
+ * 而物理删除墓碑的是 `repositories.ts` 那一只 GC——它只看后端同步的水位（`novel-reader-last-push-time`），
+ * 于是有这个现场：云开关默认关着（⑩）三十天以上 → 那条删掉的笔记被 GC 物理抹掉 → 之后开了云第一次取回，
+ * 云上那一叠还带着它 ⇒ **删掉的笔记在这台机器上复活**。制作人拍二期形状时点名的就是这一格。
+ *
+ * 所以推／取成功之后在这里盖一枚戳：`{ 类: { novelId: 那一叠里最新的一条设备时刻 } }`。
+ * GC 读它（同一份，同步读，不引入异步依赖）：那一条比云上那一格还新 ⇒ 这次不许物理删。
+ *
+ * **没盖过戳的那些本子不受影响**：这台从没往云上推过那一叠，云端压根没有它的一份副本，
+ * 没有东西能复活它——按老规矩（只看后端水位）走。这一条不是省事，是要紧的：
+ * 拿"必须有云端水位"当条件会把从没开过云的用户的墓碑永久留在盘上。
+ */
+import { userKey } from "@/lib/user-utils";
+
+export type CellMarkKind = "notes" | "summaries";
+type CellMarks = Partial<Record<CellMarkKind, Record<string, number>>>;
+
+/** 用户专属（`userKey` 按登录名分格）；退出登录清账的名单在 `repositories.ts` 的 `deleteUserData` */
+export const CLOUD_CELL_MARK_KEY = "novel-reader-cloud-cell-v1";
+
+const read = (): CellMarks => {
+  try {
+    const raw = localStorage.getItem(userKey(CLOUD_CELL_MARK_KEY));
+    const parsed = raw ? JSON.parse(raw) as CellMarks : null;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+/** 那一本那一类，云端那一格已经装到了设备时刻 X；X 之后的改动云端还没见过 */
+export function cloudCellMarkOf(kind: CellMarkKind, novelId: string): number | undefined {
+  const v = read()[kind]?.[novelId];
+  return typeof v === "number" && v > 0 ? v : undefined;
+}
+
+/** 整份水位（GC 一次读，逐条查） */
+export function cloudCellMarks(): CellMarks {
+  return read();
+}
+
+/** 只往前走，不往后退：同一本推了两次，水位取更后的那一枚 */
+export function markCellSynced(kind: CellMarkKind, novelId: string, ms: number): void {
+  if (!novelId || !Number.isFinite(ms) || ms <= 0) return;
+  const all = read();
+  const byBook = { ...(all[kind] ?? {}) };
+  if ((byBook[novelId] ?? 0) >= ms) return;
+  byBook[novelId] = ms;
+  try {
+    localStorage.setItem(userKey(CLOUD_CELL_MARK_KEY), JSON.stringify({ ...all, [kind]: byBook }));
+  } catch {
+    // 水位写不进去（配额炸了）只是让 GC 保守一点：那一本下一轮还按老水位留着，不丢删除语义
+  }
+}
