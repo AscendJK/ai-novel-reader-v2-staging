@@ -39,9 +39,11 @@ test("AD1 五个 tab 都在，默认停在概览，且概览真的把管理端�
   await expect(page.locator(".stat .v").nth(1)).toHaveText("3");
 });
 
-test("AD2 切到「小说」：表头九列逐字，行数＝端点给的书数", async ({ page }) => {
+test("AD2 切到「小说」：表头十列逐字，行数＝端点给的书数", async ({ page }) => {
   await tab(page, "小说").click();
-  await expect(page.locator("#content thead th")).toHaveText(["标题", "作者", "格式", "章节", "大小", "加入", "索引构建", "上传", "操作"]);
+  // 「字节指纹」是 `f65ee5c` 那批加在「大小」与「加入」之间的一栏（空值显示「（没指纹）」）——
+  // 这一列逐字钉着，就是为了让"运营面偷偷加/挪一栏"在浏览器层喊出来。
+  await expect(page.locator("#content thead th")).toHaveText(["标题", "作者", "格式", "章节", "大小", "字节指纹", "加入", "索引构建", "上传", "操作"]);
   await expect(rows(page)).toHaveCount(3);
   await expect(rows(page).first()).toContainText("《萧十一郎》");
 });
