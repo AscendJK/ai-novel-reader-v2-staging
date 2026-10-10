@@ -30,8 +30,8 @@
 import { test, expect, type Page } from "@playwright/test";
 import { panel } from "../pages/panel";
 import { openSummaryPanel, addProvider, openSettings, leaveSettings } from "../pages/settings";
-import { importFiles, longNovel, navChapter, openBook, shelfCard, txtFile } from "../pages/shelf";
-import { RUN, benchUsername, realNovel, recordPreProbeSkip, signIn, vendorReach } from "./fixtures";
+import { importFiles, navChapter, openBook, shelfCard, txtFile } from "../pages/shelf";
+import { RUN, benchUsername, realLongNovel, realNovel, recordPreProbeSkip, signIn, vendorReach } from "./fixtures";
 import { loadVendors, tryVendorKey, vendorTag, wireText, type VendorSpec } from "./vendors";
 
 /**
@@ -176,7 +176,7 @@ test.describe(BATCH_GROUP, () => {
       await page.getByRole("option").filter({ hasText: `R-E 批量-${RUN}` }).click();
     }
     await leaveSettings(page);
-    await importFiles(page, [txtFile(`${BOOK}.txt`, longNovel(40))]);
+    await importFiles(page, [txtFile(`${BOOK}.txt`, realLongNovel(40, BOOK))]);
     await expect(shelfCard(page, BOOK)).toBeVisible({ timeout: 30_000 });
     await openBook(page, BOOK);
     await openSummaryPanel(page);
@@ -752,7 +752,7 @@ test.describe(BATCH_GROUP, () => {
     const included = [...new Set([...sent.matchAll(/--- 第(\d+)章 渡口\1 ---/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
     expect(included, `范围总结实际喂给模型的章节是 ${included.join(",")}（要的是第 2-5 章，第 1 章和第 6 章都不该出现）`).toEqual([2, 3, 4, 5]);
     await expectModelWordsShown(page, v.texts, "范围总结");
-    console.log(`[R-E10] 范围总结：喂了第 ${included.join("/")} 章、发出 ${sent.length} 字（全书 ${longNovel(40).length} 字），回包 ${v.texts.length} 份`);
+    console.log(`[R-E10] 范围总结：喂了第 ${included.join("/")} 章、发出 ${sent.length} 字（全书 ${realLongNovel(40, BOOK).length} 字），回包 ${v.texts.length} 份`);
   });
 
   test("R-E11 问答：两问各回一发，第二问的 prompt 里带着第一问", async ({ page }) => {
@@ -793,7 +793,7 @@ test.describe(BATCH_GROUP, () => {
     const SMALL = `批量小书-${RUN}`;
     await page.getByRole("button", { name: "书架" }).first().click();
     await expect(shelfCard(page, BOOK)).toBeVisible({ timeout: 30_000 });
-    await importFiles(page, [txtFile(`${SMALL}.txt`, realNovel())]);
+    await importFiles(page, [txtFile(`${SMALL}.txt`, realNovel(SMALL))]);
     await expect(shelfCard(page, SMALL)).toBeVisible({ timeout: 30_000 });
     await openBook(page, SMALL);
     await openSummaryPanel(page);

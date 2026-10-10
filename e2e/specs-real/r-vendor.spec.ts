@@ -67,7 +67,7 @@ const LEGS: Leg[] = loadVendors().map((v) => ({
 }
 
 const BOOK = `R-E真厂商书-${RUN}`;
-/** 第一章正文里独有的词（`fixtures.ts` 的 `realNovel()`）。摘要里一个都没有 = 不是真读过这章 */
+/** 第一章正文里独有的词（`fixtures.ts` 的 `realNovel`）。摘要里一个都没有 = 不是真读过这章 */
 const CHAPTER_TOKENS = /洛阳|卖炭|兵卒|火盆|薄霜|铁甲/;
 
 async function bearer(page: Page): Promise<string> {
@@ -166,7 +166,7 @@ for (const l of LEGS) {
     test(`R-E2 界面走一次真摘要：直连腿真发过、分类不误报、内容真是这章、二次打开不再花钱`, async ({ page, baseURL }, testInfo) => {
       test.setTimeout(6 * 60_000);
       await configure(page, baseURL!, l);
-      await importFiles(page, [txtFile(`${BOOK}.txt`, realNovel())]);
+      await importFiles(page, [txtFile(`${BOOK}.txt`, realNovel(`${BOOK}-${v.id}`))]);
       await expect(shelfCard(page, BOOK)).toBeVisible({ timeout: 30_000 });
       await openBook(page, BOOK);
 
@@ -242,7 +242,7 @@ for (const l of LEGS) {
         ...l,
         key: `sk-${"0".repeat(Math.max(8, l.key.length - 3))}zz`,
       });
-      await importFiles(page, [txtFile(`${BOOK}.txt`, realNovel())]);
+      await importFiles(page, [txtFile(`${BOOK}.txt`, realNovel(`${BOOK}-${v.id}`))]);
       await expect(shelfCard(page, BOOK)).toBeVisible({ timeout: 30_000 });
       await openBook(page, BOOK);
 

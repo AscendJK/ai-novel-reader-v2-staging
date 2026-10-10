@@ -174,7 +174,7 @@ test.describe.serial("真后端：起得来、进得去、数据真是它的", (
 
   test("R-B2 上传的书走真接口落了真库，刷新之后还在", async ({ page, baseURL }) => {
     await signIn(page, baseURL!, USER);
-    await importFiles(page, [txtFile(`${BOOK}.txt`, realNovel())]);
+    await importFiles(page, [txtFile(`${BOOK}.txt`, realNovel(BOOK))]);
     await expect(shelfCard(page, BOOK)).toBeVisible({ timeout: 20_000 });
 
     // 服务端侧：这本得真落进了**这个用户**的 join。

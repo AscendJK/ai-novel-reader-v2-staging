@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { sel } from "../pages/app";
-import { CHAPTER_TITLES } from "../pages/shelf";
+import { CHAPTER_TITLES, longNovel } from "../pages/shelf";
 import { probeRequest, type VendorSpec } from "./vendors";
 
 /**
@@ -35,13 +35,29 @@ export const SENTINEL = "青龙寺的石阶一共三百七十二级，守碑的�
  * 与它同源。自己另起一批（我一开始写的"第三章 归程"）不会报"找不到"，只会**一声不响地
  * 等到超时**——这一档每条的天花板是 15 分钟，一次拼错就烧掉一刻钟。
  * 每章正文还得长过 50 字，否则被 `chapter-detector.ts:110` 并进上一章。
+ *
+ * **`tag` 是必填的**，理由同 `pages/shelf.ts` 的 `miniNovel`：口径丁之后书的身份＝那份字节的
+ * sha256，而这一档的服务端库**跨轮留着**。文件名带戳而正文不带 ⇒ 每个戳造出来的都是
+ * **同一本书** ⇒ 上一轮那一行连同它的 RAG 索引还在，卡片徽章直接是「BGE 已缓存」，
+ * 于是 R-C1 等不到「构建」那颗按钮、红在 60 秒的 click 超时上（2026-10-10 实测三次同一个形状，
+ * 镜像那条腿 `curl` 量回来 22.28 秒 24,010,842 字节，与产品无关）。
+ * 调用点一律传**这本书自己的书名**（书名本身带 `RUN`，所以一轮一本、跨轮不撞）。
  */
-export function realNovel(): string {
+export function realNovel(tag: string): string {
   return [
     `${CHAPTER_TITLES[0]}\n洛阳城下的雪落了三天，街面上没有一个卖炭的人。守城的兵卒围着火盆打盹，铁甲上结了一层薄霜，谁也不肯先开口说话。`,
     `${CHAPTER_TITLES[1]}\n${SENTINEL}山下渡口那条船等了半月，船家说从没人见崖上有人下来过，只有笛声每天按时响一次。`,
-    `${CHAPTER_TITLES[2]}\n虎牢关的鼓声一夜未停，守将把盔缨系了两遍又松开。探马第三次回报说敌军尚在三十里外，帐中无人敢信，也没人敢不信。`,
+    `${CHAPTER_TITLES[2]}\n虎牢关的鼓声一夜未停，守将把盔缨系了两遍又松开。探马第三次回报说敌军尚在三十里外，帐中无人敢信，也没人敢不信。（这一本：${tag}）`,
   ].join("\n\n");
+}
+
+/**
+ * 长书版同上：`pages/shelf.ts` 的 `longNovel` 字节固定，是给主套（后端为桩、每例一个新 context）
+ * 用的，真后端这一档直接拿它就会跨轮撞成同一本书。这一只把戳接到**最后一章正文的尾巴**上，
+ * 不新增章节标题 ⇒ 章数、`navEntry` 的锚点、"每章样本块长过 50 字"那类判据都不受影响。
+ */
+export function realLongNovel(chapterCount: number, tag: string): string {
+  return `${longNovel(chapterCount)}\n（这一本：${tag}）`;
 }
 
 /**

@@ -33,8 +33,8 @@ import path from "node:path";
 import { sel } from "../pages/app";
 import { panel } from "../pages/panel";
 import { openSummaryPanel } from "../pages/settings";
-import { importFiles, longNovel, openBook, shelfCard, txtFile } from "../pages/shelf";
-import { DATA_DIR, ORIGIN, RUN, api, realNovel, signIn } from "./fixtures";
+import { importFiles, openBook, shelfCard, txtFile } from "../pages/shelf";
+import { DATA_DIR, ORIGIN, RUN, api, realLongNovel, realNovel, signIn } from "./fixtures";
 
 const USER = `r组真读者-${RUN}`;
 const OTHER = `r组隔壁-${RUN}`;
@@ -148,7 +148,7 @@ test.describe.serial("真后端：模型真下载、索引真建、问一句真�
     rmSync(MODEL_DIR, { recursive: true, force: true });
 
     await signIn(page, baseURL!, USER);
-    await importFiles(page, [txtFile(`${BOOK}.txt`, realNovel())]);
+    await importFiles(page, [txtFile(`${BOOK}.txt`, realNovel(BOOK))]);
     await expect(shelfCard(page, BOOK)).toBeVisible({ timeout: 30_000 });
 
     await waitForProxyHeadroom(page);
@@ -186,7 +186,7 @@ test.describe.serial("真后端：模型真下载、索引真建、问一句真�
     await signIn(page, baseURL!, USER);
     // 40 章：三章的书在热缓存下几秒就完事，"推进"这个过程根本采不到样（采不到就等于
     // 判据没跑）。章数多到足够让编码阶段跨过几次采样，current 才是可观测的。
-    await importFiles(page, [txtFile(`${LONG}.txt`, longNovel(40))]);
+    await importFiles(page, [txtFile(`${LONG}.txt`, realLongNovel(40, LONG))]);
     await expect(shelfCard(page, LONG)).toBeVisible({ timeout: 60_000 });
     const row = await bookRow(page, LONG);
 
