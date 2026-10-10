@@ -121,7 +121,7 @@ export function useFileParser() {
       if (onShelf) {
         if (onShelf.totalChars === novel.totalChars) {
           setProgress(100);
-          showToast(`《${onShelf.title}》已经在书架上了（同一份内容，换个文件名也算同一本），这次没动它`, "info");
+          showToast(`《${onShelf.title}》已经在书架上了（按内容认出是同一本，文件名一样也算、改了名字也算），这次没动它`, "info");
           return null;
         }
         showToast(

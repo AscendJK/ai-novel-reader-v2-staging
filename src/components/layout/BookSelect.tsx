@@ -673,24 +673,18 @@ export function BookSelect() {
       }
       setError(null);
 
-      // Check for duplicate filenames against existing novels
-      const existingMeta = await loadAllNovelMeta();
-      const existingNames = new Set(existingMeta.map((n) => n.fileName));
-      const skipped: string[] = [];
-      const toProcess: File[] = [];
+      // 这里**原先**有一道按文件名判重的闸（同名就直接跳过，回执「已跳过 N 本重复小说」），丁＋乙那一批之后摘掉了。
+      // 摘的理由不是"碍事"，是它和身份口径已经自相矛盾，而且今天真会拦错东西：
+      // ①书的身份＝那份字节的 sha256，名字不再参与认书，按名字拦等于用一把已经不是尺的尺；
+      // ②它把**改过内容再导**（同名新版本）也一并拦死——那一发的字节不同、指纹不同、本来是新的一本书，
+      //    旧闸却回一句"重复"，于是那一版永远进不来（用户视角＝"我改了txt再导，没反应"）；
+      // ③真正该跳的那一形（同一份字节）由 `useFileParser` 那一侧的指纹门处理，它认两格（`id` 与老行的
+      //    `contentHash`）、还给书名，比这里只会报名字的回执更准。
+      // 代价点名：①同一份字节那一发现在要**先解一遍**才知道是不是重复（旧闸在解析前就省掉了），
+      // ②被跳过的每一本各弹一条 toast，不再有旧那句整批汇总；
+      // ③同名而内容不同的两本会**两张卡并存**（都取文件名当标题，看着就是两张一样的名字）——
+      //    这是丁「改一字节＝换身份」那条他已拍过的口径的直接形状，不是这一改动新造的。
       for (const file of valid) {
-        if (existingNames.has(file.name)) {
-          skipped.push(file.name);
-        } else {
-          toProcess.push(file);
-        }
-      }
-      if (skipped.length > 0) {
-        setError(`已跳过 ${skipped.length} 本重复小说：${skipped.join("、")}`);
-      }
-      if (toProcess.length === 0) return;
-
-      for (const file of toProcess) {
         const novel = await parseFile(file, { encoding: txtEncoding });
         if (novel) {
           const meta: NovelMeta = {

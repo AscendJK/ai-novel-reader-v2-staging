@@ -132,23 +132,53 @@ test("B11 搜索框：书名、作者、文件名三个字段都算命中，计�
   await expect(shelfCount(page)).toContainText("3");
 });
 
-test("B12 同名文件不再上第二张卡：跳过谁要点名，库里那一份也不许被覆盖", async ({ page }) => {
+/**
+ * 格 2（制作人 2026-10-10「都要」，我给的顺序是先 2 再 1）把 `processFiles` 上那道**按文件名判重**的老闸摘了，
+ * 所以这一条是**反着老判据**写的：老那条要求"同名不再上第二张卡＋点名跳过"，而丁之后书的身份＝那份字节的
+ * sha256，字节不同就是新的一本——老闸拦掉的正是"改了内容再导同一个文件名"这一发（用户视角＝"我改了txt再导，没反应"）。
+ * 判重这件事现在归指纹门（下一条 B12d）。
+ */
+test("B12 同名而正文不同＝丁下是两本：两张卡各读各的正文，旧那句「已跳过重复」不再出场（格 2）", async ({ page }) => {
   await openOffline(page);
   await importFiles(page, [txtFile("洛阳旧事.txt", miniNovel("洛阳旧事"))]);
   await expect(shelfCard(page, "洛阳旧事")).toBeVisible();
 
-  // 同文件名、完全不同正文。不判重的两种坏法：同一本书上两张卡（点开是同一本），
-  // 或者更坏的——第二次把第一次的正文覆盖掉。
   const other = "第一章 另一本\n这一本的正文与上一本毫无关系，讲的是渡口那边的事：船家每天把篷布掀开又盖上，等到天黑了才回屋去睡，第二天再来一遍。";
   await importFiles(page, [txtFile("洛阳旧事.txt", other)]);
 
-  await expect(page.getByText(/已跳过 1 本重复小说：洛阳旧事\.txt/)).toBeVisible();
-  await expect(shelfCard(page, "洛阳旧事")).toHaveCount(1);
-  await expect(shelfCount(page)).toContainText("1");
+  await expect(page.getByText(/已跳过 \d+ 本重复小说/)).toHaveCount(0);
+  await expect(shelfCard(page, "洛阳旧事"), "字节不同＝身份不同＝两本，两张卡（标题都取文件名，看着就是两张同名卡）").toHaveCount(2);
+  await expect(shelfCount(page)).toContainText("2");
 
-  await openBook(page, "洛阳旧事");
+  // 谁也没盖谁。书架是新的在前：`setSavedNovels` 把刚导那本插到最前，`loadAllNovelMeta` 按 createdAt 倒序
+  await shelfCard(page, "洛阳旧事").nth(0).click();
+  await expect(page.locator(".chapter-section").first()).toBeVisible();
+  await expect(page.getByText(/渡口那边的事/)).toBeVisible();
+  await expect(page.getByText(/洛阳城下的雪落了三天/)).toHaveCount(0);
+  await backToShelf(page);
+
+  await shelfCard(page, "洛阳旧事").nth(1).click();
+  await expect(page.locator(".chapter-section").first()).toBeVisible();
   await expect(page.getByText(/洛阳城下的雪落了三天/)).toBeVisible();
   await expect(page.getByText(/渡口那边的事/)).toHaveCount(0);
+});
+
+/**
+ * 格 2 的**交接**那一半：同一份字节原样再导（连文件名都没换）今天还是被跳过，但拦它的换了——
+ * 从"名字对上了"换成"指纹对上了"。两种坏法在这一眼里是分开的：把指纹门摘了会真插出第二行，
+ * 把老名字闸装回来则回执换成那句「已跳过 N 本重复小说」（它拦得住同字节，也一起拦死了改了内容的第二版）。
+ */
+test("B12d 同一份字节原样再导一次（名字都没换）：走指纹门那句「没动它」，不再走老的名字闸", async ({ page }) => {
+  await openOffline(page);
+  const body = miniNovel("同名同字节");
+  await importFiles(page, [txtFile("渡口旧事.txt", body)]);
+  await expect(shelfCard(page, "渡口旧事")).toBeVisible();
+  await importFiles(page, [txtFile("渡口旧事.txt", body)]);
+
+  await expect(page.getByText(/已经在书架上了（按内容认出是同一本/)).toBeVisible();
+  await expect(page.getByText(/已跳过 \d+ 本重复小说/)).toHaveCount(0);
+  await expect(shelfCard(page, "渡口旧事")).toHaveCount(1);
+  await expect(shelfCount(page)).toContainText("1");
 });
 
 test("B12b 换个文件名重导同一份字节：书架仍一本、卡片标题没被换、回执点名「没动它」（乙口径）", async ({ page }) => {
@@ -158,11 +188,11 @@ test("B12b 换个文件名重导同一份字节：书架仍一本、卡片标题
   await expect(shelfCard(page, "正主")).toBeVisible();
 
   // 丁之后"同一份字节"就是"同一本书"，文件名换了也一样。这一眼量的不是"有没有第二张卡"
-  // （B12 那道按文件名判重本来就拦得住），而是**那一行有没有被后一次写入盖掉**：
+  // （同字节本来就该是一条），而是**那一行有没有被后一次写入盖掉**：
   // 盖掉的表征是卡片标题换成新文件名（txt 的书名取文件名），顺带那一本的向量被 clearCache 清走。
   await importFiles(page, [txtFile("我换了个名字.txt", body)]);
 
-  await expect(page.getByText(/已经在书架上了（同一份内容，换个文件名也算同一本），这次没动它/)).toBeVisible();
+  await expect(page.getByText(/已经在书架上了（按内容认出是同一本，文件名一样也算、改了名字也算），这次没动它/)).toBeVisible();
   await expect(shelfCard(page, "正主"), "第一次那本的标题不许被换掉").toBeVisible();
   await expect(shelfCard(page, "我换了个名字")).toHaveCount(0);
   await expect(shelfCount(page)).toContainText("1");
@@ -181,8 +211,8 @@ test("B12b 换个文件名重导同一份字节：书架仍一本、卡片标题
  *
  * 样本＝下面 `BIG5_HEX` 那 359 个真 Big5 字节（`big5File`）。先按 Big5 导对一次，再拿**同一份字节、
  * 换个文件名**按 UTF-8 导一次：丁之后两次的指纹相同 ⇒ 落进同一行。
- * 文件名必须换——`processFiles` 上那道按文件名判重的老闸（§34 第 7 步还欠着）会在到指纹这一关之前
- * 就把同名那发拦掉，两条叠一起量的就不是甲了。若按乙一味跳过，库里留着的还是那次读对的正文，
+ * （文件名换成另一个不是为了绕谁——`processFiles` 那道按文件名判重的老闸已经随格 2 摘了；换名是让
+ * "卡片标题被这次读法换掉"这一眼有得看。）若按乙一味跳过，库里留着的还是那次读对的正文，
  * 最后那句 `toHaveCount(0)` 就会红——所以这一条真能翻红。
  */
 test("B12c 同一份字节换一种读法（编码选错再导）：不算重复，要重写那一本并点名（甲口径）", async ({ page }) => {
