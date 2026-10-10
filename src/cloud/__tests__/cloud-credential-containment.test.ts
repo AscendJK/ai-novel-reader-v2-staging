@@ -10,6 +10,7 @@ import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach } from "vitest";
 import { sharedDB } from "@/db/database";
 import { deleteUserData } from "@/db/repositories";
+import { PREFS_SYNCED_KEYS, prefsUserKeys } from "@/lib/prefs";
 
 const VICTIM = "cloud-victim";
 const BYSTANDER = "cloud-bystander";
@@ -52,5 +53,28 @@ describe("删用户时把云端地址、云端会话与待传账一起带走", (
     await sharedDB.settings.put({ key: `cloud-config:${VICTIM}`, value: { baseUrl: "https://cloud.invalid", publishableKey: "pk" } });
     await expect(deleteUserData(VICTIM)).resolves.not.toThrow();
     expect(await remainingKeys()).not.toContain(`cloud-config:${VICTIM}`);
+  });
+});
+
+/**
+ * 期末③甲把口味改成**按用户一把键**（十二格＋本机那把钟＋被换掉那套的留手），于是删用户多了一格残留：
+ * `deleteUserData` 第 5 步那份名单是**显式的**（改名那一趟按后缀扫，自动跟着走），漏一格的症状是
+ * 下一个用同名登录的人直接继承上一个的字号与朗读参数。这一档把它钉上。
+ */
+describe("删用户时把那个人的口味键一起带走", () => {
+  it("十四格全没；旁观者那一份与设备自己那把（不带用户名）一个字不动", async () => {
+    const victimKeys = prefsUserKeys(VICTIM);
+    // 正向对照：名单压根是空的＝下面那条"全没"是假的（坑账那条"0 命中的刀不算刀"）
+    expect(victimKeys.length, "白名单十二格＋时刻＋留手＝14").toBe(PREFS_SYNCED_KEYS.length + 2);
+    for (const key of victimKeys) localStorage.setItem(key, "x");
+    localStorage.setItem(`novel-reader-theme:${BYSTANDER}`, "dark");
+    localStorage.setItem("novel-reader-theme", "light");
+
+    await deleteUserData(VICTIM);
+
+    expect(victimKeys.filter((k) => localStorage.getItem(k) !== null)).toEqual([]);
+    expect(localStorage.getItem(`novel-reader-theme:${BYSTANDER}`), "别人的口味跟着没了").toBe("dark");
+    expect(localStorage.getItem("novel-reader-theme"), "老那把是这台设备自己的（没登录时用的就是它），删谁都不该动").toBe("light");
+    expect(localStorage.getItem("novel-reader-theme"), "设备那把是这台自己的，删谁都不该动").toBe("light");
   });
 });

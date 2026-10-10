@@ -1263,3 +1263,192 @@ test.describe("三期：地图那一叠整叠换掉与一键换回在真页面�
       .toMatchObject({ deletedIsNumber: true, dataNames: "本机大陆,本机那座城" });
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 期末＝偏好（阅读口味）上云／下云（口径 ①／②甲（改写 ㉜）／③甲 ＋ 甲那句"不许静默"，文档 §58）
+//
+// jsdom 那一档（`src/cloud/__tests__/cloud-prefs.test.ts`）判的是那一只手，它看不见屏幕。这一档只补它判不到的三格：
+// 1. **屏幕上那个字号真的跟着变了**——库里换了而活着的 store 没重读＝坑 93／161 那一族，jsdom 判不出来；
+// 2. **界面上改一次口味真的上一格**（挂点在 `AppLayout`，走的是"没有任何按钮"的那条订阅腿）；
+// 3. **设置→云端那一屏那一句『被另一台换掉了』与那颗『换回之前的阅读口味』**——三期 BC27 那一记在摘要面板，
+//    口味这一类的面在设置页，是另一只组件。
+//
+// 云上那一格故意多塞两枚白名单外的键（离线模式／`api-providers`）：落进本机＝那台自己关不掉云了，
+// 还顺手把凭证带进来。这一条在真页面上判的是"屏幕上字号变了（回执 2 格），而那两枚一个字节都没落下"。
+// ─────────────────────────────────────────────────────────────────────────────
+
+const PREF_TITLE = "口味这本";
+const PREF_FILE = "口味这本.txt";
+const PREF_BODY = miniNovel("PREF_BODY");
+const PREF_HASH = createHash("sha256").update(Buffer.from(PREF_BODY, "utf8")).digest("hex");
+const FONT_KEY = "novel-reader-font-size";
+const THEME_KEY = "novel-reader-theme";
+const OFFLINE_KEY = "novel-reader-offline-mode";
+const PROVIDERS_KEY = "api-providers";
+/** 云上那一套比这台新 ⇒ 整包换的赢家是云上那份（写反方向就红在第一条） */
+const PREF_CLOUD_MOM = Date.now() + 60_000;
+/**
+ * 本机那一套是五分钟前挑的。**两把戳都是模块加载那一刻定下来的常数**——
+ * 拿"测试开始时的 now"当本机钟会随起跑时刻漂（BC31 第一跑就红在这一格：起跑晚了 50 秒，
+ * "刷成现在"的那一把反而比云上那格旧，判据看着像产品坏了）。
+ */
+const PREF_LOCAL_MOM = Date.now() - 5 * 60_000;
+/** 防抖那一档（`CLOUD_PREFS_DEBOUNCE_MS=8000`）加余量：判"这一趟没反推"要等过它才说得出口 */
+const DEBOUNCE_SETTLE_MS = 11_000;
+
+/** 本机那一格里那一枚的值（按用户一把键＝③甲，读的是**页面上真存在的那把**） */
+function readPrefOnPage(page: Page, base: string): Promise<string | null> {
+  return page.evaluate((b) => {
+    const user = localStorage.getItem("sync-username");
+    return localStorage.getItem(user ? `${b}:${user}` : b);
+  }, base);
+}
+
+/** 屏幕上正文那一块的真字号：只认计算样式，不认回执话术（回执与屏幕不一致正是这一档要抓的那一格） */
+function screenFontSize(page: Page): Promise<string> {
+  return page.locator("div.prose.max-w-none").first().evaluate((el) => getComputedStyle(el).fontSize);
+}
+
+const prefsRow = (cloud: CloudStub) => kindRows(cloud, "preferences")[0];
+const prefsData = (cloud: CloudStub): Record<string, string> =>
+  ((prefsRow(cloud)?.json as { data?: Record<string, string> } | undefined)?.data) ?? {};
+
+/** 摆那一格：白名单里那两枚＋故意多塞两枚不该落的 */
+function seedCloudPrefs(cloud: CloudStub, data: Record<string, string>, updatedAt: number): void {
+  cloud.cloud.putData({
+    owner_id: CLOUD_ACCOUNT_SUB,
+    kind: "preferences",
+    key: "global",
+    updated_at: new Date(updatedAt).toISOString(),
+    json: { v: 1, data, updatedAt },
+  });
+}
+
+test.describe("期末：阅读口味整包换与一键换回在真页面上（甲）", () => {
+  test("BC29：取回那一趟把屏幕上的字号与主题换了，白名单外那两枚一个字节都没落，且没有反推", async ({ page }) => {
+    test.setTimeout(180_000);
+    const cloud = await stubCloud(page, { books: [] });
+    seedCloudPrefs(cloud, {
+      [FONT_KEY]: "26", [THEME_KEY]: "dark", [OFFLINE_KEY]: "true", [PROVIDERS_KEY]: "sk-不该跟着走",
+    }, PREF_CLOUD_MOM);
+    const rowBefore = JSON.stringify(prefsRow(cloud)?.json ?? null);
+
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile(PREF_FILE, PREF_BODY)]);
+    await expect(shelfTitle(page, PREF_TITLE)).toBeVisible();
+    await openShelfBook(page, PREF_TITLE);
+    // 正向对照：默认就是 18px——选择器落空或压根读不到字号，这一句先红
+    await expect(screenFontSize(page)).resolves.toBe("18px");
+
+    await backToShelf(page);
+    await scanBtn(page).click();
+    // 回执报的是**落下来的格数**：云上那一格装了 4 枚，只有白名单里那两枚该落下（①甲）
+    await expect(page.getByText(/云上那套阅读口味落回本机 2 格/)).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => readPrefOnPage(page, FONT_KEY), { timeout: 20_000 }).toBe("26");
+
+    // 屏幕上那一枚字号要**回到书里**才看得到：回书架等于 `currentNovel` 归零，正文那一块压根不渲染
+    // （第一跑就是红在这一句上，而红的是判据自己，不是产品——坑 172：判据换层的时候连"它在哪一面才成立"一起换）
+    await openShelfBook(page, PREF_TITLE);
+    await expect
+      .poll(() => screenFontSize(page), { timeout: 20_000, message: "库里换了而屏幕上还是旧字号＝活着的 store 没重读" })
+      .toBe("26px");
+    await expect(page.evaluate(() => document.documentElement.classList.contains("dark"))).resolves.toBe(true);
+    // 设备级那一枚与凭证那一族都不落本机：对面那台把云关掉，不等于把这台也关掉（⑩／㊱）
+    expect(await page.evaluate((k) => localStorage.getItem(k), OFFLINE_KEY), "离线模式跟过来＝这台自己关不掉云了").toBeNull();
+    expect(await page.evaluate((k) => localStorage.getItem(k), PROVIDERS_KEY)).toBeNull();
+
+    // 「取回那一趟不许反推」：等过防抖那一档，云上那一格**还装着原来那四枚**才算数。
+    // 只数 POST 不算判据——进度／笔记那些腿本来就会写别的类，这一格自己的字节才是锚（坑 115 同一族）
+    await page.waitForTimeout(DEBOUNCE_SETTLE_MS);
+    expect(JSON.stringify(prefsRow(cloud)?.json ?? null), "取回一次就把本机那套原样推回去＝把对面刚挑的顶掉").toBe(rowBefore);
+  });
+
+  test("BC30：界面上按一次「增大字号」⇒ 真上一格（key=global、白名单、两把戳同源、不写墓碑）", async ({ page }) => {
+    test.setTimeout(180_000);
+    const cloud = await stubCloud(page, { books: [] });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile(PREF_FILE, PREF_BODY)]);
+    await openShelfBook(page, PREF_TITLE);
+    // 设备级那两枚先摆上：它们在本机有值，推出去的那一发里一个字都不该有（①甲那条白名单腿）
+    await page.evaluate(() => {
+      localStorage.setItem("novel-reader-offline-mode", "true");
+      localStorage.setItem("novel-reader-debug", "true");
+      localStorage.setItem("api-providers:e2e-cloud-user", JSON.stringify({ apiKey: "sk-绝不上云" }));
+    });
+
+    await expect.poll(() => screenFontSize(page)).toBe("18px");
+    // 字号那两枚按钮在**字体面板**里（`ReadingChrome.tsx:226` 那颗 `title="字体设置"` 的开关，面板是条件渲染的）：
+    // 不先开面板就是"等一颗压根不在树上的按钮"——第一跑红满 180 秒超时红在这一句，判的是我自己
+    await page.getByTitle("字体设置").click();
+    const bigger = page.getByRole("button", { name: "增大字号", exact: true }).first();
+    await expect(bigger).toBeVisible({ timeout: 20_000 });
+    await bigger.click();
+    expect(await screenFontSize(page), "正向对照：屏幕上没变＝这一发压根没按出去").toBe("19px");
+
+    // 8 秒防抖：口味这一类没有"换一本"那个动作可以立刻补发，界面上按完要等它（`CLOUD_PREFS_DEBOUNCE_MS`）
+    await expect
+      .poll(() => prefsData(cloud)[FONT_KEY], { timeout: 30_000, message: "按下去之后云上那一格要装上新的那个字号" })
+      .toBe("19");
+    const row = prefsRow(cloud)!;
+    const json = row.json as { v: number; data: Record<string, string>; updatedAt: number };
+    expect(row.key, "②甲改写 ㉜：口味不属于任何一本书，key 是固定 global，不是内容指纹").toBe("global");
+    expect(row.key).not.toBe(PREF_HASH);
+    expect(Date.parse(String(row.updated_at)), "行上那把与 json 里那把同源（㉛：对面比的就是它）").toBe(json.updatedAt);
+    expect(row.deleted, "这一类没有要传播的删除，送那一格会把云上这行翻成墓碑").toBe(false);
+    const raw = JSON.stringify(json.data);
+    for (const forbidden of [OFFLINE_KEY, "novel-reader-debug", PROVIDERS_KEY, "sk-绝不上云"]) {
+      expect(raw, `${forbidden} 跟着上云了`).not.toContain(forbidden);
+    }
+    const blob = json.data["novel-reader-tts-settings"];
+    // 这一句是有条件的（那只 blob 只有本机动过朗读才会存在）：无条件的那一条在 `prefs.test.ts` P2 与 `cloud-prefs.test.ts` S2
+    if (blob) expect(JSON.parse(blob), "「这台下过模型」跟过去会让对面白等一个大文件").not.toHaveProperty("modelDownloaded");
+  });
+
+  test("BC31：云上那一套更新 ⇒ 本机那套被整包换掉且看得见，设置页按「换回之前的阅读口味」真换回来并推上云", async ({ page }) => {
+    test.setTimeout(180_000);
+    const cloud = await stubCloud(page, { books: [] });
+    seedCloudPrefs(cloud, { [FONT_KEY]: "26", [THEME_KEY]: "dark" }, PREF_CLOUD_MOM);
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile(PREF_FILE, PREF_BODY)]);
+    await openShelfBook(page, PREF_TITLE);
+    // 本机这一套按"直接摆那一格"造（不走界面）：走界面要等满防抖，而那一发会先把云上这一格换成 19，
+    // 这条判据要的现场是"对面那台已经写过一套更新的"。钟也一起摆明（两把戳都是常数，见 `PREF_LOCAL_MOM` 那段）
+    await page.evaluate(({ fontKey, clockKey, mom }) => {
+      const user = localStorage.getItem("sync-username");
+      localStorage.setItem(`${fontKey}:${user}`, "19");
+      localStorage.setItem(`${clockKey}:${user}`, String(mom));
+    }, { fontKey: FONT_KEY, clockKey: "novel-reader-prefs-at", mom: PREF_LOCAL_MOM });
+    await backToShelf(page);
+
+    await scanBtn(page).click();
+    await expect(page.getByText(/本机原来那一套留着，设置里能换回来/)).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => readPrefOnPage(page, FONT_KEY), { timeout: 20_000 }).toBe("26");
+
+    await openSettings(page);
+    const notice = page.locator("[data-testid=\"cloud-prefs-notice\"]");
+    await expect(notice).toBeVisible({ timeout: 20_000 });
+    await expect(notice).toContainText("被另一台那份换掉了");
+
+    const t0 = await page.evaluate(() => Date.now());
+    await page.getByRole("button", { name: "换回之前的阅读口味" }).click();
+    await expect.poll(() => readPrefOnPage(page, FONT_KEY), { timeout: 20_000, message: "本机这一份要真换回来" }).toBe("19");
+    await expect(notice).toContainText("换回来过");
+    // 云上那一格也真被这一发换回来了（只看本机不算数：对面那台读的是那一格）
+    await expect
+      .poll(() => prefsData(cloud)[FONT_KEY], { timeout: 20_000, message: "换回那一发要真打出去" })
+      .toBe("19");
+    const row = prefsRow(cloud)!;
+    const brushedAt = (row.json as { updatedAt: number }).updatedAt;
+    // 刷成"现在"而不是留手那把旧钟：带着旧时刻推回去，下一轮对面一比又把自己那份当最新的换掉（甲第 2 条）
+    expect(brushedAt, "换回那一发的时刻").toBeGreaterThanOrEqual(t0);
+    expect(brushedAt).toBeGreaterThan(PREF_LOCAL_MOM);
+    expect(row.key).toBe("global");
+
+    await leaveSettings(page);
+    await openShelfBook(page, PREF_TITLE);
+    await expect.poll(() => screenFontSize(page), { timeout: 20_000, message: "换回来之后屏幕上要真是那一个字号" }).toBe("19px");
+  });
+});

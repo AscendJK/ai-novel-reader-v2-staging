@@ -7,6 +7,8 @@ import { useRAGStore } from "@/stores/rag-store";
 import { clearCache } from "@/rag/index";
 import { withQuotaRetry } from "@/lib/quota-guard";
 import { userKey } from "@/lib/user-utils";
+// 期末③甲之后口味也是按人一把键，删用户那一趟要按名带走（名单见 `deleteUserData` 第 5 步）
+import { prefsUserKeys } from "@/lib/prefs";
 // 只拿云端水位那一格（`cloud/marks.ts` 不 import 库，起不成循环依赖）
 import { cloudCellMarks, CLOUD_CELL_MARK_KEY } from "@/cloud/marks";
 import type { GraphData } from "@/hooks/useSummarizer";
@@ -863,6 +865,9 @@ export async function deleteUserData(username: string) {
     `novel-reader-last-push-time:${username}`, // GC 同步水位（sync-client 写入）
     `${CLOUD_CELL_MARK_KEY}:${username}`, // 二期云端水位（cloud/marks.ts 写入）——留着＝下一个人拿上一台的账判"已上云"
     `novel-reader-tts-position:${username}`, // TTS 朗读断点（按用户隔离）
+    // 期末③甲之后口味也是**按人一把键**（十二格＋本机那把钟＋被换掉那套的留手）：
+    // 名单漏一格的后果与进度键漏掉一样——下一个用同名登录的人直接继承上一个的字号与朗读参数
+    ...prefsUserKeys(username),
   ];
   for (const key of userKeys) {
     localStorage.removeItem(key);

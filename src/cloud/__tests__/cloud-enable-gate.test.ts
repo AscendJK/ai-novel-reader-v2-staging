@@ -32,11 +32,15 @@ const SRC = path.resolve(__dirname, "../..");
  * 三期（地图／图谱整叠）照同一形状再补两支：`scheduleStackPush`（那一扇新门轴里的一处）与
  * `pullCloudStacks`（书架那两发）。`flushStackPush` 与 `restoreSupersededStack` 不在册：前者手里只有
  * 已经过了闸才排上的队；后者的闸在它自己那句 `pushNovelStack` 里（同一只文件内，扫描压根不看 `src/cloud`）。
+ * 期末（偏好）照同一形状再补两支：第三只门轴 `useCloudPrefsSync.ts` 里那一处 `schedulePrefsPush`，
+ * 与书架那一发的 `pullCloudPrefs`。`flushPrefsPush` 与 `restoreSupersededPrefs` 不在册，理由同三期那两句。
  */
-const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress|pushNovelProgress|scheduleCellPush|pullCloudCells|scheduleStackPush|pullCloudStacks)\s*\(/;
+const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress|pushNovelProgress|scheduleCellPush|pullCloudCells|scheduleStackPush|pullCloudStacks|schedulePrefsPush|pullCloudPrefs)\s*\(/;
 const GATE = /enabled\s*!==\s*true|enabled\s*===\s*true/;
-/** 闸只认函数上半段：往前看到本函数的起手为止，最多 40 行 */
+/** 闸只认**本函数的上半段**：往前找到最近的一行函数起手（`function …`／`const x = (…) =>`），在那一段里找闸 */
 const FUNC_START = /^\s*(export\s+)?(async\s+)?function\s|^\s*const\s+\w+\s*=\s*(async\s*)?\(/;
+/** 一路上去压根认不出起手时，退回老的写法：只看上面 40 行（认出起手才是判据的本意，认不出就别装作判过了） */
+const FALLBACK_BAND = 40;
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -60,9 +64,10 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
     lines.forEach((line, i) => {
       if (!OUTBOUND.test(line) || /async function/.test(line)) return;
       checked += 1;
-      const upto = Math.max(0, i - 40);
-      let top = upto;
-      for (let j = i - 1; j >= upto; j -= 1) {
+      // 往上看**到本函数的起手为止**（原来那版硬顶 40 行，把 `scanCloud` 里第 47 行那次取回判成了漏闸——
+      // 那道闸在第 1 行，函数起手就在它上面一行，硬顶让扫描压根没走到那里）
+      let top = Math.max(0, i - FALLBACK_BAND);
+      for (let j = i - 1; j >= 0; j -= 1) {
         if (FUNC_START.test(lines[j])) { top = j; break; }
       }
       if (!lines.slice(top, i + 1).some((l) => GATE.test(l))) {
@@ -81,10 +86,12 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
     // 它是新写的出网点，所以 8 → **9**（红过一次：先只把它登进清单、产品还没写那一发时，`checked` 停在 8 就红）。
     // 二期（笔记／摘要整叠）再 +3 → **12**：门轴里那一处 `scheduleCellPush`，加书架那两发 `pullCloudCells`（笔记、摘要各一发）。
     // 三期（地图／图谱整叠）再 +3 → **15**：另一扇门轴里那一处 `scheduleStackPush`，加书架那两发 `pullCloudStacks`（地图、图谱各一发）。
+    // 期末（偏好）再 +2 → **17**：第三只门轴 `useCloudPrefsSync.ts` 里那一处 `schedulePrefsPush`，加书架那一发 `pullCloudPrefs`。
+    // （这一层只有**一格**要取回，不像二期三期按书／按两类各一发。）
     // 六个组件调用点**不在这 15 里**，这是设计好的：它们调的是 `scheduleCellPushGated`／`scheduleStackPushGated`，
     // 正则按名字扫不到它（名字后面跟的是 `Gated(`），那一格的闸在门轴函数体内两行处——
     // "绕过门轴自己 import 发射手"由下面那条名单钉，不是没判。
-    expect(checked).toBeGreaterThanOrEqual(15);
+    expect(checked).toBeGreaterThanOrEqual(17);
   });
 
   it("没有一处云端请求出口漏了闸", () => {
@@ -102,18 +109,22 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
  * （`CloudStackNotice`）要说清它拿的是什么——`restoreSupersededStack`（甲那一记"换回被整叠换掉那份"的出口），
  * 它自己不发公网：那一发在 `stack.ts` 里面，过的是 `pushNovelStack` 自己的闸。
  */
-describe("二期与三期的写腿门轴各自一只（`cell.ts`／`stack.ts` 的 import 处要点名）", () => {
+describe("四层的写腿门轴各自一只（`cell.ts`／`stack.ts`／`prefs.ts` 的 import 处要点名）", () => {
   // 相对路径是从 `src/` 起算的（`SRC` 就是 `src`），别写成带 `src/` 前缀那一套——写错的那一版三条全落在名单外
   const ALLOWED = [
     "hooks/useCloudCellSync.ts",
+    "hooks/useCloudPrefsSync.ts",
     "hooks/useCloudProgressSync.ts",
     "components/layout/BookSelect.tsx",
     "components/summary/shared/CloudStackNotice.tsx",
+    // 期末甲那一记的出口：它拿的是 `restoreSupersededPrefs`（换回被整包换掉那套口味）与那句提示的文案，
+    // 与 `CloudStackNotice` 同一格位置——自己不发公网，那一发过的是 `pushPrefs` 自己的闸。
+    "components/settings/CloudSettings.tsx",
   ];
   const hits: string[] = [];
   for (const file of walk(SRC)) {
     const text = readFileSync(file, "utf8");
-    if (/from\s+"@\/cloud\/(cell|progress|stack)"/.test(text)) hits.push(path.relative(SRC, file).replace(/\\/g, "/"));
+    if (/from\s+"@\/cloud\/(cell|progress|stack|prefs)"/.test(text)) hits.push(path.relative(SRC, file).replace(/\\/g, "/"));
   }
 
   it("确有 import 处（命中 0 处＝这条判据是空的）", () => {
@@ -121,7 +132,7 @@ describe("二期与三期的写腿门轴各自一只（`cell.ts`／`stack.ts` �
   });
 
   /** 按**层**各点一次名：只判"名单外有没有多出来的"会漏掉另一头的失效——那一层的 import 全没了它照样绿 */
-  const importersOf = (mod: "cell" | "progress" | "stack") =>
+  const importersOf = (mod: "cell" | "progress" | "stack" | "prefs") =>
     hits.filter((f) => readFileSync(path.join(SRC, f), "utf8").includes(`from "@/cloud/${mod}"`)).sort();
 
   it("三期那一层的 import 处逐字点名（少一只＝名单没跟上；多一只＝有人绕过门轴）", () => {
@@ -129,6 +140,14 @@ describe("二期与三期的写腿门轴各自一只（`cell.ts`／`stack.ts` �
       "components/layout/BookSelect.tsx",
       "components/summary/shared/CloudStackNotice.tsx",
       "hooks/useCloudCellSync.ts",
+    ]);
+  });
+
+  it("期末那一层的 import 处逐字点名（多一只＝有人绕过 `useCloudPrefsSync` 那扇门自己拿到发射手）", () => {
+    expect(importersOf("prefs")).toEqual([
+      "components/layout/BookSelect.tsx",
+      "components/settings/CloudSettings.tsx",
+      "hooks/useCloudPrefsSync.ts",
     ]);
   });
 

@@ -15,6 +15,7 @@ import { broadcast } from "@/lib/broadcast";
 import { setCurrentNovelIdGetter } from "@/rag/rag-cache-utils";
 import { useSyncOrchestration } from "@/hooks/useSyncOrchestration";
 import { checkVersion } from "@/lib/check-version";
+import { useCloudPrefsSync } from "@/hooks/useCloudPrefsSync";
 import { getServerUrl } from "@/lib/api-client";
 import { VersionMismatchDialog } from "@/components/common/VersionMismatchDialog";
 import { cleanupDeletedRecords } from "@/db/repositories";
@@ -46,6 +47,10 @@ export function AppLayout() {
   const dbInitialized = useRef(false);
 
   const onSyncReady = useCallback(() => setSyncReady(true), []);
+
+  // 期末（偏好上云）：这一类没有按钮可接，挂在这一面——`AppLayout` 全程在场，
+  // 阅读器／设置页／全局快捷键那三处改的字号与主题才都排得上队（口径见 `hooks/useCloudPrefsSync.ts`）
+  useCloudPrefsSync();
 
   const { handleLogin, handleDeleteUser, startSync, loginError } = useSyncOrchestration({
     onSyncReady,

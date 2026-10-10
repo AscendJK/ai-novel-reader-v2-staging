@@ -40,6 +40,9 @@ export async function scheduleStackPushGated(novelId: string, kind: CloudStackKi
 /**
  * 挂在笔记／摘要与地图／图谱那两面上：离开这一面或换到另一本书，把上一本欠着的那几叠立刻补发出去。
  * `flushCellPush`／`flushStackPush` 只发已经排上队的（闸关着时手里压根没有计时器），所以不再判它一道闸。
+ *
+ * 期末那一类**不在这里**（`useCloudPrefsSync.ts`）：口味没有"换一本"这个动作，挂在摘要面板那一只
+ * hook 后面＝在设置页挑的口味永远上不了云。
  */
 export function useCloudCellSync(): void {
   const novelId = useNovelStore((s) => s.currentNovel?.id ?? "");

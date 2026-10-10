@@ -543,6 +543,13 @@ export const CLOUD_SUMMARIES_KIND = "summaries" as const satisfies CloudDataKind
  */
 export const CLOUD_MAPS_KIND = "maps" as const satisfies CloudDataKind;
 export const CLOUD_GRAPHS_KIND = "graphs" as const satisfies CloudDataKind;
+/**
+ * 期末那一类（制作人 2026-10-11 拂晓拍「甲甲甲」）。形状与三期同格（一格一份、冲突整包换），
+ * 但**不属于任何一本书** ⇒ 这一格的 `key` 用固定字面 `global`。这一条**改写 ㉜**：
+ * 按书走的五类用 `content_hash`，偏好这一格不按书。编排住在 `src/cloud/prefs.ts`，本机那一份在 `src/lib/prefs.ts`。
+ */
+export const CLOUD_PREFERENCES_KIND = "preferences" as const satisfies CloudDataKind;
+export const CLOUD_PREFS_KEY = "global";
 
 /** 那一行的全部列。名字照表上的列名，不另造一套话（表里没有 `id`：主键是 `(owner_id, kind, key)`） */
 export interface CloudDataRow {

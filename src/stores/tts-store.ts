@@ -6,6 +6,7 @@
  */
 
 import { create } from "zustand";
+import { onPrefsApplied, readPref, writePref } from "@/lib/prefs";
 
 export type TTSEngine = "server" | "zipvoice" | "webspeech";
 
@@ -172,7 +173,8 @@ function loadSettings(): PersistedSettings {
     playbackRate: 1.0, autoNextChapter: true, engine: "webspeech", modelDownloaded: false,
   };
   try {
-    const raw = localStorage.getItem(TTS_SETTINGS_KEY);
+    // 按用户那把键（期末③甲：三个家人共用一台电脑，朗读口味该各一份）；老那把首次读到就地迁一次
+    const raw = readPref(TTS_SETTINGS_KEY);
     if (!raw) return defaults;
     const s = JSON.parse(raw);
     // 兼容旧数据：
@@ -226,7 +228,9 @@ export function __resetTTSSettingsCache(): void {
 
 function saveSettings(s: PersistedSettings) {
   _cachedSettings = s; // Update cache
-  try { localStorage.setItem(TTS_SETTINGS_KEY, JSON.stringify(s)); } catch { /* ignore */ }
+  // 走 `writePref`：抬一次本机那把钟并喊一嗓子，云那一层据此排一次推（`modelDownloaded` 不在 payload 里，
+  // 所以"只是这台下完了模型"这种写入不会多发一发——签名没变，`prefs.ts` 判 unchanged）
+  writePref(TTS_SETTINGS_KEY, JSON.stringify(s));
 }
 
 const defaults = loadSettings();
@@ -451,3 +455,27 @@ export const useTTSStore = create<TTSState>((set, get) => ({
     generating: false, generateProgress: 0,
   }),
 }));
+
+/**
+ * 从云上／按「换回那一份」整份落进本机之后，把活着的这一份重新读出来。
+ * **`modelDownloaded` 不动**：那是"这台下过模型"的设备事实，对面那份盖不过来（`lib/prefs.ts` 里也滤掉，两头都堵）。
+ */
+export function rehydrateTTSPrefs(): void {
+  _cachedSettings = null;
+  const p = loadSettings();
+  const params = getParamsForEngine(p.engine, p);
+  useTTSStore.setState({
+    engine: p.engine,
+    voiceId: getVoiceIdForEngine(p.engine, p),
+    speed: params.speed,
+    volume: params.volume,
+    pitch: params.pitch,
+    chunkSize: params.chunkSize,
+    prefetchCount: params.prefetchCount,
+    workerCount: p.zipvoiceWorkerCount,
+    playbackRate: p.playbackRate,
+    autoNextChapter: p.autoNextChapter,
+  });
+}
+
+onPrefsApplied(() => rehydrateTTSPrefs());

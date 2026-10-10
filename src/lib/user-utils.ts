@@ -8,9 +8,12 @@
  * @param base 基础 key 名称
  * @returns 带用户名前缀的 key（如果已登录）或原始 key
  */
-export function userKey(base: string): string {
-  const user = localStorage.getItem("sync-username");
+export function userKeyFor(base: string, user: string | null): string {
   return user ? `${base}:${user}` : base;
+}
+
+export function userKey(base: string): string {
+  return userKeyFor(base, getCurrentUsername());
 }
 
 /**

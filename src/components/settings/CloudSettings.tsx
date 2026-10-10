@@ -27,6 +27,7 @@ import {
   signInCloud,
 } from "@/cloud/auth";
 import { CLOUD_ERROR_TEXT, probeCloud, type CloudConfig, type CloudErrorKind, type CloudProbe } from "@/cloud/client";
+import { CLOUD_PREFS_LABEL, prefsRestoreText, prefsSupersededText, restoreSupersededPrefs } from "@/cloud/prefs";
 
 type Phase = "loading" | "off" | "on-signed-out" | "on-signed-in";
 
@@ -49,9 +50,16 @@ export function CloudSettings() {
   const [draftKey, setDraftKey] = useState("");
   const [hasSession, setHasSession] = useState(false);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
-  const [busy, setBusy] = useState<"" | "save" | "login" | "probe" | "logout">("");
+  const [busy, setBusy] = useState<"" | "save" | "login" | "probe" | "logout" | "prefs">("");
   const [error, setError] = useState("");
   const [probe, setProbe] = useState<CloudProbe | null>(null);
+  /**
+   * 期末甲那一记：这一套口味被另一台整包换掉时，这一行话要看得见、换掉那套要能一键换回。
+   * 读的是本机那一格（localStorage，同步）⇒ **不用效应**：挂载那一刻读一次就够，
+   * 而取回那一趟发生在书架、这一面是读者之后自己打开的。文案只从 `prefsSupersededText()` 来，这里不另抄。
+   */
+  const [prefsNote, setPrefsNote] = useState(() => prefsSupersededText());
+  const [prefsRestoreNote, setPrefsRestoreNote] = useState("");
 
   /** 把"读到的两格本机记录"摊成界面状态的唯一一份写法：`refresh` 与挂载那一趟都走它 */
   const applyState = useCallback((nextConfig: CloudConfig, session: Awaited<ReturnType<typeof loadCloudSession>>) => {
@@ -64,6 +72,8 @@ export function CloudSettings() {
 
   const refresh = useCallback(async () => {
     applyState(await loadCloudConfig(), await loadCloudSession());
+    // 登录／退出之后重读一次本机那一格：换回那一颗按钮该跟着"现在真留着哪一套"走
+    setPrefsNote(prefsSupersededText());
   }, [applyState]);
 
   /**
@@ -239,6 +249,39 @@ export function CloudSettings() {
             <Button variant="ghost" size="sm" onClick={() => void handleLogout()} disabled={busy === "logout"}>
               <LogOut className="h-4 w-4 mr-1.5" /> 退出云端
             </Button>
+          </div>
+        )}
+
+        {prefsNote && (
+          <div
+            data-testid="cloud-prefs-notice"
+            className="flex flex-wrap items-center gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-600 dark:text-amber-400"
+          >
+            <span>{prefsNote}</span>
+            <button
+              type="button"
+              // 文案只从 `CLOUD_PREFS_LABEL` 那一处来，这里不另抄一份"阅读口味"
+              aria-label={`换回之前的${CLOUD_PREFS_LABEL}`}
+              className="underline disabled:opacity-50"
+              disabled={busy === "prefs"}
+              onClick={async () => {
+                setBusy("prefs");
+                setPrefsRestoreNote("");
+                try {
+                  const out = await restoreSupersededPrefs();
+                  // 换回那一趟整份落进本机并喊一嗓子，活着的字号／朗读跟着重读；这里只刷新这一行话
+                  setPrefsNote(prefsSupersededText());
+                  setPrefsRestoreNote(prefsRestoreText(out));
+                } catch {
+                  setPrefsRestoreNote(`${CLOUD_PREFS_LABEL}没换回来：这台机器读不出自己的设置`);
+                } finally {
+                  setBusy("");
+                }
+              }}
+            >
+              换回那一份
+            </button>
+            {prefsRestoreNote && <span data-testid="cloud-prefs-restore-note" className="w-full">{prefsRestoreNote}</span>}
           </div>
         )}
 

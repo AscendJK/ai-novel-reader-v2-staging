@@ -252,9 +252,11 @@ describe("三态分得开（§19-D-3）", () => {
     // 三期＝地图／图谱那一叠再 +2 → **5 枚**。这一条换锚之前先红过一次是真的：
     // 产品接上那两发的同一刻，还写着三枚的这一条报的是 `expected ['graphs','maps','notes','progress','summaries'] to deeply equal ['notes','progress','summaries']`
     // ——它数的是"哪几类各打了这一发"，所以某一类没打与某一类白打第二遍都当场露（坑 135 同一族）
+    // 期末＝偏好那一格再 +1 → **6 枚**（同一颗按钮、每一类恰好一发）。这一条是**跟着产品新写那一发同批**改的，
+    // 不是补作业：那一发在真云上是公网一发，多打与漏打都判得到（同 10-11 那批「运营面表头钉十列」的教训反过来用）
     const kindOf = (u: { url: string }) => (u.url.match(/kind=eq\.(\w+)/) ?? [])[1] ?? "?";
     const byKind = dataCalls().filter((c) => c.method === "GET").map((c) => kindOf(c)).sort();
-    expect(byKind).toEqual(["graphs", "maps", "notes", "progress", "summaries"]);
+    expect(byKind).toEqual(["graphs", "maps", "notes", "preferences", "progress", "summaries"]);
   });
 
   /**
