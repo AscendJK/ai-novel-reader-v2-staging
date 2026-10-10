@@ -6,6 +6,7 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import * as db from "../database.js";
 import { authNovel, optionalAuth } from "../middleware/auth.js";
+import { sanitizeContentHash } from "../lib/content-hash.mjs";
 
 const router = Router();
 
@@ -82,6 +83,9 @@ router.post("/", (req, res) => {
       fileFormat: novel.fileFormat || "txt",
       totalChars: novel.totalChars || 0,
       chapterCount: novel.chapterCount || chapters.length,
+      // 字节指纹只有客户端算得出（后端收到的是解析后的正文，不是那份字节）；这一格要下发给别人当身份用，
+      // 所以形状不对就落 NULL，别把半截字符串存成一本"看起来有身份"的书
+      contentHash: sanitizeContentHash(novel.contentHash),
       createdAt: novel.createdAt || Date.now(),
       updatedAt: Date.now(),
     });

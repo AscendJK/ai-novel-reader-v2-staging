@@ -179,7 +179,7 @@ async function loadNovels() {
   const tbody = document.createElement("tbody");
   for (const n of novels) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td>《${h(n.title)}》</td><td>${h(n.author||"-")}</td><td><span class="badge">${h((n.fileFormat||"?").toUpperCase())}</span></td><td>${n.chapterCount}</td><td>${fmtSize(n.totalChars)}</td><td>${n.joinCount||0}</td><td>${ragBadges(n)}</td><td>${fmt(n.createdAt)}</td>`;
+    tr.innerHTML = `<td>《${h(n.title)}》</td><td>${h(n.author||"-")}</td><td><span class="badge">${h((n.fileFormat||"?").toUpperCase())}</span></td><td>${n.chapterCount}</td><td>${fmtSize(n.totalChars)}</td><td>${n.contentHash ? h(n.contentHash.slice(0, 12)) + "…" : "（没指纹）"}</td><td>${n.joinCount||0}</td><td>${ragBadges(n)}</td><td>${fmt(n.createdAt)}</td>`;
     const td = document.createElement("td");
     td.style.cssText = "display:flex;gap:4px;align-items:center;flex-wrap:wrap";
 
@@ -207,7 +207,7 @@ async function loadNovels() {
     btn.addEventListener("click", () => delNovel(n.id));
     td.appendChild(btn); tr.appendChild(td); tbody.appendChild(tr);
   }
-  document.getElementById("content").innerHTML = `<table><thead><tr><th>标题</th><th>作者</th><th>格式</th><th>章节</th><th>大小</th><th>加入</th><th>索引构建</th><th>上传</th><th>操作</th></tr></thead></table>`;
+  document.getElementById("content").innerHTML = `<table><thead><tr><th>标题</th><th>作者</th><th>格式</th><th>章节</th><th>大小</th><th>字节指纹</th><th>加入</th><th>索引构建</th><th>上传</th><th>操作</th></tr></thead></table>`;
   document.getElementById("content").querySelector("table").appendChild(tbody);
 }
 

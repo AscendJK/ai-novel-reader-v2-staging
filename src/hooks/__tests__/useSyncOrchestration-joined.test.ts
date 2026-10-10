@@ -174,3 +174,80 @@ describe("同名书的认亲", () => {
     expect(await db.novels.get("srv-10"), "服务器那本走下载分支，不该被当成同一本").toBeTruthy();
   });
 });
+
+/**
+ * 字节指纹这一格（文档 §54.1，制作人 2026-10-10「一起做」）。
+ *
+ * 为什么值得钉在这一条腿上：自愈重下用的是**整行 `novels.put`**（覆盖，不是合并）。这一发里
+ * 不带 `contentHash`，就等于把这台机器算出来的身份抹掉——而 `pushNovelCell` 与 `pullCloudCells`
+ * 都**只按 `contentHash` 认**（`src/cloud/cell.ts:247-249`／`:346-347`，不看 `id`），抹掉之后
+ * 那本书的阅读进度与笔记整叠再也挂不上云端那一格，症状是"明明在书架上，云上却一直没这本"。
+ */
+describe("字节指纹（content_hash）跟着这条腿走", () => {
+  const HASH_LOCAL = "a".repeat(64);
+  const HASH_SERVER = "b".repeat(64);
+  const novelRow = (over: Record<string, unknown> = {}) => ({
+    id: "srv-20", title: "要自愈的那本", fileName: "g.txt", fileFormat: "txt",
+    totalChars: 60, createdAt: 1, updatedAt: 1, ...over,
+  } as never);
+  const serverRow = (over: Record<string, unknown> = {}) => ({
+    id: "srv-20", title: "要自愈的那本", fileName: "g.txt", fileFormat: "txt",
+    totalChars: 60, chapterCount: 1, createdAt: 1, joined: true, ...over,
+  });
+
+  it("自愈重下（章节全软删）不许抹掉本机那枚指纹，服务器另一枚也不许盖过来", async () => {
+    const db = getUserDB();
+    await db.novels.put(novelRow({ contentHash: HASH_LOCAL }));
+    await db.chapters.bulkPut([CHAPTER("srv-20-ch0", 0, { novelId: "srv-20", deleted: true })] as never);
+    serve(
+      [serverRow({ contentHash: HASH_SERVER })],
+      { "srv-20": [CHAPTER("srv-20-ch0", 0, { novelId: "srv-20" })] },
+    );
+
+    await run();
+
+    const row = await db.novels.get("srv-20");
+    expect(row?.contentHash, "自愈重下把本机指纹抹掉了 ⇒ 这本再也挂不上云端那一格（§54.1 那一洞）").toBe(HASH_LOCAL);
+    expect(await db.chapters.where("novelId").equals("srv-20").count(), "章节该被重新下载回来（这一趟确实走了自愈那条腿）").toBe(1);
+  });
+
+  it("本机这行没有指纹 ⇒ 采纳服务器那枚（升级前那几本补身份的出路）", async () => {
+    const db = getUserDB();
+    await db.novels.put(novelRow());
+    await db.chapters.bulkPut([CHAPTER("srv-20-ch0", 0, { novelId: "srv-20", deleted: true })] as never);
+    serve(
+      [serverRow({ contentHash: HASH_SERVER })],
+      { "srv-20": [CHAPTER("srv-20-ch0", 0, { novelId: "srv-20" })] },
+    );
+
+    await run();
+
+    expect((await db.novels.get("srv-20"))?.contentHash, "本机缺指纹时不采纳服务器那枚 ⇒ 旧行永远补不上身份，只能重导").toBe(HASH_SERVER);
+  });
+
+  it("从没本地化过的书：下载回来的那一行自带服务器那枚指纹", async () => {
+    const db = getUserDB();
+    serve(
+      [serverRow({ contentHash: HASH_SERVER })],
+      { "srv-20": [CHAPTER("srv-20-ch0", 0, { novelId: "srv-20" })] },
+    );
+
+    await run();
+
+    expect((await db.novels.get("srv-20"))?.contentHash).toBe(HASH_SERVER);
+  });
+
+  it("上传那一发把指纹一起送上去（后端手里只有解析后的正文，那枚 sha256 只能这台算）", async () => {
+    const db = getUserDB();
+    await db.novels.put(novelRow({ id: "local-21", contentHash: HASH_LOCAL }));
+    await db.chapters.bulkPut([CHAPTER("local-21-ch0", 0, { novelId: "local-21" })] as never);
+    serve([]);
+
+    await run();
+
+    const upload = apiFetch.mock.calls.find(([u, i]) => u === "/api/novels" && (i as { method?: string })?.method === "POST");
+    expect(upload, "本地独有的书这一趟压根没往后端传").toBeTruthy();
+    const body = JSON.parse((upload![1] as { body: string }).body) as { novel: { contentHash?: string } };
+    expect(body.novel.contentHash, "不送指纹 ⇒ 后端那一副本永远没有身份，自愈时也带不回来").toBe(HASH_LOCAL);
+  });
+});

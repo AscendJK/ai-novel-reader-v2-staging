@@ -106,6 +106,7 @@ export function mountAdminRoutes(app, hooks = {}) {
       id: n.id, title: n.title, author: n.author,
       fileName: n.file_name, fileFormat: n.file_format,
       totalChars: n.total_chars, chapterCount: n.chapter_count,
+      contentHash: n.content_hash,
       createdAt: n.created_at, updatedAt: n.updated_at,
       joinCount: n.join_count,
       ragIndices: indexMap.get(n.id) || [],

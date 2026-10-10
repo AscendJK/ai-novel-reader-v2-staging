@@ -28,6 +28,7 @@ db.exec(`
     file_format TEXT DEFAULT 'txt',
     total_chars INTEGER DEFAULT 0,
     chapter_count INTEGER DEFAULT 0,
+    content_hash TEXT,
     created_at INTEGER DEFAULT 0,
     updated_at INTEGER DEFAULT 0
   );
@@ -217,6 +218,23 @@ migrateUserScopedKeys();
   }
 }
 
+// ── 迁移：novels 增加 content_hash 列（口径丁那一枚字节指纹）────────
+// 云端书库的六类小数据整格都挂在这枚 sha256 上（`cloud_data.key`），可后端这一副本今天没有它
+// ⇒「本机／后端／云端」三份里后端那一份缺身份，且同步的自愈那一腿整行覆盖时会把本机算出的指纹抹掉
+//（`useSyncOrchestration.ts` 的下载分支）。老行留 NULL＝"这台不知道它的指纹"，下次上传由客户端补上
+//（写入侧 fill-once，见 `insertNovel`），**不许**在这里按文件名或字数猜——那是 §51 摘掉的那种闸。
+{
+  const cols = db.prepare("PRAGMA table_info(novels)").all().map((c) => c.name);
+  if (cols.length && !cols.includes("content_hash")) {
+    try {
+      db.exec("ALTER TABLE novels ADD COLUMN content_hash TEXT");
+      console.log("[db] 迁移 novels: 增加 content_hash 列（旧行留空，下次上传由客户端补）");
+    } catch (e) {
+      console.error("[db] novels 指纹列迁移失败:", e.message);
+    }
+  }
+}
+
 // ── Prepared statements ─────────────────────────────────────
 
 // ── Novels (shared library) ──
@@ -227,9 +245,11 @@ export function insertNovel(novel) {
   // （foreign_keys 在文件顶部开着）——同一本书二次入库会把别人的书架关系和
   // 已生成的地图/关系图/索引一起删掉，路由那边只重建章节。见 round 3 R-72。
   // SET 列表刻意不含 created_at：重传带来的是客户端那份旧值，不该改写入库时间。
+  // `content_hash` 走 **fill-once**（`COALESCE(库里那枚, 新来的那枚)`）：一记下就不许被后来的上传改写
+  //（它是"这一份字节"的历史身份，改写等于把别人按它挂着的进度／笔记那一格甩掉）；空着时由下一次上传补上。
   const stmt = db.prepare(`
-    INSERT INTO novels (id, title, author, file_name, file_format, total_chars, chapter_count, created_at, updated_at)
-    VALUES (@id, @title, @author, @fileName, @fileFormat, @totalChars, @chapterCount, @createdAt, @updatedAt)
+    INSERT INTO novels (id, title, author, file_name, file_format, total_chars, chapter_count, content_hash, created_at, updated_at)
+    VALUES (@id, @title, @author, @fileName, @fileFormat, @totalChars, @chapterCount, @contentHash, @createdAt, @updatedAt)
     ON CONFLICT(id) DO UPDATE SET
       title = @title,
       author = @author,
@@ -237,9 +257,12 @@ export function insertNovel(novel) {
       file_format = @fileFormat,
       total_chars = @totalChars,
       chapter_count = @chapterCount,
+      content_hash = COALESCE(novels.content_hash, @contentHash),
       updated_at = @updatedAt
   `);
-  return stmt.run(novel);
+  // 命名参数少一枚会抛、多一枚才静默忽略（上面 `summaries.truncated` 那条注释记的就是这一族），
+  // 所以这里显式造参数对象而不是把调用方那份直接塞进去：探针与测试拿的是半份字段，缺指纹该落成 NULL，不该 500
+  return stmt.run({ ...novel, contentHash: novel.contentHash ?? null });
 }
 
 export function insertChapters(chapters) {
@@ -257,6 +280,7 @@ export function listNovels() {
   return db.prepare(`
     SELECT id, title, author, file_name AS "fileName", file_format AS "fileFormat",
            total_chars AS "totalChars", chapter_count AS "chapterCount",
+           content_hash AS "contentHash",
            created_at AS "createdAt", updated_at AS "updatedAt"
     FROM novels ORDER BY updated_at DESC
   `).all();
@@ -266,6 +290,7 @@ export function getNovel(novelId) {
   return db.prepare(`
     SELECT id, title, author, file_name AS "fileName", file_format AS "fileFormat",
            total_chars AS "totalChars", chapter_count AS "chapterCount",
+           content_hash AS "contentHash",
            created_at AS "createdAt", updated_at AS "updatedAt"
     FROM novels WHERE id = ?
   `).get(novelId);
@@ -342,6 +367,7 @@ export function listNovelsWithUserStatus(username) {
     id: n.id, title: n.title, author: n.author,
     fileName: n.file_name, fileFormat: n.file_format,
     totalChars: n.total_chars, chapterCount: n.chapter_count,
+    contentHash: n.content_hash,
     createdAt: n.created_at, updatedAt: n.updated_at,
     joined: !!n.joined,
   }));

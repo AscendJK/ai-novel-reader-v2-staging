@@ -63,7 +63,7 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
 
       const resp = await apiFetch(`/api/novels?username=${encodeURIComponent(username)}`);
       if (!resp.ok) return;
-      const list: Array<{ id: string; title: string; author?: string; fileName: string; fileFormat: string; totalChars: number; chapterCount: number; createdAt: number; updatedAt: number; joined?: boolean }> = await resp.json();
+      const list: Array<{ id: string; title: string; author?: string; fileName: string; fileFormat: string; totalChars: number; chapterCount: number; contentHash?: string | null; createdAt: number; updatedAt: number; joined?: boolean }> = await resp.json();
 
       const serverNovelIds = new Set(list.map((n) => n.id));
 
@@ -155,6 +155,9 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
                 id: local.id, title: local.title, author: local.author,
                 fileName: local.fileName, fileFormat: local.fileFormat,
                 totalChars: local.totalChars, chapterCount: chapters.length,
+                // 字节指纹只有这台算得出（后端收到的是解析后的正文，不是那份字节），不送它那边就永远没有身份，
+                // 而对面按它挂进度／笔记那一格；写入侧是 fill-once，本机没有才补，补上就不许改写
+                contentHash: local.contentHash ?? null,
                 createdAt: local.createdAt, updatedAt: local.updatedAt,
               },
               chapters: chapters.map((ch) => ({
@@ -204,6 +207,11 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
             .where("novelId").equals(sn.id).toArray().catch(() => []);
           if (!shouldDownloadNovel(existing, localChapters)) continue; // 正常，跳过
           console.warn(`[sync] novel ${sn.id} 本地章节缺失或已软删，从服务器重新下载恢复`);
+          // 两份字节指纹都在而不同 ⇒ 谁也不盖谁（本机手里才是这份字节；后端那一枚按 fill-once 也改写不了），
+          // 只在控制台点名：这一形今天没有界面可说，`admin.html` 那一栏「字节指纹」看得见后端那枚
+          if (existing?.contentHash && sn.contentHash && existing.contentHash !== sn.contentHash) {
+            console.warn(`[sync] 《${sn.title}》本机指纹 ${existing.contentHash.slice(0, 12)}… 与服务器那枚 ${sn.contentHash.slice(0, 12)}… 不同，本机那份留着`);
+          }
         } else {
           // novels 记录不存在但章节墓碑仍在 = 用户已删除该书（deleteNovel 硬删
           // novel 行 + 软删章节）。此时服务器仍 joined 多半是 /leave 请求失败的
@@ -226,6 +234,10 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
             id: sn.id, title: sn.title, author: sn.author,
             fileName: sn.fileName, fileFormat: sn.fileFormat as "txt" | "epub",
             totalChars: sn.totalChars,
+            // 这一发是整行覆盖：不带上字节指纹，自愈重下之后这本书就再也挂不上云端那一格
+            //（`pushNovelCell` 与 `pullCloudCells` 都只认 `contentHash`，不看 `id`）。
+            // 本机有 ⇒ 留本机的（这份字节在这台上）；本机没有 ⇒ 采纳后端那枚（旧行补指纹的出路）
+            contentHash: existing?.contentHash ?? sn.contentHash ?? undefined,
             createdAt: sn.createdAt, updatedAt: sn.updatedAt || Date.now(),
           });
           // 覆盖写入：物理清除可能存在的 deleted 软删标记
@@ -238,7 +250,7 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
             });
           }
         });
-        addNovel({ ...sn, chapters, chapterCount: chapters.length, fileFormat: sn.fileFormat as "txt" | "epub" });
+        addNovel({ ...sn, contentHash: sn.contentHash ?? undefined, chapters, chapterCount: chapters.length, fileFormat: sn.fileFormat as "txt" | "epub" });
       }
     } catch (e) { console.error("syncJoinedNovels:", e); }
   }, [addNovel]);
