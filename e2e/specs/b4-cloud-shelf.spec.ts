@@ -791,8 +791,9 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
 // 所以"哨兵落对了但 `type` 丢了"这一种形状在数据层一切正常、在界面上三张卡一张都不剩
 // ——坑 137（立判据先问它读哪个观测量）在浏览器层的版本。
 //
-// 这一档判不到的（如实点名）：**墓碑下发**只在 jsdom 判过（`cloud-cell.test.ts`＋`useNotes-internals`），
-// 这里没删笔记那一腿；真云上的并发写、真云端到端仍未量（§45.7）。
+// 这一档**过去**判不到的（现已结清）：**墓碑下发**原先只在 jsdom 判过（`cloud-cell.test.ts`＋`useNotes-internals`），
+// 这一档没那条腿——10-10 由 **BC26** 补上（云上那条带墓碑 ⇒ 真页面上本机那一行跟着软删，读回库而不是看话术）。
+// 仍未量（点名）：真云上的并发写、真云端到端的墓碑跨设备（§45.7／本轮后台架那一趟）。
 // ─────────────────────────────────────────────────────────────────────────────
 
 const CELL_BODY = miniNovel("CELL_BODY");
@@ -915,4 +916,120 @@ test.describe("二期：笔记／摘要整叠在真页面上出去与回来（�
     expect(typeof items[0].chapterIndex, "章要用序号带过去，两边各自换算").toBe("number");
     expect(row.updated_at, "行上那把＝叠里最新一条的设备时刻，不是『现在』").toBeTruthy();
   });
+
+  /**
+   * BC26＝㉝③ 那一格在**浏览器层**的凭据（这一档原先自认没判：见上面 §45 那段末尾那句"墓碑下发只在 jsdom 判过"）。
+   *
+   * 量的是"另一台"：本机库里有两条笔记（裸 IndexedDB 种的——界面上没有一只旋钮能把一条笔记摆成
+   * "云上已经删了、本机还活着"那一形），云上那一格里一条带墓碑、一条比本机旧。点「读取云端书库」之后：
+   * ①回执点名"1 条跟着云上删掉"②**读回本机那一行**真带 `deleted`（不看界面话术）
+   * ③没带墓碑那条**正文一个字没被盖**（它的戳比本机旧 ⇒ 走 `kept` 那一支）且仍没有 `deleted`
+   * ④下云那一发的查询串里不许出现 `deleted=is.false`（出现就是"把云上删掉的那条当没有"，下一次整叠推回去会复活）。
+   *
+   * ③④是 ①②的**正向对照臂**（坑 155）：读取路径要是压根没跑，①②会因为"什么都没发生"而假绿不了——
+   * 但少了③④这一对，"合并腿整条没被调用"与"墓碑那一支单独坏了"两种坏法就分不开。
+   */
+  test("BC26：云上那条带墓碑 → 本机这一条跟着软删（㉝③ 在真页面上，另一台删的）", async ({ page }) => {
+    test.setTimeout(120_000);
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: CELL_HASH, title: CELL_TITLE, file_name: CELL_FILE, body: CELL_BODY })],
+    });
+    const LOCAL_MOM = CELL_MOM - 60_000;
+    cloud.cloud.putData({
+      owner_id: CLOUD_ACCOUNT_SUB,
+      kind: "notes",
+      key: CELL_HASH,
+      updated_at: new Date(CELL_MOM).toISOString(),
+      json: {
+        v: 1,
+        items: [
+          // 云上这条已被本人删掉：戳比本机新 ⇒ 逐条 LWW 赢家是云端那一枚墓碑
+          { id: "bc26-dead", chapterIndex: null, chapterTitle: "全书", content: "云上删掉的那条", source: "user", sourceLabel: "", createdAt: LOCAL_MOM - 3000, updatedAt: CELL_MOM - 3000, deleted: CELL_MOM },
+          // 同格里这条活着，但戳比本机旧 ⇒ 本机赢，一个字不许动（对照臂）
+          { id: "bc26-alive", chapterIndex: null, chapterTitle: "全书", content: "云上那条更旧的正文", source: "user", sourceLabel: "", createdAt: LOCAL_MOM - 9000, updatedAt: CELL_MOM - 90_000 },
+        ],
+      },
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile(CELL_FILE, CELL_BODY)]);
+    await expect(shelfTitle(page, CELL_TITLE)).toBeVisible();
+    await expect(page.getByText(/云端已有《整叠这本》这一本，没重传/)).toBeVisible({ timeout: 30_000 });
+
+    await seedTwoLocalNotes(page, LOCAL_MOM);
+
+    await scanBtn(page).click();
+    await expect(page.getByText(/1 条跟着云上删掉/)).toBeVisible({ timeout: 30_000 });
+
+    await expect
+      .poll(() => readLocalNote(page, "bc26-dead"), { timeout: 20_000, message: "本机那一行要真落下墓碑那一格" })
+      .toMatchObject({ deletedIsNumber: true, content: "云上删掉的那条" });
+    await expect
+      .poll(() => readLocalNote(page, "bc26-alive"), { timeout: 20_000, message: "对照那条：读取路径是活的，正文字一个字都不许被盖" })
+      .toMatchObject({ deletedIsNumber: false, content: "本机自己写的那条" });
+
+    const gets = kindGets(cloud, "notes");
+    expect(gets.length, "笔记那一格必须真列过一遍").toBeGreaterThan(0);
+    expect(gets.some((h) => h.url.includes("deleted=is.false")), "下云把软删的那条过滤掉＝删掉的笔记下一次整叠推回来会复活").toBe(false);
+  });
 });
+
+/**
+ * 往本机库里种两条挂在《整叠这本》名下的笔记（`chapterId` 用笔记那一类的"不挂章"哨兵）。
+ * 不许空转：`novels` 里必须已有那本（指纹落住了），而 `notes` 里这两个 id 本来必须不存在——
+ * 已经存在就说明上一趟残留或种重了，那这条判据会恒过。
+ */
+async function seedTwoLocalNotes(page: Page, mom: number): Promise<void> {
+  await page.evaluate(
+    ({ db, novelId, mom }) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const idb = open.result;
+          const tx = idb.transaction(["novels", "notes"], "readwrite");
+          tx.onerror = () => reject(new Error(`种笔记失败：${String(tx.error)}`));
+          const books = tx.objectStore("novels").get(novelId);
+          books.onsuccess = () => {
+            if (!books.result) { reject(new Error(`库里没有那本（novelId＝${novelId}），这一台压根挂不上笔记`)); return; }
+            const store = tx.objectStore("notes");
+            const dead = store.get("bc26-dead");
+            const alive = store.get("bc26-alive");
+            dead.onsuccess = () => {
+              if (dead.result) { reject(new Error("本机已经有 bc26-dead 那一条，这台不干净")); return; }
+              alive.onsuccess = () => {
+                if (alive.result) { reject(new Error("本机已经有 bc26-alive 那一条，这台不干净")); return; }
+                for (const [id, content] of [["bc26-dead", "云上删掉的那条"], ["bc26-alive", "本机自己写的那条"]] as const) {
+                  store.put({ id, novelId, chapterId: "__book__", chapterTitle: "", content, source: "user", sourceLabel: "", createdAt: mom - 3000, updatedAt: mom });
+                }
+              };
+            };
+          };
+          tx.oncomplete = () => resolve();
+        };
+      }),
+    { db: `ai-novel-reader-${USER}`, novelId: CELL_HASH, mom },
+  );
+}
+
+/** 读回本机那一行的两个观测量（`deleted` 在不在＝㉝③ 落没落住；`content`＝有没有被盖） */
+async function readLocalNote(page: Page, id: string): Promise<{ deletedIsNumber: boolean; content: string }> {
+  return page.evaluate(
+    ({ db, id }) =>
+      new Promise<{ deletedIsNumber: boolean; content: string }>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const tx = open.result.transaction("notes", "readonly");
+          const got = tx.objectStore("notes").get(id);
+          got.onerror = () => reject(new Error(`读不到笔记 ${id}`));
+          got.onsuccess = () => {
+            const rec = got.result as Record<string, unknown> | undefined;
+            if (!rec) { reject(new Error(`本机库里没有笔记 ${id}：那两条压根没种进去`)); return; }
+            resolve({ deletedIsNumber: typeof rec.deleted === "number", content: String(rec.content ?? "") });
+          };
+        };
+      }),
+    { db: `ai-novel-reader-${USER}`, id },
+  );
+}
