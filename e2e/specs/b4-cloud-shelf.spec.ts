@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { stubBackend, idleTtsStatus, type Backend } from "../fixtures/backend";
 import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT, CLOUD_ACCOUNT_SUB, fakeBook, type CloudStub } from "../fixtures/cloud";
+import { mapFixture, mapPlace } from "../fixtures/map";
 import { openApp, sel } from "../pages/app";
 import { openSettings, leaveSettings, openSummaryPanel } from "../pages/settings";
 import { panel } from "../pages/panel";
@@ -1033,3 +1034,232 @@ async function readLocalNote(page: Page, id: string): Promise<{ deletedIsNumber:
     { db: `ai-novel-reader-${USER}`, id },
   );
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 三期＝地图那一叠（口径甲，制作人 2026-10-10 深夜「按照甲」，文档 §57）在真页面上的两条。
+//
+// jsdom 那一档（`src/cloud/__tests__/cloud-stack.test.ts`）判的是编排手本身；这一档多判的只有两件事，
+// 而那两件事天生只能在浏览器里判：
+// 1. **取回来的那一叠真画在屏幕上**——`pullCloudStacks` 写的是库，而面板画的是组件 state 里那一份
+//    （`BookTab.tsx` 的地图 effect 读 `loadMap`）。写腿落对了、面板没重读，症状是"数据在库里而读者看见的还是旧图"，
+//    那是坑 93／161 那一族（界面到不了的那只手没牙）在浏览器层的形状。
+// 2. **甲那句"换掉的还留着"读者看得见、那颗按钮按得动**——`superseded` 留在库里不等于在界面上，
+//    而"一键换回"要真把那一发推上云（只在 jsdom 判过的话，挂错父面、少传 props、忘了重画都抓不到）。
+//
+// 仍未判（点名）：图谱那一叠（同一只手换个类，`cloud-stack.test.ts` 有臂）；**生成**地图／图谱之后那一发
+// 上云只在静态清单与 jsdom 判过（浏览器层要真厂商或假厂商端点，代价另计）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+const STACK_BODY = miniNovel("STACK_BODY");
+const STACK_HASH = createHash("sha256").update(Buffer.from(STACK_BODY, "utf8")).digest("hex");
+const STACK_TITLE = "整叠地图这本";
+const STACK_FILE = "整叠地图这本.txt";
+/** 本机那叠是五分钟前画的、云上那叠是刚刚 ⇒ 整叠换的赢家是云上那份（写反方向就红在这里） */
+const STACK_LOCAL_MOM = Date.now() - 5 * 60_000;
+const STACK_CLOUD_MOM = Date.now() + 60_000;
+/**
+ * 两份各带一枚只有自己能认出来的地名。**判"画的是哪一份"只看图上有没有那个地名**，不看回执话术——
+ * 回执与图不一致（面板没重读库）正是这一档要抓的那一格。
+ */
+const LOCAL_MAP = mapFixture([mapPlace("p1", "本机大陆", 1, "", 500, 500), mapPlace("p-local", "本机那座城", 2, "p1", 700, 400)]);
+const CLOUD_MAP = mapFixture([mapPlace("p1", "云上大陆", 1, "", 500, 500), mapPlace("p-cloud", "云上那座城", 2, "p1", 300, 400)]);
+
+/** 那一叠在本机那一行上的样子：画的那份＋留着的那份＋它是怎么没的 */
+interface LocalMapState {
+  dataNames: string;
+  supersededNames: string;
+  supersededFrom: string;
+  deletedIsNumber: boolean;
+}
+
+/**
+ * 往本机库里种那一叠地图（裸 IndexedDB——界面上没有任何旋钮能把一叠地图摆成"云上已经有一份更新的"）。
+ * 不许空转：`novels` 里必须已有那本（指纹落住了），而 `maps` 里那一行本来必须不存在——
+ * 已经存在就说明上一趟残留或种重了，那这一条会恒过。
+ */
+async function seedLocalMap(page: Page, data: unknown, updatedAt: number): Promise<void> {
+  await page.evaluate(
+    ({ db, novelId, data, updatedAt }) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const idb = open.result;
+          const tx = idb.transaction(["novels", "maps"], "readwrite");
+          tx.onerror = () => reject(new Error(`种地图失败：${String(tx.error)}`));
+          const book = tx.objectStore("novels").get(novelId);
+          book.onsuccess = () => {
+            if (!book.result) { reject(new Error(`库里没有那本（novelId＝${novelId}）：指纹没落住，这一台挂不上任何一叠`)); return; }
+            const store = tx.objectStore("maps");
+            const had = store.get(novelId);
+            had.onsuccess = () => {
+              if (had.result) { reject(new Error("本机已经有那一叠地图，这台不干净")); return; }
+              store.put({ id: novelId, novelId, data, createdAt: updatedAt - 1000, updatedAt });
+            };
+          };
+          tx.oncomplete = () => resolve();
+        };
+      }),
+    { db: `ai-novel-reader-${USER}`, novelId: STACK_HASH, data, updatedAt },
+  );
+}
+
+/** 读回本机那一行地图的三个观测量：画的那份、留着的那份、那份是怎么没的 */
+async function readLocalMap(page: Page): Promise<LocalMapState> {
+  return page.evaluate(
+    ({ db, novelId }) =>
+      new Promise<LocalMapState>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const tx = open.result.transaction("maps", "readonly");
+          const got = tx.objectStore("maps").get(novelId);
+          got.onerror = () => reject(new Error(`读不到地图那一行 ${novelId}`));
+          got.onsuccess = () => {
+            const rec = got.result as Record<string, unknown> | undefined;
+            if (!rec) { reject(new Error("本机库里没有那一行地图：下云那一下压根没落")); return; }
+            const names = (d: unknown): string => {
+              const places = (d as { places?: { name?: string }[] } | undefined)?.places ?? [];
+              return places.map((p) => String(p?.name ?? "")).join(",");
+            };
+            const back = rec.superseded as { data?: unknown; from?: unknown } | undefined;
+            resolve({
+              dataNames: names(rec.data),
+              supersededNames: back ? names(back.data) : "",
+              supersededFrom: String(back?.from ?? ""),
+              deletedIsNumber: typeof rec.deleted === "number",
+            });
+          };
+        };
+      }),
+    { db: `ai-novel-reader-${USER}`, novelId: STACK_HASH },
+  );
+}
+
+/**
+ * 展开「全书分析 → 小说地图」，返回注入的那张 SVG 上画出来的**地名**（`<text>` 正文串起来）。
+ *
+ * 三个不显然的地方：
+ * 1. 只认 `<text>` 里的正文，不认 `g[data-id]`。那张图是先过 `sanitizeSvg` 再用
+ *    `dangerouslySetInnerHTML` 注进去的（`NovelMapSection.tsx:386`），而「属性活得过消毒器」这件事
+ *    浏览器层从没判过——G4 特意绕开图上热区走大图里的下拉，给的理由就是"产品自己都不信那个热区"
+ *    （`e2e/specs/g-narrow.spec.ts:149`）。地名是 `escapeXml` 拼进元素正文的，
+ *    `sanitize-svg-whitelist.test.ts:193` 实测「西夏」活得下来，所以这一层有凭据。
+ * 2. 那颗标题是**开关**不是"展开"（`BookTab.tsx:208`：`setBookSub(bookSub === "map" ? null : "map")`），
+ *    而展开区是条件渲染的。这条 helper 在一趟用例里会被调两次（换进来一次、换回来一次），
+ *    闭着眼睛点第二下就把它关上了 ⇒ 先看图上有没有东西，没有才点。
+ * 3. 顶级地点在图上不画圆点（`renderMap.ts:258` 只画 `level > topLevel`），所以这里只会看到二级那一枚
+ *    ——两份样本的二级地名各带一个只有自己能认出来的后缀，够分「画的是哪一份」。
+ */
+async function mapPlacesOnScreen(page: Page): Promise<string> {
+  await panel.tab(page, "全书分析").click();
+  const header = panel.button(page, /^小说地图/);
+  await expect(header).toBeVisible({ timeout: 20_000 });
+  // 面板里 lucide 图标也是 svg，注入的那张是唯一不带 class 的（同 C4 的筛法）
+  const svg = panel.root(page).locator("div.h-48.overflow-hidden svg[viewBox]:not([class])");
+  if ((await svg.count()) === 0) await header.click();
+  await expect(svg).toHaveCount(1, { timeout: 20_000 });
+  return svg.first().evaluate((el) => [...el.querySelectorAll("text")]
+    .map((t) => t.textContent?.trim() ?? "")
+    .join("|"));
+}
+
+test.describe("三期：地图那一叠整叠换掉与一键换回在真页面上（甲）", () => {
+  test("BC27：云上那叠更新 ⇒ 画的是云上那份、那句『被换掉了』看得见、按『换回那一份』真换回来并真推上云", async ({ page }) => {
+    test.setTimeout(150_000);
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: STACK_HASH, title: STACK_TITLE, file_name: STACK_FILE, body: STACK_BODY })],
+    });
+    cloud.cloud.putData({
+      owner_id: CLOUD_ACCOUNT_SUB,
+      kind: "maps",
+      key: STACK_HASH,
+      updated_at: new Date(STACK_CLOUD_MOM).toISOString(),
+      json: { v: 1, data: CLOUD_MAP, updatedAt: STACK_CLOUD_MOM },
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile(STACK_FILE, STACK_BODY)]);
+    await expect(shelfTitle(page, STACK_TITLE)).toBeVisible();
+    await expect(page.getByText(/云端已有《整叠地图这本》这一本，没重传/)).toBeVisible({ timeout: 30_000 });
+
+    await seedLocalMap(page, LOCAL_MAP, STACK_LOCAL_MOM);
+
+    await scanBtn(page).click();
+    // 回执那句人话（甲要的是"不许静默"的第一半）：整叠换掉那一记要报名字，不许混在"落回 N 叠"里
+    await expect(page.getByText(/整叠换掉 1 叠/)).toBeVisible({ timeout: 30_000 });
+    await expect
+      .poll(() => readLocalMap(page), { timeout: 20_000, message: "本机那一行：换进来的是云上那份，被换掉那份也得还在" })
+      .toMatchObject({
+        dataNames: "云上大陆,云上那座城",
+        supersededNames: "本机大陆,本机那座城",
+        supersededFrom: "cloud",
+        deletedIsNumber: false,
+      });
+
+    // 屏幕上画的是**云上**那枚地名：库里换了而面板没重读＝这一句红，而那正是坑 93 那一族
+    await openShelfBook(page, STACK_TITLE);
+    await openSummaryPanel(page);
+    await expect(mapPlacesOnScreen(page)).resolves.toContain("云上那座城");
+
+    const notice = panel.root(page).locator("[data-testid=\"cloud-stack-notice\"]");
+    await expect(notice).toBeVisible({ timeout: 20_000 });
+    await expect(notice).toContainText("被另一台那份换掉了");
+
+    await panel.button(page, "换回之前的地图").click();
+    // 换回来算这台在这一刻的一个决定：那叠的时刻刷成"现在"再推上去（不刷＝下一轮取回又被对面换掉）
+    await expect
+      .poll(() => readLocalMap(page), { timeout: 20_000, message: "按下去之后本机那一行要真换回来，刚才在用那份也留着" })
+      .toMatchObject({ dataNames: "本机大陆,本机那座城", supersededNames: "云上大陆,云上那座城", supersededFrom: "back" });
+    await expect(mapPlacesOnScreen(page)).resolves.toContain("本机那座城");
+    await expect(notice).toContainText("换回来过");
+
+    // 云上那一格真被这一发换回来了（只看库里那份不算数：对面那台读的是那一格）
+    await expect
+      .poll(() => {
+        const row = kindRows(cloud, "maps")[0];
+        const places = (row?.json as { data?: { places?: { id?: string }[] } } | undefined)?.data?.places ?? [];
+        return `${String(row?.key ?? "")}|${places.map((p) => String(p?.id ?? "")).join(",")}`;
+      }, { timeout: 20_000, message: "换回那一发要真打出去：云上那一格装的得是本机这一份" })
+      .toBe(`${STACK_HASH}|p1,p-local`);
+  });
+
+  test("BC28：界面上删掉那一叠 ⇒ 假云那一行翻成软删（㉝③ 在地图这一类上，key＝指纹、内容不抹）", async ({ page }) => {
+    test.setTimeout(150_000);
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: STACK_HASH, title: STACK_TITLE, file_name: STACK_FILE, body: STACK_BODY })],
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile(STACK_FILE, STACK_BODY)]);
+    await expect(page.getByText(/云端已有《整叠地图这本》这一本，没重传/)).toBeVisible({ timeout: 30_000 });
+    await seedLocalMap(page, LOCAL_MAP, STACK_LOCAL_MOM);
+
+    await openShelfBook(page, STACK_TITLE);
+    await openSummaryPanel(page);
+    await panel.button(page, /数据管理/).click();
+    // 「小说地图」那一行右边那枚只有图标的删除按钮（同 `DataMgr-rows` jsdom 那一档：按行取兄弟按钮）
+    page.on("dialog", (d) => void d.accept());
+    await panel.root(page)
+      .locator("div.max-h-32")
+      .getByText("小说地图", { exact: true })
+      .locator("xpath=following-sibling::button[1]")
+      .click();
+
+    // 回书架＝面板卸载：那一发不该等满 8 秒防抖（同 BC25 那半句理由）
+    await backToShelf(page);
+    await expect
+      .poll(() => kindRows(cloud, "maps").length, { timeout: 20_000, message: "重列假云那张表才算落住（返回值说了不算）" })
+      .toBe(1);
+    const row = kindRows(cloud, "maps")[0];
+    expect(row.key, "key 必须是内容指纹：本机 novelId 换台设备就变").toBe(STACK_HASH);
+    expect(row.deleted, "整叠删要写成**云上那一行的软删**——那一格不消失，只翻那一枚").toBe(true);
+    const json = row.json as { v?: number; data?: unknown; deleted?: number };
+    expect(typeof json.deleted, "叠内那一枚第二把戳也要带上（对面按它落软删）").toBe("number");
+    expect(json.data, "删的是那一行，不是把整格抹成没有内容").toBeTruthy();
+
+    await expect
+      .poll(() => readLocalMap(page), { timeout: 20_000, message: "本机那一行还是软删那一枚，不许被物理抹" })
+      .toMatchObject({ deletedIsNumber: true, dataNames: "本机大陆,本机那座城" });
+  });
+});

@@ -9,7 +9,9 @@
  * 三格最容易写错的都在这里各有一支臂：
  * - 云端水位**更新**时必须删得掉（对照臂：只留不删＝这条判据没牙，而且从没开过云的人盘上永远堆着墓碑）；
  * - 没有云端水位（这本这一类压根没推过）＝云端没这一份，按老规矩走；
- * - 这一道**只挂 notes／summaries**：maps／graphs 三期才接云端，现在挂上去＝它们的墓碑永远删不掉。
+ * - 这一道挂**四枚类**：notes／summaries 是二期，maps／graphs 是三期（2026-10-10 深夜接上云端，
+ *   `cloud/marks.ts` 那四枚 kind 与 GC 那两行跟着换锚——**旧口径"只挂两枚、地图的墓碑按年龄抹"已经作废**，
+ *   它的理由是"还没接云端"，那半句话今天不成立了）。
  */
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach } from "vitest";
@@ -86,17 +88,52 @@ describe("判据 T1｜云端那份副本没见过这条删除 ⇒ 墓碑留着�
   });
 });
 
-describe("判据 T2｜这一道只挂在笔记／摘要上（三期才轮到地图／图谱）", () => {
-  it("图谱那一本写了云端水位也不受影响（写错了就是地图的墓碑永远删不掉）", async () => {
-    const db = getUserDB();
-    await db.graphs.put({
-      id: "g-old", novelId: NOVEL, data: "{}", createdAt: OLD - DAY, updatedAt: OLD, deleted: OLD,
+describe("判据 T2｜地图／图谱接上云端之后，这一道也挂在它们上（三期，2026-10-10 深夜换锚）", () => {
+  /** 那一叠一行：`data` 是整叠，`deleted` 是墓碑，`updatedAt` 是它自己的那把设备戳 */
+  async function putStack(table: "maps" | "graphs", id: string, updatedAt: number, deleted?: number) {
+    await getUserDB()[table].put({
+      id, novelId: NOVEL, data: { places: [] }, createdAt: updatedAt - DAY, updatedAt, ...(deleted ? { deleted } : {}),
     } as never);
+  }
+  const mapRow = (id: string) => getUserDB().maps.get(id);
+
+  it("图谱：云端水位比这枚墓碑**更旧**＝这次删除还没上云 → 留着（抹掉它就等于让删掉的图从云上复活）", async () => {
+    await putStack("graphs", "g-old", OLD, OLD);
     setBackendWatermark(OLD + 1000);
-    // 摆的那枚水位要摆在**会拦下删除**那一侧（比墓碑更旧）：刀 J16 第一版把它摆成更新（`OLD + DAY`），
-    // 于是"挂上这一道"与"没挂"给出的读数一模一样＝判据恒真、刀打不出红（我自己的桩方向写反，不是产品少牙）
     localStorage.setItem(userKey("novel-reader-cloud-cell-v1"), JSON.stringify({ graphs: { [NOVEL]: OLD - 1000 } }));
     await cleanupDeletedRecords();
-    expect(await graphRow("g-old")).toBeUndefined();
+    expect(await graphRow("g-old")).toBeTruthy();
+  });
+
+  it("地图：同一道闸**各挂各的**（GC 那两行是同一段的两支，少一支只有另一支会红，所以两类都得单独摆一次）", async () => {
+    await putStack("maps", "m-old", OLD, OLD);
+    setBackendWatermark(OLD + 1000);
+    markCellSynced("maps", NOVEL, OLD - 1000);
+    await cleanupDeletedRecords();
+    expect(await mapRow("m-old")).toBeTruthy();
+  });
+
+  it("地图：云端水位比这枚墓碑**更新**＝云上那一格已经带着这次删除 → 抹得掉（对照臂，不绿＝只留不删，判据没牙）", async () => {
+    await putStack("maps", "m-seen", OLD, OLD);
+    setBackendWatermark(OLD + 1000);
+    markCellSynced("maps", NOVEL, OLD + DAY);
+    await cleanupDeletedRecords();
+    expect(await mapRow("m-seen")).toBeUndefined();
+  });
+
+  it("地图：这台**从没推过**那一叠＝没有云端水位，按老规矩照删（没开云的读者不该永远堆着墓碑）", async () => {
+    await putStack("maps", "m-never", OLD, OLD);
+    setBackendWatermark(OLD + 1000);
+    expect(cloudCellMarkOf("maps", NOVEL)).toBeUndefined();
+    await cleanupDeletedRecords();
+    expect(await mapRow("m-never")).toBeUndefined();
+  });
+
+  it("地图：后端那一份还没推过 ⇒ 一样留着（云端这一道是**多**一道闸，不是把原来那道换掉）", async () => {
+    await putStack("maps", "m-back", OLD, OLD);
+    setBackendWatermark(OLD - 1000);
+    markCellSynced("maps", NOVEL, OLD + DAY);
+    await cleanupDeletedRecords();
+    expect(await mapRow("m-back")).toBeTruthy();
   });
 });

@@ -81,6 +81,20 @@ export interface RAGCacheRecord {
   extraData?: string;     // JSON 序列化的附加数据（TF-IDF 存 idfMap）
 }
 
+/**
+ * 被整叠换掉的那一份（三期口径甲，制作人 2026-10-10 深夜「按照甲」）。
+ * 云上那一叠比本机这叠新 ⇒ 整叠换，但换掉的这份**不许静默没了**：留在这里，界面上读得到、能换回来。
+ * `from` 说清这份是怎么没的：`cloud`＝被另一台那份换掉；`back`＝刚才手动换回来，被顶掉的是云上那一份。
+ */
+export interface SupersededStack {
+  data: unknown;
+  updatedAt: number;
+  deleted?: number;
+  /** 这台把它换掉的时刻（界面上那句"（那台写的时刻 …）"读的是 `updatedAt`，不是这一格） */
+  replacedAt: number;
+  from: "cloud" | "back";
+}
+
 export interface MapRecord {
   id: string;           // novelId
   novelId: string;
@@ -88,6 +102,7 @@ export interface MapRecord {
   createdAt: number;
   updatedAt: number;
   deleted?: number;
+  superseded?: SupersededStack;
 }
 
 export interface GraphRecord {
@@ -97,6 +112,7 @@ export interface GraphRecord {
   createdAt: number;
   updatedAt: number;
   deleted?: number;
+  superseded?: SupersededStack;
 }
 
 /**

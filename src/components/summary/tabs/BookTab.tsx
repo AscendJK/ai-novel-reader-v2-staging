@@ -9,6 +9,7 @@ import { SubItem } from "../shared/SubItem";
 import { MiniCard } from "../shared/MiniCard";
 import { NovelMapSection } from "../shared/NovelMapSection";
 import { CharacterGraphSection } from "../shared/CharacterGraphSection";
+import { CloudStackNotice } from "../shared/CloudStackNotice";
 import type { SummaryItem } from "@/stores/summary-store";
 import type { GraphData } from "@/hooks/useSummarizer";
 import type { MapData } from "@/agents/types";
@@ -64,6 +65,11 @@ interface BookTabProps {
   /** 地图数据变化回调（同步到 SummaryPanel） */
   onMapDataChange?: (data: MapData | null) => void;
   /**
+   * 把图谱那一叠重新从库里读一遍（三期甲：按「换回那一份」之后要重画。
+   * 图谱的数据在 SummaryPanel 的 state 里，这一只 Tab 只有 props，所以重挂的手得从上面伸下来。）
+   */
+  onReloadGraph?: () => void;
+  /**
    * 从云上取回来、但**在本机挂不上任何一章**的那几条章节总结（口径丁的兜底出口）。
    * 它们既不在「本章分析」（那栏只找当前章）也不在「全书总览」那三组里（只按 `type` 收），
    * 不给这一张卡就落在库里谁也看不见。
@@ -98,6 +104,7 @@ export function BookTab({
   onGenerateMap,
   onRegenerateMap,
   onMapDataChange,
+  onReloadGraph,
   unanchoredSummaries = [],
   onRemoveUnanchored,
 }: BookTabProps) {
@@ -105,6 +112,8 @@ export function BookTab({
   const [mapData, setMapData] = useState<MapData | null>(null);
   const [mapUpdatedAt, setMapUpdatedAt] = useState<number | undefined>();
   const [loadingMap, setLoadingMap] = useState(true);
+  // 按了「换回那一份」要把那一叠重新读一遍：库里的行已经换了，而画的是 state 里那一份
+  const [mapReloadTick, setMapReloadTick] = useState(0);
 
   // 从 IndexedDB 加载地图数据
   useEffect(() => {
@@ -132,7 +141,7 @@ export function BookTab({
     };
     load();
     return () => { cancelled = true; };
-  }, [novelId, onMapDataChange]);
+  }, [novelId, onMapDataChange, mapReloadTick]);
 
   return (
     <div className="px-2.5 pt-2 pb-2 space-y-1">
@@ -174,6 +183,9 @@ export function BookTab({
         onGenerate={onGenerateGraph}
         onRegenerate={onRegenerateGraph}
       />
+
+      {/* 三期甲：这台的关系图被云上那叠整叠换掉时，这一行话要看得见、换掉的份要能一键换回 */}
+      <CloudStackNotice novelId={novelId} kind="graphs" onRestored={onReloadGraph} />
 
       {/* 全书总览 */}
       <SubItem
@@ -223,6 +235,9 @@ export function BookTab({
           }
         }}
       />
+
+      {/* 三期甲：这台的地图被云上那叠整叠换掉时的提示（换回来的那只按钮重跑上面那个 effect） */}
+      <CloudStackNotice novelId={novelId} kind="maps" onRestored={() => setMapReloadTick((t) => t + 1)} />
 
       {/* 口径丁的兜底出口：从云上取回来、在这一台挂不上任何一章的那几条章节总结。
           它们既进不了「本章分析」（那一栏只找当前章）也进不了上面那三组（只按 `type` 收），

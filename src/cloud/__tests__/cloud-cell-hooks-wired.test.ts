@@ -56,7 +56,10 @@ describe("二期那八处写库点都在册（少一处就红）", () => {
 
   it("摘掉发射手不许把闸也摘掉：那扇门的闸还在原处", () => {
     const rel = "hooks/useCloudCellSync.ts";
-    expect(countIn(rel, /if \(cfg\.enabled !== true\) return;/)).toBe(1);
+    // 闸的枚数由 1 涨到 **2**：三期（地图／图谱）按同一形状另开了一扇门 `scheduleStackPushGated`，
+    // 两只**故意不共用**（`cloud-enable-gate.test.ts` 那句"共用一只等于让新出口绕过判据"）。
+    // 这里点名数两枚，是为了"新写的第三扇门漏了闸"当场红，而不是让判据停在"≥1"那种松得上任何错都过。
+    expect(countIn(rel, /if \(cfg\.enabled !== true\) return;/)).toBe(2);
     expect(countIn(rel, /scheduleCellPush\(novelId, kind\)/)).toBe(1);
   });
 });

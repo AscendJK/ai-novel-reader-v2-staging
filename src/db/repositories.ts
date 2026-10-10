@@ -635,8 +635,8 @@ function getLastPushTime(): number {
  *   保留到推送成功后的下一轮 GC。updatedAt 缺失的记录同样保留——增量同步
  *   用 where("updatedAt") 查询，缺失字段从未被收集推送过。
  *   chapters 不参与同步（无 updatedAt 字段），不做此校验。
- * @param cloudMarkOf 二期（笔记／摘要）那一朵云的水位：**两个副本都得见过这条删除才许物理抹**。
- *   只给 notes 与 summaries 传（ maps/graphs 还没接云端，传了会把它们的墓碑永久留在盘上）。
+ * @param cloudMarkOf 云端（二期笔记／摘要＋三期地图／图谱）那一朵云的水位：**两个副本都得见过这条删除才许物理抹**。
+ *   四张参与云端的表都传；`chapters` 没接云端，不传。
  *   水位 `undefined`＝这本这一类从没往云上推过 ⇒ 云端没有它的一份副本，没有东西能复活它，按老规矩走。
  */
 async function collectExpired<T extends { id: string; deleted?: number; updatedAt?: number }>(
@@ -683,11 +683,16 @@ async function doCleanupDeletedRecords() {
   } catch { return; } // 未登录时无用户库，跳过
   const cutoff = Date.now() - GC_MAX_AGE_MS;
   const lastPushTime = getLastPushTime();
-  // 二期云端水位：一次读整份，逐条按 (类, 这本) 查（`cloud/marks.ts` 在推／取成功时盖章）。
-  // 只给 notes 与 summaries 挂这一道：maps／graphs 还没接云端，挂上去＝它们的墓碑永远删不掉（白占盘）
+  // 云端水位：一次读整份，逐条按 (类, 这本) 查（`cloud/marks.ts` 在推／取成功时盖章）。
+  // 四枚都挂：notes／summaries 是二期，maps／graphs 是三期——**接上云端的那一刻起就必须挂**，
+  // 否则有这个现场：这台删掉地图、云开关关着三十天 → 墓碑被 GC 物理抹掉 → 之后开云第一次取回，
+  // 云上那格还活着 ⇒ **删掉的地图在这台复活**（制作人拍二期形状时点名的就是这一格，换了类不换病）。
+  // 从没推过云的那些本子水位是 `undefined` ⇒ 按老规矩走，墓碑不会被永久留在盘上。
   const cloudMarks = cloudCellMarks();
   const cloudNoteMark = (rec: { novelId: string }) => cloudMarks.notes?.[rec.novelId];
   const cloudSummaryMark = (rec: { novelId: string }) => cloudMarks.summaries?.[rec.novelId];
+  const cloudGraphMark = (rec: { novelId: string }) => cloudMarks.graphs?.[rec.novelId];
+  const cloudMapMark = (rec: { novelId: string }) => cloudMarks.maps?.[rec.novelId];
   try {
     // 分批收集（游标流式，不一次性加载全表到内存）
     // 其余四表要求 tombstone 已推送（updatedAt < lastPushTime）才物理删除；
@@ -697,8 +702,8 @@ async function doCleanupDeletedRecords() {
       collectExpired(db.chapters, cutoff),
       collectExpired(db.summaries, cutoff, lastPushTime, cloudSummaryMark),
       collectExpired(db.notes, cutoff, lastPushTime, cloudNoteMark),
-      collectExpired(db.graphs, cutoff, lastPushTime),
-      collectExpired(db.maps, cutoff, lastPushTime),
+      collectExpired(db.graphs, cutoff, lastPushTime, cloudGraphMark),
+      collectExpired(db.maps, cutoff, lastPushTime, cloudMapMark),
     ]);
     let cCount = 0, sCount = 0, nCount = 0, gCount = 0, mCount = 0;
 

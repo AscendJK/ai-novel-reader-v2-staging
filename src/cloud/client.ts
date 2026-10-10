@@ -536,6 +536,13 @@ export const CLOUD_PROGRESS_KIND: CloudDataKind = "progress";
  */
 export const CLOUD_NOTES_KIND = "notes" as const satisfies CloudDataKind;
 export const CLOUD_SUMMARIES_KIND = "summaries" as const satisfies CloudDataKind;
+/**
+ * 三期那两类（制作人 2026-10-10 深夜拍「甲」）。形状与二期**不同**：那一叠是**一个对象**（整本书一张地图／
+ * 一张图谱），不是一叠可并的条目 ⇒ 一格装这一叠，冲突按**整叠换**，换掉那份在本机留一手并界面喊出来。
+ * 编排住在 `src/cloud/stack.ts`，不混进 `cell.ts`（那一层的每条规矩都建立在"条目有各自的戳"之上）。
+ */
+export const CLOUD_MAPS_KIND = "maps" as const satisfies CloudDataKind;
+export const CLOUD_GRAPHS_KIND = "graphs" as const satisfies CloudDataKind;
 
 /** 那一行的全部列。名字照表上的列名，不另造一套话（表里没有 `id`：主键是 `(owner_id, kind, key)`） */
 export interface CloudDataRow {

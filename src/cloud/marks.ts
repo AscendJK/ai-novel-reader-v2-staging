@@ -1,7 +1,7 @@
 /**
- * 云端那一格"这台推到了哪儿"的水位（二期，文档 §34 口径 ㉝③／§43.5）。
+ * 云端那一格"这台推到了哪儿"的水位（二期＋三期，文档 §34 口径 ㉝③／§43.5）。
  *
- * 为什么这一格必须**活得比进程久**：`cell.ts` 里那份 `lastSent` 只在内存，重启就空。
+ * 为什么这一格必须**活得比进程久**：`cell.ts`／`stack.ts` 里那份 `lastSent` 只在内存，重启就空。
  * 而物理删除墓碑的是 `repositories.ts` 那一只 GC——它只看后端同步的水位（`novel-reader-last-push-time`），
  * 于是有这个现场：云开关默认关着（⑩）三十天以上 → 那条删掉的笔记被 GC 物理抹掉 → 之后开了云第一次取回，
  * 云上那一叠还带着它 ⇒ **删掉的笔记在这台机器上复活**。制作人拍二期形状时点名的就是这一格。
@@ -12,10 +12,14 @@
  * **没盖过戳的那些本子不受影响**：这台从没往云上推过那一叠，云端压根没有它的一份副本，
  * 没有东西能复活它——按老规矩（只看后端水位）走。这一条不是省事，是要紧的：
  * 拿"必须有云端水位"当条件会把从没开过云的用户的墓碑永久留在盘上。
+ *
+ * 四枚 kind 共用同一份 localStorage：`maps`／`graphs` 是三期那一叠（整叠一个对象，水位＝那一行的 `updatedAt`；
+ * 二期是叠里最新的一条）。名字仍叫 `cell`——换成两张键会把"退出登录清账"那份名单拆成两处，
+ * 少清一处＝下一个人拿上一台的账判"已上云"，那是会丢数据的错法，不是命名问题。
  */
 import { userKey } from "@/lib/user-utils";
 
-export type CellMarkKind = "notes" | "summaries";
+export type CellMarkKind = "notes" | "summaries" | "maps" | "graphs";
 type CellMarks = Partial<Record<CellMarkKind, Record<string, number>>>;
 
 /** 用户专属（`userKey` 按登录名分格）；退出登录清账的名单在 `repositories.ts` 的 `deleteUserData` */

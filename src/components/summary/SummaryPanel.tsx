@@ -227,6 +227,15 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
     setCharacterGraphData(gd);
   };
 
+  // 三期甲：那一份图谱是从库里换回来的，而画的是这里 state 里那一份 ⇒ 重读一次库
+  const reloadGraph = useCallback(() => {
+    if (!currentNovel) return;
+    const id = currentNovel.id;
+    loadGraph(id).then((r) => {
+      if (useNovelStore.getState().currentNovel?.id === id) setCharacterGraphData(r.data);
+    });
+  }, [currentNovel?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // 这本书的活儿从"有"翻回"没有"的那一刻，把任务在后台写下的结果认回来。
   // 需要它是因为：折叠期间跑完的任务由任务自己落库，而重挂的面板是在它落库**之前**
   // 读的库（图谱/地图都存在组件 state 里，不像章节总结那样走 summaries 台账）。
@@ -425,6 +434,7 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
               onGenerateMap={generateMap}
               onRegenerateMap={regenerateMap}
               onMapDataChange={setMapData}
+              onReloadGraph={reloadGraph}
               unanchoredSummaries={unanchoredSummaries}
               onRemoveUnanchored={removeUnanchored}
             />

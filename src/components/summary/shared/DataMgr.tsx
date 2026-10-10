@@ -5,6 +5,7 @@
 
 import { getUserDB } from "@/db/database";
 import { deleteGraph, deleteMap } from "@/db/repositories";
+import { scheduleStackPushGated } from "@/hooks/useCloudCellSync";
 import { useSummaryStore } from "@/stores/summary-store";
 import { syncClient } from "@/sync/sync-client";
 import { Row } from "./Row";
@@ -60,6 +61,8 @@ export function DataMgr({
   const delGraph = async () => {
     if (!window.confirm("确认删除人物关系图谱？")) return;
     await deleteGraph(novelId);
+    // 软删那一枚戳也得让对面知道（㉝③）：不推的话另一台取回时比戳会把自己的旧图谱又发回来
+    void scheduleStackPushGated(novelId, "graphs");
     onDeleteGraph();
     syncClient.pushNow();
   };
@@ -68,6 +71,7 @@ export function DataMgr({
   const delMap = async () => {
     if (!window.confirm("确认删除小说地图？")) return;
     await deleteMap(novelId);
+    void scheduleStackPushGated(novelId, "maps");
     onDeleteMap();
     syncClient.pushNow();
   };

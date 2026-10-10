@@ -16,6 +16,7 @@ import { useEffect, useRef } from "react";
 import { useNovelStore } from "@/stores/novel-store";
 import { loadCloudConfig } from "@/cloud/auth";
 import { flushCellPush, scheduleCellPush, type CloudCellKind } from "@/cloud/cell";
+import { flushStackPush, scheduleStackPush, type CloudStackKind } from "@/cloud/stack";
 
 /** 总开关关着时，这一扇门后压根不会排上队（⑩／㉞） */
 export async function scheduleCellPushGated(novelId: string, kind: CloudCellKind): Promise<void> {
@@ -26,24 +27,38 @@ export async function scheduleCellPushGated(novelId: string, kind: CloudCellKind
 }
 
 /**
- * 挂在笔记／摘要那一面上：离开这一面或换到另一本书，把上一本欠着的那两叠立刻补发出去。
- * `flushCellPush` 只发已经排上队的（闸关着时手里压根没有计时器），所以不再判它一道闸。
+ * 三期（地图／图谱）那一扇门：与上面那只**分开写**是故意的——静态那条判据（`cloud-enable-gate.test.ts`）
+ * 按"每一处云端出口的上半段得有闸"扫，共用一只等于让新出口绕过判据。
+ */
+export async function scheduleStackPushGated(novelId: string, kind: CloudStackKind): Promise<void> {
+  if (!novelId) return;
+  const cfg = await loadCloudConfig();
+  if (cfg.enabled !== true) return;
+  scheduleStackPush(novelId, kind);
+}
+
+/**
+ * 挂在笔记／摘要与地图／图谱那两面上：离开这一面或换到另一本书，把上一本欠着的那几叠立刻补发出去。
+ * `flushCellPush`／`flushStackPush` 只发已经排上队的（闸关着时手里压根没有计时器），所以不再判它一道闸。
  */
 export function useCloudCellSync(): void {
   const novelId = useNovelStore((s) => s.currentNovel?.id ?? "");
   const prevId = useRef<string>("");
 
+  const flushAll = (id: string) => {
+    flushCellPush(id, "notes");
+    flushCellPush(id, "summaries");
+    flushStackPush(id, "maps");
+    flushStackPush(id, "graphs");
+  };
+
   useEffect(() => {
-    if (prevId.current && prevId.current !== novelId) {
-      flushCellPush(prevId.current, "notes");
-      flushCellPush(prevId.current, "summaries");
-    }
+    if (prevId.current && prevId.current !== novelId) flushAll(prevId.current);
     prevId.current = novelId;
   }, [novelId]);
 
   useEffect(() => () => {
     if (!prevId.current) return;
-    flushCellPush(prevId.current, "notes");
-    flushCellPush(prevId.current, "summaries");
+    flushAll(prevId.current);
   }, []);
 }

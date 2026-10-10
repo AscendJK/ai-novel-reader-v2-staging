@@ -13,7 +13,7 @@ import { TaskType } from "@/agents/types";
 import { runAgentTask as runAgentTaskPure, formatAPIError, type TaskStatusHooks } from "@/agents/runTask";
 import { getProvider } from "@/api/registry";
 import { saveSummary, saveMap, saveGraph, deleteMap, loadChapters, loadNovel } from "@/db/repositories";
-import { scheduleCellPushGated } from "@/hooks/useCloudCellSync";
+import { scheduleCellPushGated, scheduleStackPushGated } from "@/hooks/useCloudCellSync";
 import { getUserDB } from "@/db/database";
 import { APIError } from "@/api/error-handler";
 import { getTokenBudget, requireUsableInput, resolveOutputReserve, estimateTokens } from "@/api/token-manager";
@@ -440,7 +440,11 @@ export function useSummarizer() {
     }
     const graphData = result?.graphData || null;
     // 落库在任务里做：发起它的那只面板可能已经折叠了，等不到 `onSuccess` 那一步
-    if (graphData) await saveGraph(novelId, graphData);
+    if (graphData) {
+      await saveGraph(novelId, graphData);
+      // 落库在任务里做，上云也挂在这一头：发起的那只面板可能早就折叠了（批次 3 那条规矩）
+      void scheduleStackPushGated(novelId, "graphs");
+    }
     return graphData;
   }, [novelId, checkProvider, runAgent, preRetrieve]);
 
@@ -488,6 +492,7 @@ export function useSummarizer() {
       const mapData = (result as { mapData: MapData }).mapData;
       // 落库在任务里做，不等发起的组件还在不在场
       await saveMap(presetNovelId, mapData);
+      void scheduleStackPushGated(presetNovelId, "maps");
       return mapData;
     }
     return null;
@@ -503,6 +508,9 @@ export function useSummarizer() {
     // 删旧图与重新生成算同一条任务：分成两条的话，中间插进别的任务会让
     // "已删除但还没生成"这本书停在一个空档上
     await deleteMap(novelId);
+    // 「删掉了」这件事也要出去：重生成那一发万一没成（厂商抖动／用户中途退出），
+    // 不推这一记的话对面那台还留着旧图，而这台已经空了
+    void scheduleStackPushGated(novelId, "maps");
     return await runMapTask("重新生成小说地图", novelId);
   }, [novelId, checkProvider, runMapTask]);
 

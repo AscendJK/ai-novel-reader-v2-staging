@@ -47,6 +47,7 @@ import { getLiveSession, loadCloudConfig, loadCloudSession } from "@/cloud/auth"
 import { cloudPendingText, flushCloudPending } from "@/cloud/write";
 import { progressPushText, progressPullText, pullCloudProgress, pushNovelProgress } from "@/cloud/progress";
 import { cellPullText, pullCloudCells } from "@/cloud/cell";
+import { pullCloudStacks, stackPullText } from "@/cloud/stack";
 import { sha256Hex } from "@/cloud/content-hash";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import type { NovelMeta } from "@/parsers/types";
@@ -516,6 +517,15 @@ export function BookSelect() {
       else if (progress.status === "done" && (progress.applied + progress.unreachable + progress.absurd) > 0) receipt.push(progressPullText(progress));
       for (const [kind, s] of cells) {
         if (s.status !== "done" || s.applied + s.unmapped + s.orphan > 0) receipt.push(cellPullText(kind, s));
+      }
+      // 三期＝地图／图谱那一叠（口径甲：整叠换，换掉那份留在本机并喊出来）。同一条规矩：
+      // 红了不许把目录那一发盖掉，所以只往 summary 里收。
+      const stacks = [
+        ["maps", await pullCloudStacks("maps", {}, { cfg: cloudCfg, session: live.session })],
+        ["graphs", await pullCloudStacks("graphs", {}, { cfg: cloudCfg, session: live.session })],
+      ] as const;
+      for (const [kind, s] of stacks) {
+        if (s.status !== "done" || s.added + s.replaced + s.deleted + s.unknownShape + s.orphan > 0) receipt.push(stackPullText(kind, s));
       }
       // 一句不剩地并上：这一栏只有 20 秒，说三句会盖掉前一句，所以真没动什么时一个字都不说
       if (receipt.length) setCloudNotice(receipt.join("；"));
