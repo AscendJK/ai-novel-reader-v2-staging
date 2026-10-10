@@ -38,7 +38,6 @@ import {
   CloudError,
   CLOUD_ERROR_TEXT,
   cloudFileFromDownload,
-  cloudObjectName,
   fetchCloudObject,
   listCloudBooks,
   type CloudConfig,
@@ -549,22 +548,19 @@ export function BookSelect() {
         setCloudError(CLOUD_ERROR_TEXT[live.kind]);
         return;
       }
-      const name = cloudObjectName(row);
-      // 两道闸都在那一发下载**前面**，且都只读本机（㉜ 第 3 步）：
-      // ①内容哈希——换了文件名的同一本也算同一本，§27「云端重导会在书架留下第二份原文」那一格就是从这条漏的；
-      // ②同名——旧闸留着，同名多半就是同一本，白下一遍 21 MB 没必要。
+      // 只有**一道**闸在那一发下载前面，只按内容哈希（㉜ 第 3 步；格 3＝制作人 2026-10-10
+      // 「那就做云端那道按同名猜的闸，可以真下一次 21 MB」，所以原来第②道"同名就当同一本"摘了）：
+      // 丁之后书的身份＝那份字节的 sha256，**同名而内容不同就是另一本**——拿名字拦它，那本在这台机器上永远取不回来。
       // `savedNovels` 是这一页开机时读的那份，别的标签页刚取回过一本它不知道，所以没命中时要重读一次库；
       // 重读失败就按这一份判——宁可多下一遍，也不许把一本他还没有的书说成"已有"。
+      // 白下一遍那一格是这一改动的固有代价，落在**升级之前那几本没记哈希的行**上：
+      // 关掉它的正当路径是「没指纹那几本」那一栏＋「指认原文件」补一次哈希，不是拿名字猜。
       let shelf = savedNovels;
-      if (!shelf.some((n) => n.contentHash === row.content_hash) && !shelf.some((n) => n.fileName === name)) {
+      if (!shelf.some((n) => n.contentHash === row.content_hash)) {
         try { shelf = await loadAllNovelMeta(); } catch (e) { console.warn("[cloud] 重读书架失败:", e); }
       }
       if (shelf.some((n) => n.contentHash === row.content_hash)) {
         setCloudNotice(`本机已经有《${row.title}》这一本（按内容认出来的），这次没再下载`);
-        return;
-      }
-      if (shelf.some((n) => n.fileName === name)) {
-        setCloudNotice(`《${row.title}》书架上已经有同名的一本，这次没再下载`);
         return;
       }
       const blob = await fetchCloudObject(cloudCfg, live.session, row.storage_path);
@@ -1223,11 +1219,12 @@ export function BookSelect() {
             {cloudScanned && cloudBooks.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 md:gap-4" data-cloud-list>
                 {cloudBooks.map((book) => {
-                  // ㉜：同一本**只认内容哈希**（换了文件名的同一本也是同一本，§27 那格就在这里收口）；
-                  // 同名那一判留着兜底——旧账上那些本机行还没有哈希。
+                  // ㉜：同一本**只认内容哈希**（换了文件名的同一本也是同一本，§27 那一格在这里收口）。
+                  // 格 3（制作人 2026-10-10「可以真下一次 21 MB」）把原先并在这里兜底的"同名那一判"摘了：
+                  // 它兜的是"升级前那几本机行没记哈希"，代价却是把"同名而内容不同"的那本永远拦在云上取不回来
+                  // ——丁之后那是**另一本**，卡片该给出口、点下去该真下一遍（判据：BC7／jsdom 那两条）。
                   const onShelf = savedNovels.some((n) =>
-                    (!!book.content_hash && n.contentHash === book.content_hash)
-                    || n.fileName === cloudObjectName(book));
+                    !!book.content_hash && n.contentHash === book.content_hash);
                   return (
                     <Card key={book.content_hash} className="transition-all hover:shadow-md">
                       <CardContent className="p-5">

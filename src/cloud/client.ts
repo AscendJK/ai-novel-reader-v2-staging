@@ -287,8 +287,9 @@ export async function fetchCloudObject(
 }
 
 /**
- * 落到本机时用的文件名。**唯一出处**：`cloudFileFromDownload` 与书架那侧的"同名就别重复下载"
- * 读的是这同一只手，两处各写一遍就会漂（漂了的症状是明明有这本，还再下一遍）。
+ * 落到本机时用的文件名。**格 3（2026-10-10）之后只有 `cloudFileFromDownload` 读它**——
+ * 原先书架那侧"同名就别重复下载"那道闸也读这一只手（两处各写一遍会漂，漂了的症状是明明有这本还再下一遍），
+ * 那道闸已摘：丁之后同名不再等于同一本。仍导出是因为单测直接钉它的兜底那三支。
  */
 export function cloudObjectName(row: CloudListRow): string {
   return row.file_name?.trim() || row.storage_path.split("/").pop() || `${row.content_hash}.txt`;

@@ -332,25 +332,38 @@ describe("读腿落到现有导入链（§19-D-5）", () => {
     expect(parser.parseFile.mock.calls[0][1]).toEqual({ encoding: "auto", skipCloud: true });
   });
 
-  it("书架上已有同名的一本：不下载、不重复入库，并且把这事说出来", async () => {
-    vi.mocked(loadAllNovelMeta).mockResolvedValue([shelfNovel({ id: "n9", title: "起风了", fileName: "起风了.txt" })]);
+  /**
+   * 格 3（制作人 2026-10-10「那就做云端那道按同名猜的闸，可以真下一次 21 MB」）把这一条**反着老判据**改判：
+   * 老那条要求"同名就不给出口、不下第二遍"，而丁之后书的身份＝那份字节的 sha256，
+   * 同名而哈希不同就是**另一本**——那道闸拦掉的正是"云上那本改过内容，我这台取不回来"。
+   * 判的是两眼：卡片那枚徽章（`onShelf` 里同名那一判）＋运行时那道闸（点下去不许再拦）。
+   */
+  it("同名而哈希不同＝另一本：卡片仍给出口，点下去真下一遍并上架（格 3）", async () => {
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([
+      shelfNovel({ id: "n9", title: "起风了", fileName: "起风了.txt", contentHash: "another-hash" }),
+    ]);
+    parser.parseFile.mockResolvedValue(shelfNovel({ id: "n10", title: "起风了", fileName: "起风了.txt" }));
     const { container } = render(<BookSelect />);
     await settle(2);
     fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
-    await screen.findByText("已在书架");
+    await screen.findByText("《起风了》");
 
-    expect(objectCalls()).toHaveLength(0);
-    expect(parser.parseFile).not.toHaveBeenCalled();
-    expect(container.querySelector('[data-cloud-pull="h1"]')).toBeNull();
+    expect(screen.queryByText("已在书架"), "同名不再等于同一本，那枚徽章不许再盖住出口").toBeNull();
+    expect(container.querySelector('[data-cloud-pull="h1"]')).toBeTruthy();
+
+    fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
+    await screen.findByText(/已从云端导入《起风了》：2 章/);
+    expect(objectCalls(), "他拍的就是这一发：同名而内容不同要真下去").toHaveLength(1);
+    expect(screen.queryByText(/书架上已经有同名的一本/)).toBeNull();
   });
 
   /**
-   * 上面那条判的是"卡片按内存里那份书架列表把出口藏了"，**这一条判的是运行时那道闸**：
-   * 列表是开机时读的，别的标签页刚导过同名的一本，这一页的卡片还挂着「加入书架」
-   * （`savedNovels` 是 stale 的）。少这一臂，"摘掉 `handleCloudImport` 里的同名检查"那种坏法
-   * 一条判据都不会红——实测刀 KN3 就是绿的，所以补了这条。
+   * 上面那条判"卡片按内存里那份书架列表给不给出口"，**这一条判的是运行时那道闸还剩的那一半**：
+   * 列表是开机时读的，别的标签页刚**按内容**取回过同一本，这一页的卡片还挂着「加入书架」
+   * （`savedNovels` 是 stale 的）。少这一臂，"摘掉 `handleCloudImport` 里按哈希那一道"那种坏法
+   * 一条判据都不会红——实测刀 KN3 就是为这一臂补的（摘名字那半由上一条判）。
    */
-  it("书架列表是旧的（别的标签页刚导过）→ 点下去仍然先查库，不许白下一遍", async () => {
+  it("书架列表是旧的（别的标签页刚按内容取回过那一本）→ 点下去仍然先查库，不许白下一遍", async () => {
     const { container } = render(<BookSelect />);
     await settle(2);
     fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
@@ -360,11 +373,14 @@ describe("读腿落到现有导入链（§19-D-5）", () => {
     const pull = container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement;
     expect(pull).toBeTruthy();
 
-    vi.mocked(loadAllNovelMeta).mockResolvedValue([shelfNovel({ id: "n9", title: "起风了", fileName: "起风了.txt" })]);
+    // 换了文件名的同一本（哈希相同）＝丁下就是同一本，这一形仍不许白下
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([
+      shelfNovel({ id: "n9", title: "起风了", fileName: "别的名字.txt", contentHash: "h1" }),
+    ]);
     fireEvent.click(pull);
-    await screen.findByText(/书架上已经有同名的一本，这次没再下载/);
+    await screen.findByText(/本机已经有《起风了》这一本（按内容认出来的），这次没再下载/);
 
-    expect(objectCalls(), "同名的一本不该再下一遍").toHaveLength(0);
+    expect(objectCalls(), "按内容认出是同一本之后一个字节都不该下").toHaveLength(0);
     expect(parser.parseFile).not.toHaveBeenCalled();
   });
 

@@ -15,7 +15,7 @@ import { chapterSection, miniNovel, importFiles, txtFile, openBook, backToShelf,
  * 那座桥在真 fetch 下通不通**（jsdom 的 `File` 装不住 fetch 响应的 Blob，实测 `text()`
  * 回字面量 `[object Blob]`，所以逐字节那一格只能压在这里）。
  * 顺带在真页面上钉：默认关 ⇒ 一条 `/cloud` 都不许出去；开了没登录 ⇒ 按钮按住；
- * 同名的一本 ⇒ 不再下第二遍。
+ * **按内容哈希**认出同一本 ⇒ 一个字节都不白下（格 3 之后同名不再当同一本，见 BC7）。
  *
  * **会话续期只在这一档量到形状**（§19-D-6 那句"真云会不会自动 refresh"仍未在真云上量过）：
  * 假云里 `expiresIn:1` 的会话一出门就落进"提前 60 秒该续"的窗口，点读取必须先补一发
@@ -197,7 +197,7 @@ test.describe("登录之后：看见列表、点一本进书架", () => {
     await expect(chapterSection(page, 2)).toContainText("😀 这一句是码点测试");
   });
 
-  test("BC4：本机已有同名的一本 → 云端那张卡不再给出口，也不再下第二遍", async ({ page }) => {
+  test("BC4：本机已有同一本（按内容哈希认出）→ 云端那张卡不再给出口，也不再下第二遍", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
     await openOnline(page);
     await signInCloudAndBack(page, cloud);
@@ -210,7 +210,7 @@ test.describe("登录之后：看见列表、点一本进书架", () => {
     await expect(pullBtn(page)).toHaveCount(0);
     await expect(inGrid(page, "云端书库", CLOUD_TITLE)).toBeVisible();
     await expect(page.getByText("已在书架")).toBeVisible();
-    expect(cloud.objectHits(), "同名的一本不该再下第二遍").toHaveLength(1);
+    expect(cloud.objectHits(), "按内容（那一行的哈希）认出是同一本之后，一个字节都不许再下").toHaveLength(1);
     // 两趟「读取」＝两发列目录，一发都不多（进度那一格走的是另一张表，别把它算进来当"没白打"）
     expect(booksHits(cloud)).toHaveLength(2);
   });
@@ -229,18 +229,46 @@ test.describe("登录之后：看见列表、点一本进书架", () => {
     await expect(page.locator("[data-cloud-error]")).toHaveCount(0);
   });
 
-  test("BC7：云端那本与本地导入的是同一条入库路（同名文件照样被去重）", async ({ page }) => {
-    const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
+  /**
+   * 格 3（制作人 2026-10-10「那就做云端那道按同名猜的闸，可以真下一次 21 MB」）把这一条**反着老判据**改判：
+   * 老那条是"同名文件照样被去重 ⇒ 零下载"，而丁之后书的身份＝那份字节的 sha256，
+   * 同名而字节不同就是**另一本**——那道闸拦掉的正是"云上那本改过内容，我这台永远取不回来"。
+   * 两本都从**真入口**进来（本机那本走 `#novel-file-input`，云上那本走假云），所以这一条量的是
+   * 卡片徽章＋运行时闸这一整条链，不是桩出来的返回值。
+   *
+   * 哈希用 node 的 crypto 独立算（BC11／BC15 同一口径）：拿产品自己那只手去预置假云，
+   * 红了分不清是谁错。云上那枚刻意与本机那枚**不同**＝"同名而内容不同"那一形。
+   */
+  test("BC7：云端那本与本机那本同名而字节不同＝另一本：给出口、真下一发、两张同名卡各读各的正文（格 3）", async ({ page }) => {
+    const cloudBody = miniNovel("云上那本改了内容");
+    const cloudHash = createHash("sha256").update(Buffer.from(cloudBody, "utf8")).digest("hex");
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: cloudHash, title: CLOUD_TITLE, file_name: `${CLOUD_TITLE}.txt`, body: cloudBody })],
+    });
     await openOnline(page);
-    // 先从真文件入口导一本同名的，再从云端点同一本：两路必须撞在同一个去重口径上
+    // 先把同名而内容不同的一本从真文件入口导进来（此时云端还没开，不会有额外一出网）
     await importFiles(page, [{ name: `${CLOUD_TITLE}.txt`, mimeType: "text/plain", buffer: Buffer.from(CLOUD_BODY, "utf8") }]);
     await expect(shelfTitle(page, CLOUD_TITLE)).toBeVisible();
 
     await signInCloudAndBack(page, cloud);
     await scanBtn(page).click();
-    await expect(page.getByText("已在书架")).toBeVisible();
-    expect(cloud.objectHits()).toHaveLength(0);
+    await expect(pullBtn(page, cloudHash), "同名不再等于同一本，那枚出口不许被徽章盖住").toBeVisible();
+    await expect(page.getByText("已在书架")).toHaveCount(0);
+
+    await pullBtn(page, cloudHash).click();
+    await expect(page.getByText(/已从云端导入《云端渡口的故事》：3 章/)).toBeVisible();
+    expect(cloud.objectHits(), "他拍的就是这一发：同名而内容不同要真下去").toHaveLength(1);
     await expect(page.getByText(/书架上已经有同名的一本，这次没再下载/)).toHaveCount(0);
+
+    // 两张同名卡并存，各读各的正文（`miniNovel` 的第二章带着各自的 tag，认这一句就分得清是谁那本）
+    await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(2);
+    await shelfTitle(page, CLOUD_TITLE).nth(0).click();
+    await expect(page.getByText(/（这一本：云上那本改了内容）/)).toBeVisible();
+    await expect(page.getByText(/（这一本：CLOUD_BODY）/)).toHaveCount(0);
+    await backToShelf(page);
+    await shelfTitle(page, CLOUD_TITLE).nth(1).click();
+    await expect(page.getByText(/（这一本：CLOUD_BODY）/)).toBeVisible();
+    await expect(page.getByText(/（这一本：云上那本改了内容）/)).toHaveCount(0);
   });
 });
 
