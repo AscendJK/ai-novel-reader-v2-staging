@@ -138,18 +138,37 @@ describe("章节墓碑", () => {
   });
 });
 
-describe("同名书的认亲", () => {
-  it("同 title 且 totalChars 相同 → 重键到服务器 id，摘要/笔记的 chapterId 跟着改", async () => {
+/**
+ * 认亲（把"这台自己导入的那一行"并到后端那一行上去）只认**字节指纹**。
+ *
+ * 制作人 2026-10-10 拍「乙」：原先那条按 `title`＋`totalChars` 猜的闸**整个摘掉**。摘的理由是
+ * 那把尺既拦错也拦漏——同名不同内容的两本书会被错误合并（本地章节改键后与服务器章节同 id
+ * 相互覆盖，摘要/笔记/图谱全归并过去，数据找不回来）；而丁之后 `novelId` 就是那份字节的
+ * sha256，指纹这一格比名字硬。**已批的固有代价**：升级前那几本没记指纹的行不再认亲
+ * ⇒ 同一本书可能在书架上出现两张卡、后端多一份同名行，出路＝「指认原文件」补一次指纹（文档 §43）。
+ */
+describe("认亲只认字节指纹（乙）", () => {
+  const HASH = "c".repeat(64);
+  const OTHER_HASH = "d".repeat(64);
+  /** 本地那一行：两台设备各导入一本，这台的 id 与书名都与服务器不同 */
+  async function seedLocal(id: string, title: string, over: Record<string, unknown> = {}) {
     const db = getUserDB();
-    await db.novels.put({ id: "local-9", title: "两台设备各导入一本", fileName: "e.txt", fileFormat: "txt", totalChars: 120, createdAt: 1 } as never);
-    await db.chapters.bulkPut([CHAPTER("lc0", 0, { novelId: "local-9" }), CHAPTER("lc1", 1, { novelId: "local-9" })] as never);
+    await db.novels.put({ id, title, fileName: "e.txt", fileFormat: "txt", totalChars: 120, createdAt: 1, ...over } as never);
+    await db.chapters.bulkPut([CHAPTER(`${id}c0`, 0, { novelId: id }), CHAPTER(`${id}c1`, 1, { novelId: id })] as never);
     await db.summaries.bulkPut([
-      { id: "sm1", novelId: "local-9", chapterId: "lc1", chapterTitle: "第2章", content: "第二章的总结", createdAt: 1, updatedAt: 1, type: "chapter" },
+      { id: "sm1", novelId: id, chapterId: `${id}c1`, chapterTitle: "第2章", content: "第二章的总结", createdAt: 1, updatedAt: 1, type: "chapter" },
     ] as never);
     await db.notes.bulkPut([
-      { id: "nt1", novelId: "local-9", chapterId: "lc0", chapterTitle: "第1章", content: "第一条笔记", source: "user", createdAt: 1, updatedAt: 1 },
+      { id: "nt1", novelId: id, chapterId: `${id}c0`, chapterTitle: "第1章", content: "第一条笔记", source: "user", createdAt: 1, updatedAt: 1 },
     ] as never);
-    serve([{ id: "srv-9", title: "两台设备各导入一本", fileName: "e.txt", fileFormat: "txt", totalChars: 120, chapterCount: 2, createdAt: 1, joined: true }]);
+    return db;
+  }
+  const uploaded = () =>
+    (apiFetch.mock.calls as unknown as Array<[string, { method?: string } | undefined]>).some(([u, init]) => u === "/api/novels" && init?.method === "POST");
+
+  it("同指纹 → 认亲并重键到服务器 id，哪怕两边书名不同（摘要/笔记的 chapterId 跟着改）", async () => {
+    const db = await seedLocal("local-9", "这台自己起的名字", { contentHash: HASH });
+    serve([{ id: "srv-9", title: "另一台取的名字", fileName: "e.txt", fileFormat: "txt", totalChars: 120, chapterCount: 2, contentHash: HASH, createdAt: 1, joined: true }]);
 
     await run();
 
@@ -160,20 +179,33 @@ describe("同名书的认亲", () => {
     const note = await db.notes.get("nt1");
     expect(note?.chapterId).toBe("srv-9-ch0");
     expect(await db.chapters.get("srv-9-ch1")).toBeTruthy();
+    expect(uploaded(), "认上了还整本再传一遍＝后端两份").toBe(false);
   });
 
-  it("同 title 但 totalChars 不同 = 两本不同的书，不许合并（各留各的）", async () => {
-    const db = getUserDB();
-    await db.novels.put({ id: "local-10", title: "同名不同内容", fileName: "f.txt", fileFormat: "txt", totalChars: 999, createdAt: 1 } as never);
-    await db.chapters.bulkPut([CHAPTER("lc10", 0, { novelId: "local-10" })] as never);
-    serve([{ id: "srv-10", title: "同名不同内容", fileName: "f.txt", fileFormat: "txt", totalChars: 1234, chapterCount: 1, createdAt: 1, joined: true }]);
+  it("同名且字数也一样，但指纹不同 = 两本不同的书，不许合并（并照乙的代价再传一份）", async () => {
+    const db = await seedLocal("local-10", "同名不同内容", { contentHash: HASH });
+    serve([{ id: "srv-10", title: "同名不同内容", fileName: "f.txt", fileFormat: "txt", totalChars: 120, chapterCount: 2, contentHash: OTHER_HASH, createdAt: 1, joined: true }]);
 
     await run();
 
-    expect(await db.novels.get("local-10"), "凭 title 就合并会把两本书的数据搅在一起").toBeTruthy();
-    expect(await db.novels.get("srv-10"), "服务器那本走下载分支，不该被当成同一本").toBeTruthy();
+    expect(await db.novels.get("local-10"), "凭书名就把两本搅在一起：改了内容的那本会被覆盖").toBeTruthy();
+    expect((await db.novels.get("local-10"))?.contentHash, "本地这一行的身份不许被服务器那枚盖掉").toBe(HASH);
+    expect(await db.summaries.get("sm1"), "另一本的摘要不许被搬过去").toHaveProperty("novelId", "local-10");
+    expect(await db.novels.get("srv-10"), "服务器那本走自己的下载分支，各留各的").toBeTruthy();
+    expect(uploaded(), "认不上亲就整本传一份（乙已批的代价，这一发要打得出去）").toBe(true);
+  });
+
+  it("两边都没有指纹 → 不猜、各留各的（不许退回按同名认亲）", async () => {
+    const db = await seedLocal("local-11", "升级前那几本");
+    serve([{ id: "srv-11", title: "升级前那几本", fileName: "e.txt", fileFormat: "txt", totalChars: 120, chapterCount: 2, createdAt: 1, joined: true }]);
+
+    await run();
+
+    expect(await db.novels.get("local-11"), "没指纹就不认——认错的代价是数据没了").toBeTruthy();
+    expect((await db.summaries.get("sm1"))?.novelId).toBe("local-11");
   });
 });
+
 
 /**
  * 字节指纹这一格（文档 §54.1，制作人 2026-10-10「一起做」）。

@@ -81,24 +81,22 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       if (!udb) return;
 
       const localNovels = await udb.novels.toArray().catch(() => []);
-      // 按 title 认亲是为处理"同一本书在两台设备各自导入"（本地 id 不同但内容相同），
-      // 避免重复上传。但仅凭 title 匹配会把同名不同内容的不同书错误合并：本地章节
-      // 改键后与服务器章节同 id 相互覆盖，总结/笔记/图谱全部归并到同一 serverId，
-      // 数据无法找回。totalChars 是文件指纹（同文件双端导入必然一致），加上它把
-      // 误合并概率降到最低；漏认亲的代价只是服务器多一份同名书，远轻于数据丢失。
-      const serverTitleMap = new Map<string, { id: string; totalChars: number }>();
+      // 认亲只认字节指纹（制作人 2026-10-10 拍「乙」＝把按名字猜那道闸整个摘掉）。
+      // 老口径按 `title`＋`totalChars` 认，两把尺都是软的：名字可以相同而内容不同，而
+      // 一旦认错，本地章节被改键成与服务器同 id、相互覆盖，摘要/笔记/地图/图谱全部归并过去，
+      // 数据找不回来。丁之后 `novelId` 本身就是那份字节的 sha256，身份有硬的了就不再用猜的。
+      // **已批的固有代价**：升级前那几本没记 `contentHash` 的行不再认亲 ⇒ 同一本书可能两张卡
+      // 并存、后端多一份同名行；出路＝「指认原文件」从原文件补一次指纹（文档 §43 乙＋丙）。
+      const serverHashMap = new Map<string, string>();
       for (const n of list) {
-        if (!serverTitleMap.has(n.title)) {
-          serverTitleMap.set(n.title, { id: n.id, totalChars: n.totalChars });
-        }
+        if (n.contentHash && !serverHashMap.has(n.contentHash)) serverHashMap.set(n.contentHash, n.id);
       }
 
       for (const local of localNovels) {
         if (serverNovelIds.has(local.id)) continue;
         try {
-          const candidate = serverTitleMap.get(local.title);
-          if (candidate && candidate.totalChars === local.totalChars) {
-            const serverId = candidate.id;
+          const serverId = local.contentHash ? serverHashMap.get(local.contentHash) : undefined;
+          if (serverId) {
             const oldId = local.id;
             const chapters = await udb.chapters.where("novelId").equals(oldId).toArray();
             const summaries = await udb.summaries.where("novelId").equals(oldId).toArray();
