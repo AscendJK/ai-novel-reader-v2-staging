@@ -290,8 +290,12 @@ test("E5 同一浏览器换用户：另一个标签页必须真的重绑到新�
   // 不隔开的话，下面"有没有 reload"的判据会被这次 reload 冒充。
   page.once("dialog", (d) => d.accept());
   await page.getByTitle("退出登录").click();
-  await expect(sel.loginGate(page)).toBeVisible();
-  await expect(sel.loginGate(second)).toBeVisible();
+  // 这两句各自跨一次 `window.location.reload()`（`handleLogout` 就是 logout() 之后整页刷），
+  // 而全局 `expect.timeout` 是 5 秒——满档八工并行下实测红过一次（`element(s) not found`，
+  // 而这条用例整体才跑 19.5 秒，压根没接近它自己的 60 秒预算）。抬的是**等待**，判据一个字没松：
+  // 遮罩真没回来，15 秒之后照样红。
+  await expect(sel.loginGate(page)).toBeVisible({ timeout: 15_000 });
+  await expect(sel.loginGate(second)).toBeVisible({ timeout: 15_000 });
 
   // 打一个只活在本页 JS 堆里的标记：页面一 reload 就没，比 sessionStorage 可靠
   await second.evaluate(() => {

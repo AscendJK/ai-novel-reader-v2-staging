@@ -574,6 +574,11 @@ test.describe("一期：阅读进度那一格上云／下云（①②㉛㉞）",
   });
 
   test("BC17：有会话的时候翻章真会发一发（对照臂）；把开关关掉之后再翻就一发都不许多（⑩）", async ({ page }) => {
+    // 抬的是**时间预算**，一条判据都没松。这一条自己装着：等进度那一发出去的 8 秒防抖轮询＋等挂点防抖
+    // 走满的 10 秒硬等＋两轮"开书→翻章→回书架"，而默认天花板只有 30 秒。满档八工并行下实测：
+    // 绿的那一跑 22.8 秒（余量 7 秒），红的那一跑顶到 32.3 秒报 `Test timeout of 30000ms exceeded`
+    // （红在最后那句"回书架之后卡片还写着已读至第 2 章"，断言本身没失败）。单拎六遍全绿＝纯争用。
+    test.setTimeout(60_000);
     const cloud = await stubCloud(page, {
       books: [fakeBook({ content_hash: P_HASH, title: "进度这本", file_name: "进度这本.txt", body: P_BODY })],
     });
