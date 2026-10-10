@@ -12,7 +12,10 @@ import { renderHook, act } from "@testing-library/react";
  */
 vi.mock("@/parsers/txt", () => ({ parseTxt: vi.fn() }));
 vi.mock("@/parsers/epub", () => ({ parseEpub: vi.fn() }));
-vi.mock("@/db/repositories", () => ({ saveNovel: vi.fn(async () => undefined) }));
+vi.mock("@/db/repositories", () => ({
+  saveNovel: vi.fn(async () => undefined),
+  findShelfNovelByHash: vi.fn(async () => null),
+}));
 vi.mock("@/lib/quota-guard", () => ({ isQuotaError: vi.fn(() => false) }));
 vi.mock("@/lib/api-client", () => ({ apiFetch: vi.fn() }));
 vi.mock("@/lib/toast-store", () => ({ showToast: vi.fn() }));
@@ -35,7 +38,8 @@ vi.mock("@/cloud/content-hash", () => ({ sha256HexOfBlob: hashImpl }));
 import { useFileParser } from "@/hooks/useFileParser";
 import { parseTxt } from "@/parsers/txt";
 import { parseEpub } from "@/parsers/epub";
-import { saveNovel } from "@/db/repositories";
+import { saveNovel, findShelfNovelByHash } from "@/db/repositories";
+import { clearCache } from "@/rag/index";
 import { isQuotaError } from "@/lib/quota-guard";
 import { apiFetch } from "@/lib/api-client";
 import { showToast } from "@/lib/toast-store";
@@ -64,6 +68,7 @@ beforeEach(() => {
   vi.mocked(parseTxt).mockResolvedValue(parsed as never);
   vi.mocked(parseEpub).mockResolvedValue(parsed as never);
   vi.mocked(saveNovel).mockResolvedValue(undefined as never);
+  vi.mocked(findShelfNovelByHash).mockResolvedValue(null as never);
   vi.mocked(isQuotaError).mockReturnValue(false);
   vi.mocked(apiFetch).mockResolvedValue({ ok: true, status: 200, json: async () => ({ novelId: "srv-1" }) } as never);
 });
@@ -294,5 +299,126 @@ describe("指纹是入库之前就要拿到的东西（口径丁）", () => {
     expect(addNovel).not.toHaveBeenCalled();
     expect(saveNovel).not.toHaveBeenCalled();
     expect(result.current.error).toContain("指纹");
+  });
+});
+
+/**
+ * 乙口径（制作人 2026-10-10 原话「当然该是乙，我不希望发生覆盖，书本已经存在了就跳过」）。
+ *
+ * 为什么丁会把这格顶出来：id＝那份字节的 sha256，所以"换个文件名再导同一本"落进**同一行**，
+ * 而写入那一只手是「整行 put ＋ 章节先删再写 ＋ clearCache ＋ createdAt 刷成现在」——
+ * 内容明明一个字没变，代价却全是白付的。这一档判的就是"跳过那一趟一处都不许动"。
+ */
+describe("同指纹已经在书架上就跳过，不许覆盖（乙）", () => {
+  it("库里已有那一本且形状对得上：不落库、不清向量、不出网、不上架、不广播，只给一句「没动它」", async () => {
+    const HASH = "c".repeat(64);
+    hashImpl.mockResolvedValue(HASH);
+    vi.mocked(findShelfNovelByHash).mockResolvedValue({
+      id: HASH, title: "起风了", fileName: "起风了.txt", totalChars: 300,
+    } as never);
+    const { result } = renderHook(() => useFileParser());
+    let returned: unknown = "没调用";
+    await act(async () => {
+      returned = await result.current.parseFile(fileOf("起风了(副本).txt", MB));
+    });
+    expect(returned).toBeNull();
+    expect(findShelfNovelByHash).toHaveBeenCalledWith(HASH);
+    expect(saveNovel, "跳过就是跳过：整行 put 会把文件名与 createdAt 一起换掉").not.toHaveBeenCalled();
+    expect(clearCache, "那一本的向量不许被清").not.toHaveBeenCalled();
+    expect(apiFetch, "不许把同一本再推给后端一次").not.toHaveBeenCalled();
+    expect(addNovel).not.toHaveBeenCalled();
+    expect(broadcast.send, "本机什么都没变，不该喊其他标签页重读").not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("已经在书架上"), "info");
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("没动它"), "info");
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("起风了"), "info");
+    expect(result.current.error, "跳过不是失败，不许挂红字").toBeNull();
+  });
+
+  it("按 contentHash 那一格认出老行（被「指认原文件」补过指纹的）：回执照样报书名、照样一处不动", async () => {
+    const HASH = "d".repeat(64);
+    hashImpl.mockResolvedValue(HASH);
+    vi.mocked(findShelfNovelByHash).mockResolvedValue({
+      id: "legacy-uuid", title: "旧库那本", fileName: "旧.txt", totalChars: 300,
+    } as never);
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("旧库那本-重命名.txt", MB));
+    });
+    expect(saveNovel).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("旧库那本"), "info");
+  });
+
+  /**
+   * 甲口径（制作人 2026-10-10「按你的推荐选甲」）：同一枚字节**不等于**同一个读法。
+   * 编码选错再导一次，字节没变、解出来的字数变了——那是修那一本，不是重复导入，
+   * 所以要照常写入（并清掉那一本的向量，这一次清是应该的），回执要把两边字数都念出来。
+   */
+  it("同一枚指纹但这次读出来的形状不同（选错编码再导）：照旧写入，回执点名「按这一次的读法重写那一本」", async () => {
+    const HASH = "e".repeat(64);
+    hashImpl.mockResolvedValue(HASH);
+    vi.mocked(findShelfNovelByHash).mockResolvedValue({
+      id: HASH, title: "繁體新事", fileName: "繁體新事.txt", totalChars: 88,
+    } as never);
+    const { result } = renderHook(() => useFileParser());
+    let returned: unknown = "没调用";
+    await act(async () => {
+      returned = await result.current.parseFile(fileOf("繁體舊事.txt", MB), { encoding: "utf-8" });
+    });
+    expect(returned, "重写这一支要真上架").not.toBeNull();
+    expect(saveNovel).toHaveBeenCalledTimes(1);
+    expect(clearCache, "内容真的变了，这一次该清向量").toHaveBeenCalledTimes(1);
+    expect(addNovel).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("重写那一本"), "warn");
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("繁體新事"), "warn");
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("88 字"), "warn");
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("300 字"), "warn");
+    expect(result.current.error).toBeNull();
+  });
+
+  /**
+   * 甲的形状只比**字数**那一格（`novels` 行里存着的只有它），所以「字数一样、章被切歪」
+   * 这一形今天会被判成重复而跳过。这一条不是想要的行为，是把盲区钉在账上：
+   * 要拆它得先给行上补一格章数（`writeNovelOnce` 现在没存），而那会把"读者删过一章"
+   * 变成误判源——见 `find-shelf-novel-by-hash.test.ts` 第二条。
+   */
+  it("已知盲区：字数相同、章数不同 ⇒ 仍按重复跳过（钉住现状，别让它被读成「切歪也能救回来」）", async () => {
+    const HASH = "f".repeat(64);
+    hashImpl.mockResolvedValue(HASH);
+    vi.mocked(findShelfNovelByHash).mockResolvedValue({
+      id: HASH, title: "被切歪的那本", fileName: "同一份.txt", totalChars: 300,
+    } as never);
+    const { result } = renderHook(() => useFileParser());
+    let returned: unknown = "没调用";
+    await act(async () => {
+      returned = await result.current.parseFile(fileOf("同一份-换种切法.txt", MB));
+    });
+    expect(returned).toBeNull();
+    expect(saveNovel, "这一形会被跳过：这是盲区，不是漏判据").not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("已经在书架上"), "info");
+  });
+
+  it("对照臂：库里没有那一本时，落库／清向量／上传／上架／广播一处都不能少（跳过那两条不许站在空场上）", async () => {
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("新书.txt", MB));
+    });
+    expect(findShelfNovelByHash).toHaveBeenCalledTimes(1);
+    expect(saveNovel).toHaveBeenCalledTimes(1);
+    expect(clearCache).toHaveBeenCalledTimes(1);
+    expect(apiFetch).toHaveBeenCalled();
+    expect(addNovel).toHaveBeenCalledTimes(1);
+    expect(broadcast.send).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBeNull();
+  });
+
+  it("查库这一发本身失败：不许把一本新书说成「已有」——照常入库（宁可重复也不误拒）", async () => {
+    vi.mocked(findShelfNovelByHash).mockRejectedValue(new Error("IndexedDB 被别的标签页锁住"));
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("新书.txt", MB));
+    });
+    expect(saveNovel).toHaveBeenCalledTimes(1);
+    expect(addNovel).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBeNull();
   });
 });

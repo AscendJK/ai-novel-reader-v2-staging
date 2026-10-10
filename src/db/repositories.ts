@@ -87,6 +87,45 @@ export async function setNovelContentHash(novelId: string, contentHash: string):
 }
 
 /**
+ * 「这本是不是已经在书架上了」——按那份字节的指纹问（乙口径，制作人 2026-10-10
+ * 原话「我不希望发生覆盖，书本已经存在了就跳过」）。
+ *
+ * 认两格，因为书架上有两个年代的行：`id`（口径丁之后新导的行，id 就是那枚指纹）与
+ * `contentHash`（老行被书架上「指认原文件」那只手补过那一格的，id 仍是随机串）。
+ * 只认前者会把补过指纹的老行认不出来，重导就真插出第二行；只认后者会让丁之后那些行漏在门外。
+ *
+ * 带回去的不止书名，还有**上一次解析留下的那格字数**（`totalChars`）：甲口径（制作人
+ * 「按你的推荐选甲」）要靠它分开工夫——同一枚指纹但这次读法不同（编码选错再导一次），
+ * 解出来的字数就对不上，那是"重读"不是"重复"，要写；对得上才是重复，跳过。
+ * 只带 `totalChars`，因为 `novels` 行里**只有这一格形状**：schema 是 `novels: "id, createdAt"`
+ * （`database.ts:152`），`writeNovelOnce` 的 put 没存章数，书架上那些卡的章数是 `loadAllNovelMeta`
+ * 现数章节得来的。这一只手不现数：数出来的比行里存的小（读者删过一章）会把普通重导误判成
+ * "换种读法"，顺手把他刚删的那章静默放回来。
+ *
+ * `contentHash` 没有索引（㉜ 第 3 步特意没升 Dexie 版本）⇒ 这里只能整表扫 `novels`：
+ * 一个人名下几行，且**一格正文都不碰**——这一只手要的是"有没有"，不是内容。
+ * 失败时往外抛：调用方（导入）要按"查不到＝没有"继续入库，宁可重复也不误拒，那个决定归它做，不在这里替它吞。
+ */
+export async function findShelfNovelByHash(contentHash: string): Promise<{
+  id: string;
+  title: string;
+  fileName: string;
+  totalChars: number;
+} | null> {
+  if (!contentHash) return null;
+  const db = getUserDB();
+  const rows = await db.novels.toArray();
+  const hit = rows.find((r) => r.id === contentHash || r.contentHash === contentHash);
+  if (!hit) return null;
+  return {
+    id: hit.id,
+    title: hit.title,
+    fileName: hit.fileName,
+    totalChars: hit.totalChars,
+  };
+}
+
+/**
  * 这本书第 `index` 章在本机叫什么 id（云端那份进度落回本机时要用）。
  *
  * 为什么云端不直接存 `chapterId`：那是导入那一刻现造的 UUID（`parsers/utils.ts:17-38`），

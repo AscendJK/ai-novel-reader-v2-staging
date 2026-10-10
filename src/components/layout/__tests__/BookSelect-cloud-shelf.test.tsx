@@ -376,7 +376,7 @@ describe("读腿落到现有导入链（§19-D-5）", () => {
     await screen.findByText("《起风了》");
     fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
 
-    await screen.findByText(/没解析出正文，书架上没加这本/);
+    await screen.findByText(/这本没进书架（没解析出正文，或它按内容已经在书架上了）/);
     expect(screen.queryByText(/已从云端导入/)).toBeNull();
   });
 });

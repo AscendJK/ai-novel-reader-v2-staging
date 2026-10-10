@@ -151,6 +151,61 @@ test("B12 同名文件不再上第二张卡：跳过谁要点名，库里那一�
   await expect(page.getByText(/渡口那边的事/)).toHaveCount(0);
 });
 
+test("B12b 换个文件名重导同一份字节：书架仍一本、卡片标题没被换、回执点名「没动它」（乙口径）", async ({ page }) => {
+  await openOffline(page);
+  const body = miniNovel("副本测试");
+  await importFiles(page, [txtFile("正主.txt", body)]);
+  await expect(shelfCard(page, "正主")).toBeVisible();
+
+  // 丁之后"同一份字节"就是"同一本书"，文件名换了也一样。这一眼量的不是"有没有第二张卡"
+  // （B12 那道按文件名判重本来就拦得住），而是**那一行有没有被后一次写入盖掉**：
+  // 盖掉的表征是卡片标题换成新文件名（txt 的书名取文件名），顺带那一本的向量被 clearCache 清走。
+  await importFiles(page, [txtFile("我换了个名字.txt", body)]);
+
+  await expect(page.getByText(/已经在书架上了（同一份内容，换个文件名也算同一本），这次没动它/)).toBeVisible();
+  await expect(shelfCard(page, "正主"), "第一次那本的标题不许被换掉").toBeVisible();
+  await expect(shelfCard(page, "我换了个名字")).toHaveCount(0);
+  await expect(shelfCount(page)).toContainText("1");
+
+  // 刷新这一眼是给"真落盘"的：内存里那份列表没变不算数，库里那一行才算
+  await page.reload();
+  await openApp(page);
+  await expect(shelfCard(page, "正主")).toBeVisible();
+  await expect(shelfCard(page, "我换了个名字")).toHaveCount(0);
+});
+
+/**
+ * 甲口径（制作人 2026-10-10「按你的推荐选甲」）：跳过那道闸只治"同一个读法"，
+ * 治不了"同一份字节换一种读法"。这一条走真浏览器＋真 IndexedDB，是那一支唯一不被桩的凭据
+ * ——jsdom 那两条里 `findShelfNovelByHash` 与解析器都是桩，形状比对是否对得上真库那一行，只有这里量得到。
+ *
+ * 样本＝下面 `BIG5_HEX` 那 359 个真 Big5 字节（`big5File`）。先按 Big5 导对一次，再拿**同一份字节、
+ * 换个文件名**按 UTF-8 导一次：丁之后两次的指纹相同 ⇒ 落进同一行。
+ * 文件名必须换——`processFiles` 上那道按文件名判重的老闸（§34 第 7 步还欠着）会在到指纹这一关之前
+ * 就把同名那发拦掉，两条叠一起量的就不是甲了。若按乙一味跳过，库里留着的还是那次读对的正文，
+ * 最后那句 `toHaveCount(0)` 就会红——所以这一条真能翻红。
+ */
+test("B12c 同一份字节换一种读法（编码选错再导）：不算重复，要重写那一本并点名（甲口径）", async ({ page }) => {
+  await openOffline(page);
+  await page.selectOption("#txt-encoding", "big5");
+  await importFiles(page, [big5File("繁體正读.txt")]);
+  await expect(shelfCard(page, "繁體正读")).toBeVisible();
+
+  await page.selectOption("#txt-encoding", "utf-8");
+  await importFiles(page, [big5File("繁體错读.txt")]);
+
+  await expect(page.getByText(/同一份文件，这次解出来的字数不一样/)).toBeVisible();
+  await expect(page.getByText(/按这一次的读法重写那一本/)).toBeVisible();
+  // 仍是那一本（同一枚指纹＝同一行），不许长出第二张卡；卡片换成本次那个名字（整行 put 的行为）
+  await expect(shelfCount(page)).toContainText("1");
+  await expect(shelfCard(page, "繁體错读")).toBeVisible();
+  await expect(shelfCard(page, "繁體正读")).toHaveCount(0);
+
+  // 库里那一行真被这次读法换掉了：按 Big5 才读得出的那句正文不再在
+  await openBook(page, "繁體错读");
+  await expect(page.getByText(new RegExp(BIG5_SENTENCE))).toHaveCount(0);
+});
+
 test("B13 从书库「加入书架」：当场就在书架上、点得开、章节真是取回来的、join 真发过、刷新之后还在", async ({ page }) => {
   const backend = await openOnline(page, {
     "GET /api/novels": { body: [serverNovel()] },
@@ -356,14 +411,17 @@ test.describe("iPhone UA 下文件夹入口整条不出现", () => {
  */
 test("B19 整文件夹导入：先只报数量，点了确认卡片才出现", async ({ page }) => {
   await openOffline(page);
-  const sample = miniNovel("sample");
-  await page.evaluate(({ names, body }) => {
+  // 两只文件必须各有各的字节：丁之后书的身份＝那份字节的 sha256，同一份字节配两个文件名
+  // 就是**同一本书**，第二次落进同一行（这一批的台架坑，见文档 §47.4）——那一条臂要量的
+  // 是"一文件夹两本书"，所以这里给每只文件自己的 tag，让它真是两本。
+  const bodies = { "洛阳旧事.txt": miniNovel("洛阳旧事"), "虎牢关记.txt": miniNovel("虎牢关记") };
+  await page.evaluate((map) => {
     const el = document.querySelector<HTMLInputElement>("#novel-folder-input");
     if (!el) throw new Error("#novel-folder-input 不在 DOM 里（桌面这一支被谁摘了？）");
-    const list = names.map((n) => new File([body], n, { type: "text/plain" }));
+    const list = Object.entries(map).map(([n, body]) => new File([body], n, { type: "text/plain" }));
     Object.defineProperty(el, "files", { value: list, configurable: true });
     el.dispatchEvent(new Event("change", { bubbles: true }));
-  }, { names: ["洛阳旧事.txt", "虎牢关记.txt"], body: sample });
+  }, bodies);
 
   await expect(page.getByText(/找到 2 本小说/)).toBeVisible();
   // 确认之前一本书都不许上架——这才是这一格的正面

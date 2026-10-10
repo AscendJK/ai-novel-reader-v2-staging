@@ -571,8 +571,9 @@ export function BookSelect() {
       // `skipCloud`：从云端下来的字节**不再往回传**——那是白上一次天，而且会把幂等问话变成每本都问
       const novel = await parseFile(cloudFileFromDownload(row, blob), { encoding: txtEncoding, skipCloud: true });
       if (!novel) {
-        // 原因在 parseFile 自己那份 error 里，这里只补"这本没上架"这一句事实，不编原因
-        setCloudError(`《${row.title}》没解析出正文，书架上没加这本`);
+        // parseFile 没把书交回来有两种原因，这一句只列举、不替它编：
+        // ①真没解析出正文（它在自己的 error 里）；②按指纹认出本机已经有这本，跳过了（乙口径，它自己弹了那句回执）。
+        setCloudError(`《${row.title}》这本没进书架（没解析出正文，或它按内容已经在书架上了）`);
         return;
       }
       // 云端那一行的哈希落到本机这一行上：不落，下一次就还是只能按名字认，上面第①道闸在这台机器上永远命中不了
