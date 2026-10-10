@@ -132,6 +132,84 @@ export async function chapterRendered(page: Page, chapterId: string): Promise<bo
 }
 
 /**
+ * 把 `novels` 那一行的**章数快照**（`chapterCount`，格 1 才补进 `writeNovelOnce` 的那一格）改成
+ * `value`；传 `null` 就是把那一格整个抹掉。造的是真浏览器里没有任何旋钮能造出的两形：
+ * ①「字数一模一样、章被切歪」＝章节探测器换了切法（`setRowChapterCount(..., 1)` 后重导，
+ * 门只能靠这一格认出读法变了）；②「那本老行压根没记章数」＝升级之前那份库
+ * （`setRowChapterCount(..., null)` 后重导，这一格是"不知道"，不是 0）。
+ *
+ * 不许空转：那一行本来没这一格、或那一格本来就等于要改的值，都直接抛——"改了个寂寞"会把判据变成恒过。
+ * 走的是裸 `indexedDB`（同 `makeLegacyRow`），库里躺着的是产品刚写下的那一行，不是桩。
+ */
+export async function setRowChapterCount(page: Page, username: string, title: string, value: number | null): Promise<void> {
+  await page.evaluate(
+    ({ db, title, value }) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const idb = open.result;
+          const tx = idb.transaction("novels", "readwrite");
+          const store = tx.objectStore("novels");
+          const all = store.getAll();
+          all.onerror = () => reject(new Error("读不到 novels"));
+          all.onsuccess = () => {
+            const rows = all.result as Record<string, unknown>[];
+            const hit = rows.find((n) => n.title === title);
+            if (!hit) { reject(new Error(`库里没有《${title}》，只有：${rows.map((r) => String(r.title)).join("/")}`)); return; }
+            const stored = typeof hit.chapterCount === "number" ? hit.chapterCount : undefined;
+            if (stored === undefined) { reject(new Error(`《${title}》那一行本来就没有章数格，这个形状不用改`)); return; }
+            if (stored === value) { reject(new Error(`《${title}》那一行的章数本来就是 ${value}，这一发改了等于没改`)); return; }
+            if (value === null) delete hit.chapterCount;
+            else hit.chapterCount = value;
+            store.put(hit);
+            tx.onerror = () => reject(new Error("改章数那一发没写进去"));
+            tx.oncomplete = () => { idb.close(); resolve(); };
+          };
+        };
+      }),
+    { db: `ai-novel-reader-${username}`, title, value },
+  );
+}
+
+/**
+ * 读回 `novels` 那一行上甲要看的三格。这一只手存在的意义是让"重写真落了库"和"跳过真的一处没动"
+ * 都能在**被写过的那个对象**上判，而不是只看那句 toast（toast 只证明门做了决定，不证明决定落成了什么）。
+ * `chapterCount` 没这一格时回 `null`（不是 0）——与 `findShelfNovelByHash` 同一口径。
+ */
+export async function readRowShape(
+  page: Page,
+  username: string,
+  title: string,
+): Promise<{ totalChars: number; chapterCount: number | null; updatedAt: number }> {
+  return page.evaluate(
+    ({ db, title }) =>
+      new Promise<{ totalChars: number; chapterCount: number | null; updatedAt: number }>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const idb = open.result;
+          const tx = idb.transaction("novels", "readonly");
+          const all = tx.objectStore("novels").getAll();
+          all.onerror = () => reject(new Error("读不到 novels"));
+          all.onsuccess = () => {
+            const rows = all.result as Record<string, unknown>[];
+            const hit = rows.find((n) => n.title === title);
+            if (!hit) { reject(new Error(`库里没有《${title}》，只有：${rows.map((r) => String(r.title)).join("/")}`)); return; }
+            resolve({
+              totalChars: Number(hit.totalChars),
+              chapterCount: typeof hit.chapterCount === "number" ? hit.chapterCount : null,
+              updatedAt: Number(hit.updatedAt),
+            });
+            idb.close();
+          };
+        };
+      }),
+    { db: `ai-novel-reader-${username}`, title },
+  );
+}
+
+/**
  * 把刚导入那一本的 `contentHash` 抹掉，造出**旧库升级上来的那一行**（§43 那三条的前提）。
  *
  * 为什么不再用"云端关着的时候导一本"：口径丁之后书的 id 就是那枚指纹，导入这一刻必须算得出它

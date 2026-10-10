@@ -314,7 +314,7 @@ describe("同指纹已经在书架上就跳过，不许覆盖（乙）", () => {
     const HASH = "c".repeat(64);
     hashImpl.mockResolvedValue(HASH);
     vi.mocked(findShelfNovelByHash).mockResolvedValue({
-      id: HASH, title: "起风了", fileName: "起风了.txt", totalChars: 300,
+      id: HASH, title: "起风了", fileName: "起风了.txt", totalChars: 300, chapterCount: 2,
     } as never);
     const { result } = renderHook(() => useFileParser());
     let returned: unknown = "没调用";
@@ -338,7 +338,7 @@ describe("同指纹已经在书架上就跳过，不许覆盖（乙）", () => {
     const HASH = "d".repeat(64);
     hashImpl.mockResolvedValue(HASH);
     vi.mocked(findShelfNovelByHash).mockResolvedValue({
-      id: "legacy-uuid", title: "旧库那本", fileName: "旧.txt", totalChars: 300,
+      id: "legacy-uuid", title: "旧库那本", fileName: "旧.txt", totalChars: 300, chapterCount: 2,
     } as never);
     const { result } = renderHook(() => useFileParser());
     await act(async () => {
@@ -350,14 +350,14 @@ describe("同指纹已经在书架上就跳过，不许覆盖（乙）", () => {
 
   /**
    * 甲口径（制作人 2026-10-10「按你的推荐选甲」）：同一枚字节**不等于**同一个读法。
-   * 编码选错再导一次，字节没变、解出来的字数变了——那是修那一本，不是重复导入，
-   * 所以要照常写入（并清掉那一本的向量，这一次清是应该的），回执要把两边字数都念出来。
+   * 编码选错再导一次，字节没变、解出来的形状变了——那是修那一本，不是重复导入，
+   * 所以要照常写入（并清掉那一本的向量，这一次清是应该的），回执要把两边的章数与字数都念出来。
    */
   it("同一枚指纹但这次读出来的形状不同（选错编码再导）：照旧写入，回执点名「按这一次的读法重写那一本」", async () => {
     const HASH = "e".repeat(64);
     hashImpl.mockResolvedValue(HASH);
     vi.mocked(findShelfNovelByHash).mockResolvedValue({
-      id: HASH, title: "繁體新事", fileName: "繁體新事.txt", totalChars: 88,
+      id: HASH, title: "繁體新事", fileName: "繁體新事.txt", totalChars: 88, chapterCount: 1,
     } as never);
     const { result } = renderHook(() => useFileParser());
     let returned: unknown = "没调用";
@@ -370,31 +370,70 @@ describe("同指纹已经在书架上就跳过，不许覆盖（乙）", () => {
     expect(addNovel).toHaveBeenCalledTimes(1);
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining("重写那一本"), "warn");
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining("繁體新事"), "warn");
-    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("88 字"), "warn");
-    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("300 字"), "warn");
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("1 章／88 字"), "warn");
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("2 章／300 字"), "warn");
     expect(result.current.error).toBeNull();
   });
 
   /**
-   * 甲的形状只比**字数**那一格（`novels` 行里存着的只有它），所以「字数一样、章被切歪」
-   * 这一形今天会被判成重复而跳过。这一条不是想要的行为，是把盲区钉在账上：
-   * 要拆它得先给行上补一格章数（`writeNovelOnce` 现在没存），而那会把"读者删过一章"
-   * 变成误判源——见 `find-shelf-novel-by-hash.test.ts` 第二条。
+   * 格 1（制作人 2026-10-10「都要」，顺序先 2 再 1）拆的就是这一形：**字数一样、章被切歪**。
+   * 它是真实会出现的——`totalChars` 是整份正文的长度（`parsers/txt.ts:233` 的 `normalized.length`），
+   * 与切几刀无关，所以章节探测器换了切法、编码之外的那一类解析改动，都会留下"字数没变但章数变了"。
+   * 之前只比字数 ⇒ 这一形被当重复跳过，那一本就永远停在切歪的样子。现在章数那格进了行上，要一起比。
    */
-  it("已知盲区：字数相同、章数不同 ⇒ 仍按重复跳过（钉住现状，别让它被读成「切歪也能救回来」）", async () => {
+  it("字数相同、章数不同（切法换了）：也算换读法，要重写并点名两边的章数", async () => {
     const HASH = "f".repeat(64);
     hashImpl.mockResolvedValue(HASH);
     vi.mocked(findShelfNovelByHash).mockResolvedValue({
-      id: HASH, title: "被切歪的那本", fileName: "同一份.txt", totalChars: 300,
+      id: HASH, title: "切歪的那本", fileName: "同一份.txt", totalChars: 300, chapterCount: 1,
     } as never);
     const { result } = renderHook(() => useFileParser());
     let returned: unknown = "没调用";
     await act(async () => {
       returned = await result.current.parseFile(fileOf("同一份-换种切法.txt", MB));
     });
+    expect(returned, "这一形今天要真重写，不许再当重复跳过").not.toBeNull();
+    expect(saveNovel).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("这次读出来的形状不一样"), "warn");
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("1 章／300 字"), "warn");
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("2 章／300 字"), "warn");
+  });
+
+  /**
+   * 「不知道」不等于"那次切成 0 章"：格 1 之前写下的行压根没有章数那一格（`findShelfNovelByHash` 回 null）。
+   * 拿 null 当 0 的话，他库里那几本老书每重导一次都被读成"换种读法" ⇒ 整行重写＋向量清掉，
+   * 正好把乙要避免的代价挨着一本本付一遍。所以这一格只能退回"只比字数"。
+   */
+  it("老行没记章数（回 null）＋字数对得上：仍按重复跳过，不许把不知道当 0", async () => {
+    const HASH = "a".repeat(64);
+    hashImpl.mockResolvedValue(HASH);
+    vi.mocked(findShelfNovelByHash).mockResolvedValue({
+      id: HASH, title: "升级之前那本", fileName: "老书.txt", totalChars: 300, chapterCount: null,
+    } as never);
+    const { result } = renderHook(() => useFileParser());
+    let returned: unknown = "没调用";
+    await act(async () => {
+      returned = await result.current.parseFile(fileOf("老书-重导.txt", MB));
+    });
     expect(returned).toBeNull();
-    expect(saveNovel, "这一形会被跳过：这是盲区，不是漏判据").not.toHaveBeenCalled();
+    expect(saveNovel, "不知道章数就退回只比字数：这一形仍不许动那一行").not.toHaveBeenCalled();
+    expect(clearCache).not.toHaveBeenCalled();
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining("已经在书架上"), "info");
+  });
+
+  it("老行没记章数而字数不同：重写照走，回执要如实说那一次没记章数", async () => {
+    const HASH = "b".repeat(64);
+    hashImpl.mockResolvedValue(HASH);
+    vi.mocked(findShelfNovelByHash).mockResolvedValue({
+      id: HASH, title: "没记章数的那本", fileName: "老书.txt", totalChars: 88, chapterCount: null,
+    } as never);
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("老书-换种读法.txt", MB));
+    });
+    expect(saveNovel).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("88 字（那一次没记章数）"), "warn");
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("2 章／300 字"), "warn");
   });
 
   it("对照臂：库里没有那一本时，落库／清向量／上传／上架／广播一处都不能少（跳过那两条不许站在空场上）", async () => {

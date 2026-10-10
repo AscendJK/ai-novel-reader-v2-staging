@@ -9,6 +9,13 @@ export interface NovelRecord {
   fileName: string;
   fileFormat: "txt" | "epub";
   totalChars: number;
+  /**
+   * **那一次解析**切出几章（口径丁之后甲的形状比对用它认"同一份字节换了一种读法"）。
+   * 可选是因为只有这一次改动之后写的行才有它，老行压根没这一格——那一格"不知道"不能当 0。
+   * 它和书架卡片上那个月「共 N 章」不是一个意思：卡片那把是 `loadAllNovelMeta` **现数章节**，
+   * 会跟着读者删章变；这一格冻在导入那一刻，专门用来跟上一次的读法对照。不进索引，不必升 Dexie 版本。
+   */
+  chapterCount?: number;
   createdAt: number;
   updatedAt: number;
   /** 原文内容的 sha256（口径 ㉜：书架上"同一本"只认它，不认文件名）。不进索引——只有云端那条链读写它 */

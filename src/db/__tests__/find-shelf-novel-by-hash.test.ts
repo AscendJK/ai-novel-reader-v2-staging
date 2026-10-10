@@ -1,7 +1,7 @@
 /**
  * 「这本是不是已经在书架上了」那一只手（乙口径，制作人 2026-10-10 原话
  * 「当然该是乙，我不希望发生覆盖，书本已经存在了就跳过」；同一晚他「按你的推荐选甲」
- * 之后，这一只手还要把**上一次解析留在行里的那格字数**带回去给甲比形状）。
+ * 之后，这一只手还要把**上一次解析留在行里的那把形状**（字数＋章数，格 1 补的）带回去给甲比）。
  *
  * 为什么要单独钉：识别要**同时**认两格，而这两格来自两个年代——
  * ①`id`＝指纹（口径丁之后新导的行），②`contentHash`（老行被书架上「指认原文件」那只手补过那一格的）。
@@ -56,24 +56,44 @@ describe("按内容认出书架上已有的那一本", () => {
     expect(found!.id).toBe(HASH);
     expect(found!.title).toBe("起风了");
     expect(found!.fileName).toBe("起风了.txt");
-    // 甲口径要比"读法"，靠的就是上一次解析留在行里的那格字数
+    // 甲口径要比"读法"，靠的是上一次解析留在行里的那把形状（字数＋格 1 补上的章数）
     expect(found!.totalChars, "字数要带回去（编码选错再导要认得出读法不同）").toBe(30);
+    expect(found!.chapterCount, "章数也要带回去（字数一样而章被切歪那一形靠它才认得出）").toBe(1);
   });
 
-  it("带回去的字数是「行里存着的那一把」，不是现数章节——读者删过一章时不许把「重导」读成「换种读法」", async () => {
+  it("带回去的章数是「行里存着的那一把」，不是现数章节——读者删过一章时不许把「重导」读成「换种读法」", async () => {
     await saveNovel(novelOf(HASH, { title: "三章本" }));
-    // 行里的 `totalChars` 是那次解析写下的（`writeNovelOnce` 的 put），不是从章节现加起来的；
-    // 库里另有删剩的章节也不影响这一格。现算的话两处一旦不一致，普通的重导就会被误判成"重写"，
-    // 顺手把读者刚删掉的那一章静默放回来。
     const found = await findShelfNovelByHash(HASH);
     expect(found!.totalChars).toBe(30);
-    // 反向那一半：往库里补一章（不改行上的字数），这一格必须纹丝不动
+    expect(found!.chapterCount).toBe(1);
+    // 反向那一半：往库里补一章（行上那两格没动），带回去的形状必须纹丝不动。
+    // 现数（`loadAllNovelMeta` 那一把尺）的话两处一不一致，普通的重导就被误判成"重写"，
+    // 顺手把读者刚加／刚删的那一章当成新读法整本重写一遍。
     const db = getUserDB();
     await db.chapters.put({
       id: `${HASH}-ch9`, novelId: HASH, index: 9, title: "多出来的一章",
       content: "读者手加的正文", startOffset: 0, endOffset: 6,
     });
-    expect((await findShelfNovelByHash(HASH))!.totalChars).toBe(30);
+    const again = await findShelfNovelByHash(HASH);
+    expect(again!.totalChars, "字数那格不许跟着章节变").toBe(30);
+    expect(again!.chapterCount, "章数那格也不许跟着章节变（它记的是那次解析，不是现在有几章）").toBe(1);
+  });
+
+  /**
+   * 格 1 之前写下的行压根没有 `chapterCount` 这一格（`writeNovelOnce` 那时没带它）。
+   * 这一格必须回 `null`——"这台不知道"不等于"那次切成 0 章"。回 0 的话，调用方拿它去比，
+   * 每一本老书重导一次就被读成"换种读法"，整行重写＋向量清掉，正好是乙要避免的那笔代价。
+   */
+  it("老行没这一格：章数回 null（不是 0），字数照样带得回", async () => {
+    const db = getUserDB();
+    await db.novels.put({
+      id: HASH, title: "升级之前那本", author: "作者", fileName: "老书.txt", fileFormat: "txt",
+      totalChars: 30, createdAt: Date.now(), updatedAt: Date.now(), contentHash: HASH,
+    });
+    const found = await findShelfNovelByHash(HASH);
+    expect(found).not.toBeNull();
+    expect(found!.chapterCount, "没存过就是不知道，不许用 0 顶").toBeNull();
+    expect(found!.totalChars).toBe(30);
   });
 
   it("老行被「指认原文件」补过 contentHash（id 仍是随机串）：同样认出来——只认 id 就会让这一本被重导成第二行", async () => {

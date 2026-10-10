@@ -1,7 +1,7 @@
 import { test, expect, type Page, type Request } from "@playwright/test";
 import { stubBackend, idleTtsStatus, type Backend, type StubTable } from "../fixtures/backend";
 import { openApp, sel } from "../pages/app";
-import { backToShelf, epubFile, importFiles, miniNovel, openBook, shelfCard, txtFile } from "../pages/shelf";
+import { backToShelf, epubFile, importFiles, miniNovel, openBook, readRowShape, setRowChapterCount, shelfCard, txtFile } from "../pages/shelf";
 
 /**
  * B2 组：书架这个组件自己的出口（`BookSelect.tsx`）。
@@ -224,8 +224,13 @@ test("B12c 同一份字节换一种读法（编码选错再导）：不算重复
   await page.selectOption("#txt-encoding", "utf-8");
   await importFiles(page, [big5File("繁體错读.txt")]);
 
-  await expect(page.getByText(/同一份文件，这次解出来的字数不一样/)).toBeVisible();
+  await expect(page.getByText(/同一份文件，这次读出来的形状不一样/)).toBeVisible();
   await expect(page.getByText(/按这一次的读法重写那一本/)).toBeVisible();
+  // 格 1：回执要把两边的**章数**都念出来，且不许走"那一次没记章数"那一支——
+  // 那两本都是这一次改动之后导进来的，`writeNovelOnce` 存了章数。这一眼同时是"行上真存了那一格"的凭据：
+  // 少存了，回执会退回"没记章数"那句话（刀 Y13 打的就是这一眼）。
+  await expect(page.getByText(/那一次没记章数/)).toHaveCount(0);
+  await expect(page.getByText(/按上一次的读法是 \d+ 章／\d+ 字/)).toBeVisible();
   // 仍是那一本（同一枚指纹＝同一行），不许长出第二张卡；卡片换成本次那个名字（整行 put 的行为）
   await expect(shelfCount(page)).toContainText("1");
   await expect(shelfCard(page, "繁體错读")).toBeVisible();
@@ -234,6 +239,78 @@ test("B12c 同一份字节换一种读法（编码选错再导）：不算重复
   // 库里那一行真被这次读法换掉了：按 Big5 才读得出的那句正文不再在
   await openBook(page, "繁體错读");
   await expect(page.getByText(new RegExp(BIG5_SENTENCE))).toHaveCount(0);
+});
+
+/**
+ * 格 1（制作人 2026-10-10「都要」，顺序先 2 再 1）拆的就是这一形：**字数一模一样、章被切歪**。
+ * 老闸只看字数，这一形会被判成重复而跳过（那是上一批钉住的盲区）；现在甲多看一眼行上那格章数快照。
+ *
+ * 真浏览器里没有任何旋钮能造它——编码下拉换的是**字节读法**（那是 B12c 那一形，字数会跟着变），
+ * 章被怎么切是 `chapter-detector` 决定的，用户点不出来。所以这一条走台架手 `setRowChapterCount`：
+ * 把库里那一行的章数改成比真值少 1，字节与字数都不碰。**只有这一格不同**＝门若不看它，就会走跳过那支。
+ *
+ * 判"重写"不只看那句 toast：toast 只证明门做了决定。决定落没落，读的是**被写的那个对象**——
+ * 那一行的章数会从改过的值回到真值（`writeNovelOnce` 重新存了快照），`updatedAt` 会前进。
+ */
+test("B12e 字数一格没变、只有章数被改成不同（同一份字节换了切法）：不算重复，重写并点名两边章数（格 1）", async ({ page }) => {
+  await openOffline(page);
+  const body = miniNovel("章数快照");
+  await importFiles(page, [txtFile("章数正读.txt", body)]);
+  await expect(shelfCard(page, "章数正读")).toBeVisible();
+
+  const before = await readRowShape(page, USER, "章数正读");
+  // 硬断言台架的手有东西可改：真值不是数字或只有 1 章，`- 1` 就造不出"不同"那一形
+  expect(before.chapterCount, "这一行要带着章数快照，甲才比得到").not.toBeNull();
+  expect(before.chapterCount!).toBeGreaterThan(1);
+  const totalChars = before.totalChars;
+  const shifted = before.chapterCount! - 1;
+  await setRowChapterCount(page, USER, "章数正读", shifted);
+
+  await importFiles(page, [txtFile("章数正读.txt", body)]);
+
+  // 两边的**字数是同一个数字**（写进正则的是刚从库里读出来那把），差别只在章数——这正是老闸漏的那一形
+  await expect(
+    page.getByText(new RegExp(`同一份文件，这次读出来的形状不一样（书架上那本《章数正读》按上一次的读法是 ${shifted} 章／${totalChars} 字，这次是 ${before.chapterCount} 章／${totalChars} 字）——按这一次的读法重写那一本`)),
+  ).toBeVisible();
+  await expect(page.getByText(/已经在书架上了（按内容认出是同一本/)).toHaveCount(0);
+  // 重写是原地换那一行（同一枚指纹＝同一行），不许长出第二张卡
+  await expect(shelfCount(page)).toContainText("1");
+
+  await expect
+    .poll(async () => (await readRowShape(page, USER, "章数正读")).chapterCount, { message: "重写要把这次的章数存回去" })
+    .toBe(before.chapterCount);
+  expect((await readRowShape(page, USER, "章数正读")).updatedAt, "整行 put 的证据落在被写的那个对象上").toBeGreaterThan(before.updatedAt);
+});
+
+/**
+ * 格 1 的"不知道"那一支：**老行压根没记章数**（那一格是这一次才补进 `writeNovelOnce` 的），
+ * 甲必须退回"只比字数"。拿 null 当 0 会让每一本老书重导一次就被重写一次（0 ≠ 真章数），
+ * 代价是把读者删掉的章节静默放回来——所以这一形要判的是"跳过"，而且是**一处都不动**的跳过。
+ *
+ * 负向断言带的正向对照臂（坑 134）：台架手抹掉那一格之后，`readRowShape` 当场读到 null——
+ * 读写这两条路都活着；所以重导之后那一格**仍是 null**（没被写成 0）、`updatedAt` 纹丝不动，
+ * 才是"门真的没碰那一行"，而不是"我读不到"。
+ */
+test("B12f 那一行没记章数（升级前的老书）＋同字节重导：章数那一格当不知道，退回只比字数照样跳过", async ({ page }) => {
+  await openOffline(page);
+  const body = miniNovel("老行没章数");
+  await importFiles(page, [txtFile("老行那一本.txt", body)]);
+  await expect(shelfCard(page, "老行那一本")).toBeVisible();
+
+  await setRowChapterCount(page, USER, "老行那一本", null);
+  const legacy = await readRowShape(page, USER, "老行那一本");
+  expect(legacy.chapterCount, "台架那一抹要读得回来，否则下面的负向断言恒真").toBeNull();
+
+  await importFiles(page, [txtFile("老行那一本.txt", body)]);
+
+  await expect(page.getByText(/已经在书架上了（按内容认出是同一本，文件名一样也算、改了名字也算），这次没动它/)).toBeVisible();
+  await expect(page.getByText(/按这一次的读法重写那一本/)).toHaveCount(0);
+  await expect(shelfCount(page)).toContainText("1");
+
+  const after = await readRowShape(page, USER, "老行那一本");
+  expect(after.chapterCount, "跳过就是跳过：不许把 null 补写成 0").toBeNull();
+  expect(after.totalChars).toBe(legacy.totalChars);
+  expect(after.updatedAt, "跳过那一支一处都不动，这格前进就说明真写了").toBe(legacy.updatedAt);
 });
 
 test("B13 从书库「加入书架」：当场就在书架上、点得开、章节真是取回来的、join 真发过、刷新之后还在", async ({ page }) => {

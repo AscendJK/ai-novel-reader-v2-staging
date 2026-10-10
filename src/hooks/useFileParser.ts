@@ -105,11 +105,12 @@ export function useFileParser() {
       // 书的 id 就是那份字节的指纹，所以"重导同一本"落进的是**同一行**，而写入那一只手是
       // 「整行 put ＋ 章节先删再写 ＋ 清掉那一本的向量 ＋ 把进书架的时间刷成现在」——
       // 内容一个字没变，这几样代价全是白付的（最疼的是向量：下次语义检索要从头重建）⇒ 跳过。
-      // 但"同一枚字节"不等于"同一个读法"：编码选错再导一次，字节相同、解出来的正文不同，
+      // 但"同一枚字节"不等于"同一个读法"：编码选错再导一次、或章节探测器换了切法，字节相同、解出来的样子不同，
       // 那是修那一本，不是重复导入 ⇒ 比形状，对不上就照旧写入并明说。
-      // 形状只比**行里存着的那一格字数**：`novels` 行里没有章数那一格（`database.ts:152` 的
-      // `novels: "id, createdAt"`，`writeNovelOnce` 的 put 也没带它），现数章节又会上面那条
-      // "读者删过一章"的坑——把重导误判成换读法，顺手把他刚删的那章静默放回来。
+      // 形状比**行上存着的那两格**（`chapterCount` ＋ `totalChars`，上一次解析留下的快照）：
+      // 都不现数章节——现数的话一旦比快照小（读者删过一章）就把普通重导误判成"换种读法"，顺手把他刚删的那章放回来。
+      // 章数那一格是格 1（制作人 2026-10-10「都要」）才补进 `writeNovelOnce` 的，**老行没有它**：
+      // 没有＝这台不知道，只能退回"只比字数"。不许把 null 当 0——那会让每一本老书重导一次就被重写一次。
       // 认两格：丁之后新行的 `id`，与老行被「指认原文件」补过的那格 `contentHash`。
       // 查库这一发自己失败就当"没有"继续入库：宁可重复，也不许把一本新书说成"已有"而拒了它。
       let onShelf: Awaited<ReturnType<typeof findShelfNovelByHash>> = null;
@@ -119,14 +120,20 @@ export function useFileParser() {
         console.warn("[useFileParser] 按指纹查书架没成，按「没有」继续入库:", e);
       }
       if (onShelf) {
-        if (onShelf.totalChars === novel.totalChars) {
+        const sameChapters = onShelf.chapterCount === null || onShelf.chapterCount === novel.chapterCount;
+        if (sameChapters && onShelf.totalChars === novel.totalChars) {
           setProgress(100);
           showToast(`《${onShelf.title}》已经在书架上了（按内容认出是同一本，文件名一样也算、改了名字也算），这次没动它`, "info");
           return null;
         }
+        // 那本老行没记章数时说「N 字（那一次没记章数）」：不能把不知道的那一格藏起来，
+        // 也不能拿 0 去凑——凑出来的这句话是在骗人。
+        const storedShape = onShelf.chapterCount === null
+          ? `${onShelf.totalChars} 字（那一次没记章数）`
+          : `${onShelf.chapterCount} 章／${onShelf.totalChars} 字`;
         showToast(
-          `同一份文件，这次解出来的字数不一样（书架上那本《${onShelf.title}》按上一次的读法是 ${onShelf.totalChars} 字，`
-          + `这次是 ${novel.totalChars} 字）——按这一次的读法重写那一本`,
+          `同一份文件，这次读出来的形状不一样（书架上那本《${onShelf.title}》按上一次的读法是 ${storedShape}，`
+          + `这次是 ${novel.chapterCount} 章／${novel.totalChars} 字）——按这一次的读法重写那一本`,
           "warn"
         );
       }
