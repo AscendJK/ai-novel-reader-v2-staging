@@ -2,7 +2,8 @@ import { useCallback, useRef, useState } from "react";
 import { useNovelStore } from "@/stores/novel-store";
 import { useSummaryStore } from "@/stores/summary-store";
 import { useAPIStore } from "@/stores/api-store";
-import { useUIStore } from "@/stores/ui-store";
+import { useUIStore, rehydrateUIPrefs } from "@/stores/ui-store";
+import { rehydrateTTSPrefs } from "@/stores/tts-store";
 import { useRAGStore } from "@/stores/rag-store";
 import { loadAllNovels, loadSummaries, cleanupDeletedRecords, deleteUserData, loadNovel } from "@/db/repositories";
 import { getUserDB, setCurrentUser, deleteUserDB } from "@/db/database";
@@ -504,6 +505,10 @@ const applySyncData = useCallback(async (data: SyncData) => {
     // 读一次——应用启动时未登录读到的是空 key。登录后必须重新加载，
     // 否则离线重登（syncOnce 失败、无服务器合并）时打开小说会回到第一章。
     useNovelStore.getState().reloadReadingPositions();
+    // 同一把理由管口味那十二格：期末③甲之后它们也按用户名分键，而**本标签页换身份不 reload**，
+    // 不重读就还挂着"无身份那一次 boot"从裸键读到的那套——症状是换回自己的名字，屏幕上还是设备默认字号。
+    rehydrateUIPrefs();
+    rehydrateTTSPrefs();
 
     // 先注册同步 handler（不触发立即同步）：下方冲突分支里的 syncOnce 需要
     // gatherChanges/applyData 已就位才能工作。周期同步的 t=0 推送仍然推迟到

@@ -4,7 +4,7 @@ import { stubBackend, idleTtsStatus, type Backend } from "../fixtures/backend";
 import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT, CLOUD_ACCOUNT_SUB, fakeBook, type CloudStub } from "../fixtures/cloud";
 import { mapFixture, mapPlace } from "../fixtures/map";
 import { openApp, sel } from "../pages/app";
-import { openSettings, leaveSettings, openSummaryPanel } from "../pages/settings";
+import { openSettings, leaveSettings, openSummaryPanel, signIn, signOut } from "../pages/settings";
 import { panel } from "../pages/panel";
 import { chapterSection, miniNovel, importFiles, txtFile, openBook, backToShelf, navChapter, makeLegacyRow } from "../pages/shelf";
 
@@ -1301,6 +1301,13 @@ const PREF_LOCAL_MOM = Date.now() - 5 * 60_000;
 /** 防抖那一档（`CLOUD_PREFS_DEBOUNCE_MS=8000`）加余量：判"这一趟没反推"要等过它才说得出口 */
 const DEBOUNCE_SETTLE_MS = 11_000;
 
+/** BC32：同一浏览器两个名（各人一份那一格）。书要每人各导一次——两人各挂一个 IndexedDB 库，甲那本不在乙的书架上 */
+const PREF_USER_A = "e2e-prefs-a";
+const PREF_USER_B = "e2e-prefs-b";
+const PREF2_TITLE = "口味两人这本";
+const PREF2_FILE = "口味两人这本.txt";
+const PREF2_BODY = miniNovel("PREF2_BODY");
+
 /** 本机那一格里那一枚的值（按用户一把键＝③甲，读的是**页面上真存在的那把**） */
 function readPrefOnPage(page: Page, base: string): Promise<string | null> {
   return page.evaluate((b) => {
@@ -1455,5 +1462,70 @@ test.describe("期末：阅读口味整包换与一键换回在真页面上（�
     await leaveSettings(page);
     await openShelfBook(page, PREF_TITLE);
     await expect.poll(() => screenFontSize(page), { timeout: 20_000, message: "换回来之后屏幕上要真是那一个字号" }).toBe("19px");
+  });
+
+  /**
+   * BC32＝③甲那一格第一次上真页面。以前只有 jsdom 判据（`prefs.test.ts` P1＋刀 K4），它判的是**键名**：
+   * 「按用户一把键」写对了，屏幕上活的那一份归谁、换身份之后重不重读，jsdom 看不见（坑 93／161 那一族）。
+   * 本标签页换身份**不走 reload**（`useSyncOrchestration.ts:470-500` 那段注释：API 配置靠 `loadFromDB()` 重读，
+   * 否则设置页会挂着旧用户那一份），而 `ui-store` 的十二格只在 `onPrefsApplied` 上重读——
+   * 那条腿只有云上落回来／一键换回才走。所以这一条同时钉两头：**键按人各一份**，且**屏幕也按人换一套**。
+   */
+  test("BC32：同一浏览器换到另一个名 ⇒ 屏幕上画的那一个字号属于那一个名（各人一份落到界面上）", async ({ page }) => {
+    test.setTimeout(180_000);
+    await stubBackend(page, {
+      ...idleTtsStatus,
+      "GET /api/novels": { body: [] },
+      "GET /api/rag/statuses/all": { body: {} },
+      "POST /api/novels": { body: { novelId: "srv-prefs-1" } },
+      "POST /api/novels/**": { body: { ok: true } },
+      "POST /api/sync/**": { body: { ok: true } },
+      "GET /api/sync/**": { body: { ok: true, data: null } },
+      // 换名登录会真发一次注册（D 组同一理由），不桩住就卡在遮罩上
+      "POST /api/sync/register": { body: { isNew: false, clientId: "e2e-client", token: "e2e-token", activeCount: 1, data: null } },
+    });
+    const bump = async (dir: "up" | "down", times: number) => {
+      const bigger = page.getByRole("button", { name: "增大字号", exact: true });
+      if ((await bigger.count()) === 0) await page.getByTitle("字体设置").click();
+      await bigger.first().waitFor({ state: "visible", timeout: 20_000 });
+      const btn = page.getByRole("button", { name: dir === "up" ? "增大字号" : "减小字号", exact: true }).first();
+      for (let i = 0; i < times; i += 1) await btn.click();
+    };
+    const bare = () => page.evaluate((k) => localStorage.getItem(k), FONT_KEY);
+
+    await signIn(page, PREF_USER_A);
+    await importFiles(page, [txtFile(PREF2_FILE, PREF2_BODY)]);
+    await expect(shelfTitle(page, PREF2_TITLE)).toBeVisible();
+    await openShelfBook(page, PREF2_TITLE);
+    await expect.poll(() => screenFontSize(page)).toBe("18px");
+    // 按 4 下＝22px。**不许按到 24 以上**：`ReadingToolbar.tsx:96` 那颗「增大字号」在 24 就 disabled
+    // （它是 `Math.min(24, +1)`，比 store 的 48 天花板紧），按过头这一条会红在"按钮点不动"而不是判据（第一跑就这样）
+    await bump("up", 4);
+    await expect.poll(() => screenFontSize(page)).toBe("22px");
+    expect(await readPrefOnPage(page, FONT_KEY), "甲挑的那一把要落在甲名下").toBe("22");
+    await backToShelf(page);
+
+    await signOut(page);
+    await signIn(page, PREF_USER_B);
+    await importFiles(page, [txtFile(PREF2_FILE, PREF2_BODY)]);
+    await openShelfBook(page, PREF2_TITLE);
+    await expect
+      .poll(() => screenFontSize(page), { timeout: 20_000, message: "换到乙名之后屏幕上还是甲那一个字号＝活着的 store 没跟着身份重读" })
+      .toBe("18px");
+    expect(await readPrefOnPage(page, FONT_KEY), "乙没挑过口味 ⇒ 他那把键不该凭空是甲那个数").not.toBe("22");
+    await bump("up", 1);
+    await expect.poll(() => screenFontSize(page)).toBe("19px");
+    expect(await readPrefOnPage(page, FONT_KEY), "乙按的那一下要落进乙自己那把键，不许拿甲那一份做加法").toBe("19");
+    expect(await bare(), "裸键是**这台设备自己的**那一份：懒迁只抄不写，谁都不许盖它").toBeNull();
+    await backToShelf(page);
+
+    await signOut(page);
+    await signIn(page, PREF_USER_A);
+    await openShelfBook(page, PREF2_TITLE);
+    await expect
+      .poll(() => screenFontSize(page), { timeout: 20_000, message: "换回甲名要看见甲自己挑的那一套" })
+      .toBe("22px");
+    expect(await readPrefOnPage(page, FONT_KEY)).toBe("22");
+    expect(await bare()).toBeNull();
   });
 });
