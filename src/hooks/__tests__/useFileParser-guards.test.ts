@@ -461,3 +461,27 @@ describe("同指纹已经在书架上就跳过，不许覆盖（乙）", () => {
     expect(result.current.error).toBeNull();
   });
 });
+
+/**
+ * 导入那一发要把字节指纹送给后端（文档 §55.7，2026-10-10 真后端台架抓出来的）。
+ *
+ * 为什么值得单钉一条：POST `/api/novels` 在产品里有**三条**腿（这里的导入、
+ * `syncJoinedNovels` 的自愈补传、`handleOrphaned` 的孤儿补传），而后端写入侧是
+ * **fill-once**——先到那一发定身份。上一批只给自愈那条带上了指纹，真后端那一跑
+ * 量回来是 12 行新记录 `content_hash` 全 NULL：因为**导入才是那行的第一次出现**。
+ * 这一形假绿层看不出来（三条腿各在各自的调用点），jsdom 也只有自愈那条有判据。
+ */
+describe("导入那一发要把身份一起送上去", () => {
+  it("POST /api/novels 的正文里要带 contentHash，且与 `id` 同源（口径丁：id 就是这枚指纹）", async () => {
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("指纹.txt", MB));
+    });
+    const calls = vi.mocked(apiFetch).mock.calls as Array<[string, { method?: string; body?: string } | undefined]>;
+    const upload = calls.find(([u, init]) => u === "/api/novels" && init?.method === "POST");
+    expect(upload, "导入这一趟压根没往后端传书 ⇒ 这一判据量的就不是导入那条腿").toBeTruthy();
+    const body = JSON.parse(upload![1]!.body!) as { novel: { id?: string; contentHash?: string } };
+    expect(body.novel.contentHash, "不送指纹 ⇒ 后端那一副本永远空着那一格，别的腿再来也补不上第一次").toBe("a".repeat(64));
+    expect(body.novel.id, "一格新格旧＝两台各认各的身份").toBe(body.novel.contentHash);
+  });
+});

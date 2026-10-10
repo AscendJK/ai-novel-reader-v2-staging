@@ -169,6 +169,9 @@ export function useFileParser() {
                   id: novel.id, title: novel.title, author: novel.author,
                   fileName: novel.fileName, fileFormat: novel.fileFormat,
                   totalChars: novel.totalChars, chapterCount: novel.chapterCount,
+                  // 导入这一发是后端那行的**第一次**出现，而写入侧是 fill-once（谁先空着谁被补，补上就不许改写）
+                  // ⇒ 这一发不送，后端那一副本就一直是"没身份的那一行"，自愈那条腿也带不回来（真后端台架量到 12 行全 NULL）
+                  contentHash: novel.contentHash ?? null,
                   createdAt: novel.createdAt,
                 },
                 chapters: novel.chapters.map((c) => ({

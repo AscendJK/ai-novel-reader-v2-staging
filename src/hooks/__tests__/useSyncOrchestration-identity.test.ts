@@ -81,6 +81,7 @@ vi.mock("@/rag/model-loader", () => ({ downloadModel: vi.fn(async () => undefine
 vi.mock("@/lib/toast-store", () => ({ showToast: vi.fn() }));
 
 import { useSyncOrchestration } from "@/hooks/useSyncOrchestration";
+import { loadNovel } from "@/db/repositories";
 import { useNovelStore } from "@/stores/novel-store";
 import { useSummaryStore } from "@/stores/summary-store";
 import { useUIStore } from "@/stores/ui-store";
@@ -322,6 +323,43 @@ describe("登录失败的两种待遇", () => {
     const calls = syncClient.setTimerSyncGate.mock.calls.map((c) => c[0]);
     expect(calls[0], "prepareSync 先关闸").toBe(true);
     expect(calls[calls.length - 1], "最后一步必须是放开").toBe(false);
+  });
+});
+
+/**
+ * 孤儿补传那一发也得带字节指纹（文档 §55.7，2026-10-10 真后端台架抓出来的）。
+ *
+ * 为什么单独钉：POST `/api/novels` 在产品里有**三条**腿（导入 `useFileParser`、同步自愈
+ * `syncJoinedNovels`、这里的孤儿补传），后端写入侧是 fill-once（先到那发定身份），
+ * 所以**少一条腿就少一本有身份的书**——上一批只给了自愈那条，真后端那一跑量回来是
+ * 12 行新记录 `content_hash` 全 NULL。这一形假绿层看不出来：三条腿各在各自的调用点。
+ */
+describe("孤儿数据补传那一发", () => {
+  const HASH = "f".repeat(64);
+
+  it("补传要把指纹一起送上去（这一发常常是后端那行的第一次出现）", async () => {
+    localStorage.setItem("sync-username", USER_OLD);
+    vi.mocked(loadNovel).mockResolvedValue({
+      id: "np-1", title: "孤儿那本", author: "作者", fileName: "n.txt", fileFormat: "txt",
+      totalChars: 100, chapterCount: 1, contentHash: HASH, createdAt: 5,
+      chapters: [{ id: "np-1-ch0", novelId: "np-1", index: 0, title: "第一章", content: "正文", startOffset: 0, endOffset: 2 }],
+    } as never);
+    apiFetch.mockImplementation(async () => ({ ok: true, status: 200, json: async () => ({ novelId: "np-1" } as never) }));
+
+    const { result } = hook();
+    await act(async () => { result.current.startSync(); });
+    const cfg = syncClient.start.mock.calls[0]?.[0] as { onOrphaned?: (ids: string[]) => Promise<void> };
+    expect(cfg?.onOrphaned, "syncClient.start 没挂上 onOrphaned ⇒ 这一判据量的不是补传那条腿").toBeTruthy();
+    await act(async () => { await cfg.onOrphaned!(["np-1"]); });
+
+    // 这只 apiFetch 的签名不带参数 ⇒ mock.calls 的元素是空元组，直接转会被 tsc 拦（要经 unknown）
+    const upload = (apiFetch.mock.calls as unknown as Array<[string, { method?: string; body?: string } | undefined]>)
+      .find(([u, init]) => u === "/api/novels" && init?.method === "POST");
+    expect(upload, "补传这一趟压根没发 /api/novels").toBeTruthy();
+    const body = JSON.parse(upload![1]!.body!) as { novel: { id?: string; contentHash?: string } };
+    expect(body.novel.id).toBe("np-1");
+    expect(body.novel.contentHash, "不送指纹 ⇒ 后端那一副本永远空着那一格，自愈那条腿也补不回来").toBe(HASH);
+    expect(syncClient.pushNow, "补传成功要立刻重推那批被跳过的孤儿数据").toHaveBeenCalledTimes(1);
   });
 });
 

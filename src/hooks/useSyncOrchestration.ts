@@ -384,6 +384,9 @@ const applySyncData = useCallback(async (data: SyncData) => {
               id: novel.id, title: novel.title, author: novel.author,
               fileName: novel.fileName, fileFormat: novel.fileFormat,
               totalChars: novel.totalChars, chapterCount: novel.chapterCount,
+              // 补传这一发可能是后端那行的第一次出现（孤儿数据先到了、书还没上架）⇒ 指纹同样要带上，
+              // 否则 fill-once 之后那一格永远空着，后端这份没有身份
+              contentHash: novel.contentHash ?? null,
               createdAt: novel.createdAt,
             },
             chapters: novel.chapters.map((c) => ({
