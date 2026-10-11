@@ -10,7 +10,7 @@ import { userKey } from "@/lib/user-utils";
 // 期末③甲之后口味也是按人一把键，删用户那一趟要按名带走（名单见 `deleteUserData` 第 5 步）
 import { prefsUserKeys } from "@/lib/prefs";
 // 只拿云端水位那一格（`cloud/marks.ts` 不 import 库，起不成循环依赖）
-import { cloudCellMarks, CLOUD_CELL_MARK_KEY } from "@/cloud/marks";
+import { cloudCellMarks, CLOUD_CELL_MARK_KEY, dropCellMarks } from "@/cloud/marks";
 import type { GraphData } from "@/hooks/useSummarizer";
 
 export type { MapRecord, GraphRecord };
@@ -304,45 +304,66 @@ export async function loadAllNovels(): Promise<Novel[]> {
   }
 }
 
+/**
+ * 这台设备上还有没有别的本机用户留着这本（口径 ㊀-C 的那条红线）。
+ * 读手与删用户那段共用同一只（`readUserNovelIds`），不另造一套按书名数的算法。
+ *
+ * 严重度要说准：别的用户**不是读不到书**——正文与那四样都在各自的用户库里；
+ * 被清掉的只是设备级共享那份语义索引，后果是**下次问答／建库重算一遍嵌入**（花厂商额度＋慢）。
+ * @returns 还留着这本的那个用户名；没人留 ⇒ null
+ */
+async function findOtherLocalUserKeepingNovel(novelId: string): Promise<string | null> {
+  const me = localStorage.getItem("sync-username");
+  for (const u of getLocalUsers()) {
+    if (u === me) continue;
+    const rows = await readUserNovelIds(`ai-novel-reader-${u}`);
+    if (rows.some((r) => r.id === novelId)) return u;
+  }
+  return null;
+}
+
+/**
+ * **书架退仓**（口径 ㊀，制作人 2026-10-12 深夜：「除了删除小说正文，全部都是以前端为准的」＋
+ * 「我不希望产生任何冗余的数据」）：这本书在「这台 · 这个用户名下」的一切**当场物理消失**，
+ * 不留作废章、不留收据、不留按书的水位。
+ *
+ * 三层各管一件事（设计 §1）：
+ * - **本机这一层**：七张表按 `novelId` 物理删（`summaries` 一张表装四类：章节总结／全书总览／
+ *   人物关系分析／剧情时间线，`summary-store.ts:12` ⇒ 一起走），加上按书的那几枚 localStorage 键。
+ * - **设备共享那一层**（`sharedDB.ragCache`）：只有这台没有任何一个本机用户还留着这本才清。
+ * - **仓库那一层**（后端书库／云端池子／别人名下那一格）：这里**一个字都不写**——
+ *   后端与云端由"每次同步对账"那条腿去清平（`useSyncOrchestration.ts`），前端不猜送达、也不记账。
+ */
 export async function deleteNovel(novelId: string): Promise<void> {
   const udb = getUserDB();
   try {
     // Dexie TS 重载最多支持 4 表参数，运行时支持更多，用类型断言绕过
-    await (udb.transaction as (...args: unknown[]) => Promise<void>)("rw", udb.chapters, udb.summaries, udb.notes, udb.novels, udb.graphs, udb.maps, async () => {
-      // Soft-delete chapters so sync stays consistent with summaries/soft-deleted data
-      const now = Date.now();
-      const novelChapters = await udb.chapters.where("novelId").equals(novelId).toArray();
-      for (const ch of novelChapters) {
-        if (!ch.deleted) await udb.chapters.put({ ...ch, deleted: now });
-      }
-      // Soft-delete summaries, notes, graphs, and maps so sync propagates the deletion
-      const novelSummaries = await udb.summaries.where("novelId").equals(novelId).toArray();
-      for (const s of novelSummaries) {
-        if (!s.deleted) await udb.summaries.put({ ...s, deleted: now, updatedAt: now });
-      }
-      const novelNotes = await udb.notes.where("novelId").equals(novelId).toArray();
-      for (const n of novelNotes) {
-        if (!n.deleted) await udb.notes.put({ ...n, deleted: now, updatedAt: now });
-      }
-      const novelGraphs = await udb.graphs.where("novelId").equals(novelId).toArray();
-      for (const g of novelGraphs) {
-        if (!g.deleted) await udb.graphs.put({ ...g, deleted: now, updatedAt: now });
-      }
-      const novelMaps = await udb.maps.where("novelId").equals(novelId).toArray();
-      for (const m of novelMaps) {
-        if (!m.deleted) await udb.maps.put({ ...m, deleted: now, updatedAt: now });
-      }
+    await (udb.transaction as (...args: unknown[]) => Promise<void>)("rw", udb.chapters, udb.summaries, udb.notes, udb.novels, udb.graphs, udb.maps, udb.cloudPendingBlobs, async () => {
+      await udb.chapters.where("novelId").equals(novelId).delete();
+      await udb.summaries.where("novelId").equals(novelId).delete();
+      await udb.notes.where("novelId").equals(novelId).delete();
+      await udb.graphs.where("novelId").equals(novelId).delete();
+      await udb.maps.where("novelId").equals(novelId).delete();
+      // 还没传上云的那本原文（几十 MB）：书架都没这本了，留着没人再读它
+      await udb.cloudPendingBlobs.where("novelId").equals(novelId).delete();
       await udb.novels.delete(novelId);
     });
-    // Clean up shared data (ragCache + in-memory indexCache)
-    const cacheEntries = await sharedDB.ragCache.where("novelId").equals(novelId).toArray();
-    for (const entry of cacheEntries) {
-      await sharedDB.ragCache.delete(entry.id);
-      useRAGStore.getState().removeCachedKey(entry.id);
+    // 四枚"这本这一类似乎已上云"的水位：按书记在本地的账，㊀-B 不留
+    dropCellMarks(novelId);
+    // 设备级共享索引：这台还有别人的书架在用就留着（上一条判据），没人用了才清
+    const keeper = await findOtherLocalUserKeepingNovel(novelId);
+    if (keeper) {
+      console.log(`[retreat] 《${novelId.slice(0, 12)}… 的共享索引给本机用户〈${keeper}〉留着（他书架上还有这本）`);
+    } else {
+      const cacheEntries = await sharedDB.ragCache.where("novelId").equals(novelId).toArray();
+      for (const entry of cacheEntries) {
+        await sharedDB.ragCache.delete(entry.id);
+        useRAGStore.getState().removeCachedKey(entry.id);
+      }
+      try {
+        clearCache(novelId);
+      } catch { /* ignore import errors */ }
     }
-    try {
-      clearCache(novelId);
-    } catch { /* ignore import errors */ }
 
     try {
       const user = localStorage.getItem("sync-username");
@@ -721,36 +742,44 @@ async function doCleanupDeletedRecords() {
       return count;
     };
 
-    // 章节墓碑分两种处理（round 2 R-17）：
-    //   novels 行还在 → 正常按年龄物理删除；
-    //   novels 行已没了 → 这就是"用户在书架上删过这本书"的唯一证据
-    //     （syncJoinedNovels 靠"novels 缺失 + 章节墓碑在"判定不再重新下载）。
-    //     物理删掉它，一旦当初的 /leave 请求没送达（离线删书），服务端仍认为
-    //     joined，30 天后整本书连同云端摘要/笔记重新下载 = 删除复活。
-    //     但也不能整本正文永久占盘，所以清空 content、保留标记。
+    // 口径 ㊀：书名行已经没了 ⇒ 那些作废章**不是"某一条删除"的凭据**，是历代退仓压箱底的收据。
+    // 它们在两条上行腿上永远推不出去（`pushNovelCell`／`pushNovelStack` 都先按 `novels` 行取指纹，
+    // 取不到就 `skipped:no_hash`），而"别再把它下载回来"那半句今天也换了凭据＝每次同步对账
+    // （`useSyncOrchestration.ts`，不读本机历史）。既不传播任何东西、又不再有闸的作用 ⇒ 当场物理抹，
+    // 不看年龄也不看双水位。**反面那一半由判据 R3 第二条钉着：书还在书架上的条目级墓碑一律不动。**
     const existingNovelIds = new Set(await db.novels.toCollection().primaryKeys());
-    const deletableChapters: typeof oldChapters = [];
-    const stripTargets = oldChapters.filter((c) => !existingNovelIds.has(c.novelId) && c.content !== "");
-    for (const c of oldChapters) {
-      if (!existingNovelIds.has(c.novelId)) continue;
-      deletableChapters.push(c);
+    const deleteIdsInBatches = async (ids: string[], table: Table<{ id: string }, string>): Promise<number> => {
+      let count = 0;
+      for (let i = 0; i < ids.length; i += GC_BATCH_SIZE) {
+        const batch = ids.slice(i, i + GC_BATCH_SIZE);
+        await table.bulkDelete(batch);
+        count += batch.length;
+        await yieldToMainThread();
+      }
+      return count;
+    };
+    let orphanCount = 0;
+    const tombstoneTables = [db.chapters, db.summaries, db.notes, db.graphs, db.maps] as unknown as
+      Array<Table<{ id: string; novelId: string; deleted?: number }, string>>;
+    for (const table of tombstoneTables) {
+      const ids: string[] = [];
+      await table.each((rec) => {
+        if (!rec.deleted || existingNovelIds.has(rec.novelId)) return;
+        ids.push(rec.id);
+      });
+      orphanCount += await deleteIdsInBatches(ids, table as unknown as Table<{ id: string }, string>);
     }
-    let stripped = 0;
-    for (let i = 0; i < stripTargets.length; i += GC_BATCH_SIZE) {
-      const batch = stripTargets.slice(i, i + GC_BATCH_SIZE);
-      await db.chapters.bulkPut(batch.map((c) => ({ ...c, content: "", startOffset: 0, endOffset: 0 })));
-      stripped += batch.length;
-      await yieldToMainThread();
-    }
+
+    const deletableChapters: typeof oldChapters = oldChapters.filter((c) => existingNovelIds.has(c.novelId));
 
     cCount = await deleteInBatches(deletableChapters, db.chapters);
     sCount = await deleteInBatches(oldSummaries, db.summaries);
     nCount = await deleteInBatches(oldNotes, db.notes);
     gCount = await deleteInBatches(oldGraphs, db.graphs);
     mCount = await deleteInBatches(oldMaps, db.maps);
-    if (cCount || sCount || nCount || gCount || mCount || stripped) {
+    if (cCount || sCount || nCount || gCount || mCount || orphanCount) {
       console.log(`[gc] cleaned ${cCount} chapters, ${sCount} summaries, ${nCount} notes, ${gCount} graphs, ${mCount} maps`
-        + (stripped ? `；另有 ${stripped} 条章节墓碑因所属小说行已删除而只清正文、保留标记` : ""));
+        + (orphanCount ? `；另有 ${orphanCount} 行属于已退仓的那本书（书名行已不存在），当场物理抹掉，不再等 30 天` : ""));
     }
   } catch (e) { console.error("[gc] cleanupDeletedRecords failed:", e); }
 }

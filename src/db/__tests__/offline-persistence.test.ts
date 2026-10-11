@@ -92,25 +92,33 @@ describe("离线刷新/重登后的数据持久化", () => {
 });
 
 describe("软删与自愈判定", () => {
-  it("deleteNovel 软删章节后目录消失（历史 bug 现象），但 shouldDownloadNovel 判定需要自愈下载", async () => {
+  /**
+   * ㊀（2026-10-12 深夜）把这条**换了锚**：`deleteNovel` 现在是硬删（口径 ㊀-B 不留作废章、
+   * 也不留"别再下载"的收据），所以这一档不能再拿它造"书名行在、章节全软删"那一形。
+   * 自愈判定本身照旧要钉——那一形今天有另一个来源：**历史误删留下的旧存档**与写入异常，
+   * 这里直接摆行来判（判的还是同一只手 `shouldDownloadNovel`）。
+   */
+  it("deleteNovel 之后本机一行不剩；而「书名行在、章节全被软删」那一形仍判该自愈下载", async () => {
     const novel = makeNovel("n1", 3);
     await saveNovel(novel);
 
-    // 历史 bug 路径：deleteNovel 被误触发 → 章节软删 → 目录空
     await deleteNovel("n1");
 
-    const loaded = await loadNovel("n1");
-    expect(loaded).toBeNull(); // 目录消失（bug 现象）
-
-    // 自愈判定：novel 记录还在但章节全被软删 → 需要从服务器重新下载
     const { getUserDB } = await import("../database");
     const db = getUserDB();
-    const existing = await db.novels.get("n1");
-    const chapters = await db.chapters.where("novelId").equals("n1").toArray();
-    expect(existing).not.toBeNull();
+    expect(await loadNovel("n1"), "目录该消失").toBeNull();
+    expect(await db.novels.get("n1")).toBeUndefined();
+    expect(await db.chapters.where("novelId").equals("n1").count(),
+      "㊀：退仓不留章节收据（整本正文压箱底是旧的形状）").toBe(0);
+
+    // 自愈那一半：书名行还在、章节全被软删（旧存档里那种形状）⇒ 判成"需要从服务器重新下载"
+    await saveNovel(makeNovel("n2", 3));
+    await db.chapters.where("novelId").equals("n2").modify({ deleted: Date.now() } as never);
+    const existing = await db.novels.get("n2");
+    const chapters = await db.chapters.where("novelId").equals("n2").toArray();
     expect(chapters.length).toBe(3);
-    expect(chapters.every((c) => c.deleted)).toBe(true);
-    expect(shouldDownloadNovel(existing, chapters)).toBe(true);
+    expect(chapters.every((c) => c.deleted), "桩没落住：章节没被软删，这一形压根没演出来").toBe(true);
+    expect(shouldDownloadNovel(existing, chapters), "目录读不出来＝该自愈").toBe(true);
   });
 
   it("正常数据 shouldDownloadNovel 判定为不需要下载", async () => {

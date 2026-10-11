@@ -51,6 +51,11 @@ beforeEach(async () => {
   await db.summaries.clear();
   await db.graphs.clear();
   await db.maps.clear();
+  // ㊀ 换锚（2026-10-12 深夜）：这一档判的是**条目级墓碑**（书还在书架上，只删了那一条），
+  // 所以必须把书名行摆上——书名行一旦没了，那些作废章就变成"已退仓那本书压箱底的收据"，
+  // 由 GC 那支新的对等分支当场物理抹（见 `shelf-retreat-local.test.ts` 判据 R3），两条腿别混在一只文件里判。
+  await db.novels.clear();
+  await db.novels.put({ id: NOVEL, title: "还在书架上的那本", fileName: "b.txt", fileFormat: "txt", totalChars: 100, createdAt: Date.now() - 10 * DAY, updatedAt: Date.now() - 10 * DAY } as never);
 });
 
 describe("判据 T1｜云端那份副本没见过这条删除 ⇒ 墓碑留着（删掉的笔记不许复活）", () => {

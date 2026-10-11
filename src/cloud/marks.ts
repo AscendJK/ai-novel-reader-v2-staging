@@ -46,6 +46,29 @@ export function cloudCellMarks(): CellMarks {
   return read();
 }
 
+/**
+ * 退仓（口径 ㊀-B）：这本在这台的四枚水位一起抹掉。
+ *
+ * 清它的理由是**不留按书存的本机账**，不是"不清会丢数据"：这枚戳只被 GC 读，且读的方向是保守的
+ * （重新导入同一本之后新写的墓碑，`updatedAt` 比这枚旧戳新 ⇒ GC 照样不抹）。留着它最多是让 GC 多留几行，
+ * 但那就是这台替一本早已不在书架的书存的账——㊀-B 说这种东西不该存在。
+ */
+export function dropCellMarks(novelId: string): void {
+  if (!novelId) return;
+  const all = read();
+  const next: CellMarks = {};
+  let touched = false;
+  for (const kind of ["notes", "summaries", "maps", "graphs"] as const) {
+    const byBook = { ...(all[kind] ?? {}) };
+    if (novelId in byBook) { delete byBook[novelId]; touched = true; }
+    if (Object.keys(byBook).length > 0) next[kind] = byBook;
+  }
+  if (!touched) return;
+  try {
+    localStorage.setItem(userKey(CLOUD_CELL_MARK_KEY), JSON.stringify(next));
+  } catch { /* 抹不掉只是让 GC 继续保守，不影响退仓本身 */ }
+}
+
 /** 只往前走，不往后退：同一本推了两次，水位取更后的那一枚 */
 export function markCellSynced(kind: CellMarkKind, novelId: string, ms: number): void {
   if (!novelId || !Number.isFinite(ms) || ms <= 0) return;
