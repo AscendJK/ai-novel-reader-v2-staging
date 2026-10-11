@@ -60,7 +60,10 @@ export default defineConfig({
         // 脚本，在 COEP: credentialless 下可能被拒绝（缓存响应无 CORP 头），
         // 导致 Worker 加载失败。走网络由 GitHub Pages 直出（200）更可靠。
         // 删掉这一行会被 e2e 的 H4 打红（判据：precache 里没有 /sherpa-tts/，而 assets 有）。
-        globIgnores: ["**/sherpa-tts/**"],
+        // legacy：`public/legacy/` 是 v2.6.1 前端那份冻结的化石件（旧版那一扇门，不再维护）。
+        // 让新版 SW 把它 precache 进去没有任何好处：两版资源挤进同一只 cache，
+        // 旧版那份的更新与新版的 cleanupOutdatedCaches 互相踩，而旧版本来就该走网络直出。
+        globIgnores: ["**/sherpa-tts/**", "**/legacy/**"],
         // 禁用 workbox 的导航 fallback：否则 NavigationRoute 会抢先对导航
         // 响应 respondWith(precache index.html)，COI 注入的 fetch listener
         // 无法再添加 COOP/COEP 头，页面永远无法 crossOriginIsolated。

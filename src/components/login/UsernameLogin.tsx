@@ -407,6 +407,18 @@ export function UsernameLogin({ localUsers, onLogin, onDelete, error, syncing, o
             </>
           )}
         </CardContent>
+        {/* 旧版那一扇门：它是链接不是按钮——入口唯一的作用是换门，做成 button + onClick 就丢了
+            「右键新开标签／复制链接地址」，浏览器层也没法拿 href 证伪它到底去了哪。
+            路径从 BASE_URL 拼，抄死站点路径的话 base 一换就 404，而 404 不报错、只是门打不开。 */}
+        <p className="text-[10px] text-muted-foreground text-center pb-1 -mt-1">
+          <a
+            data-testid="legacy-entry"
+            href={`${import.meta.env.BASE_URL}legacy/`}
+            className="underline underline-offset-2 decoration-dotted hover:text-foreground"
+          >
+            用旧版 v2.6.1（已停止更新）
+          </a>
+        </p>
         <p className="text-[10px] text-muted-foreground text-center pb-3 -mt-1">
           前端版本 v{APP_VERSION}
         </p>

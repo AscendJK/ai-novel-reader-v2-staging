@@ -9,7 +9,9 @@ export default defineConfig([
   // playwright-report / test-results 是 E2E 跑出来的产物：里面是打包后的压缩 JS，
   // 每跑一次用例就重生成一次。不忽略的话 `eslint .` 会把它们当源码扫出几百条 no-undef，
   // 把整道 verify 闸门砸掉
-  globalIgnores(['dist', 'release', 'server/data', 'public/models', 'public/sherpa-tts', '.fetch', 'playwright-report', 'test-results']),
+  // public/legacy 同理，而且更彻底：那是 v2.6.1 前端那份**冻结**的产物，从此没人再改，
+  // 里面任何一条 lint 命中都永远修不掉——只能不扫（判据见 src/__tests__/legacy-fossil-static.test.ts）
+  globalIgnores(['dist', 'release', 'server/data', 'public/models', 'public/sherpa-tts', 'public/legacy', '.fetch', 'playwright-report', 'test-results']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [

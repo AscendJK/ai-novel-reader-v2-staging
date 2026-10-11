@@ -16,6 +16,8 @@ The frontend is deployed on GitHub Pages. **No installation required** — just 
 
 You can use it without configuring a server (offline mode). Configure a server to enable sync.
 
+The previous release (v2.6.1) keeps its own door at **https://ascendjk.github.io/ai-novel-reader-v2/legacy/** — also reachable from the "use the old version" link at the bottom of the login page. The current version is the default; the old one is frozen and will not receive updates. Both doors share the same browser database and the same backend.
+
 ### Backend (Local Deployment)
 
 The backend provides RAG building, data sync, book library management, and other services, running on your own machine.
