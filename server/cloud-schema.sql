@@ -1,0 +1,163 @@
+-- ============================================================================
+-- 云端书库（Supabase 那一朵云）的建库脚本：两张表 + 一只私有桶 + 十二条行级安全策略。
+--
+-- 这份文件是照着制作人那朵**真云现状**写的，并在真云与本机的空库上各跑过一遍（读数在
+-- docs/云端书库方案.md 与 README 的「云端书库」那一节）。跑两遍不会建重、也不会删掉
+-- 你已经有的东西：每一句都是幂等的（if not exists / drop policy if exists / on conflict do nothing）。
+-- 里面**没有**项目地址、没有钥匙、没有令牌 ⇒ 贴到你自己那朵云的 SQL 控制台整段跑一次就行。
+--
+-- 这一份管不到的三件事（都得在控制台点，SQL 做不了）：
+--   ① 账号：免费档的注册 API 会直接 429，应用里也没有注册入口 ⇒ 账号只能在
+--      Authentication → Users → "Add user" 手建（邮箱＋密码，别勾"要用户确认邮箱"）。
+--   ② 管理员那一把：要带 app_metadata.role = 'admin'（管理页那只能看见／清理全量的手认的就是它）。
+--      普通会话盖不动 app_metadata（实测 403 not_admin），这条口是堵的，不是留的。
+--   ③ 「允许匿名登入」这一档开着与否不影响这里：所有策略都只 to authenticated。
+--
+-- 谓词的两条禁区（都是真云上量出来的，别改）：
+--   · 角色只许读 JWT 里的 app_metadata。**读 user_metadata 就等于没有闸门**——普通会话写得动它，
+--     而且写完直接进新 JWT。
+--   · 每张表都必须 insert／select／update／delete 四条齐全。少 `for update` 那一格，
+--     同一本书第二次往上写会被挡（真云量过）。
+--
+-- 策略形状里那几个"看着奇怪"的取舍，一句话版本（详解在 README 云端那一节）：
+--   · 书目录与原文**读放开给同一朵云里所有登录的人**＝"全家共用一份"的字面含义；
+--   · 两张表的 delete 都**不给家人**，只给 admin ⇒ 应用里压根没有"从云端删除"那颗按钮；
+--   · insert 永远只认自己那把 sub ⇒ 管理员不能替任何人上传，只能让那个人在自己设备上点「补发」。
+-- ============================================================================
+
+-- ── 1. 书目录：一张表，主键就是那份原文的 sha256 ────────────────────────────
+create table if not exists public.cloud_books (
+  content_hash text primary key,                    -- 书的身份＝原文字节的 sha256
+  title        text not null,
+  author       text,
+  file_name    text,
+  file_format  text,                                -- 'txt' | 'epub'
+  size_bytes   bigint not null,
+  storage_path text not null,                        -- 桶里的对象路径 novels/<hash>.<ext>
+  total_chars  bigint,
+  chapter_count int,
+  status       text not null default 'ok',          -- ok | 下架 | 待清理
+  uploaded_at  timestamptz default now(),
+  owner_id     text not null default (auth.jwt() ->> 'sub')   -- 云端替盖章，客户端不用带
+);
+
+alter table public.cloud_books enable row level security;
+
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.cloud_books to authenticated;
+revoke all on public.cloud_books from anon;
+revoke all on public.cloud_books from public;
+
+drop policy if exists "anr_books_select" on public.cloud_books;
+create policy "anr_books_select" on public.cloud_books as PERMISSIVE for SELECT to authenticated
+  using (true);
+
+drop policy if exists "anr_books_insert" on public.cloud_books;
+create policy "anr_books_insert" on public.cloud_books as PERMISSIVE for INSERT to authenticated
+  with check (owner_id = (auth.jwt() ->> 'sub'));
+
+drop policy if exists "anr_books_update" on public.cloud_books;
+create policy "anr_books_update" on public.cloud_books as PERMISSIVE for UPDATE to authenticated
+  using ((owner_id = (auth.jwt() ->> 'sub')) or ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'))
+  with check ((owner_id = (auth.jwt() ->> 'sub')) or ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'));
+
+drop policy if exists "anr_books_delete" on public.cloud_books;
+create policy "anr_books_delete" on public.cloud_books as PERMISSIVE for DELETE to authenticated
+  using (((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'));
+
+-- ── 2. 原文本体：一只私有桶（只有"插"不受限，"删"被触发器拦着，所以别指望这句能撤桶）──
+insert into storage.buckets (id, name, public)
+  values ('library', 'library', false)
+  on conflict (id) do nothing;
+
+drop policy if exists "anr_library_select" on storage.objects;
+create policy "anr_library_select" on storage.objects as PERMISSIVE for SELECT to authenticated
+  using (bucket_id = 'library');
+
+drop policy if exists "anr_library_insert" on storage.objects;
+create policy "anr_library_insert" on storage.objects as PERMISSIVE for INSERT to authenticated
+  with check (bucket_id = 'library' and owner = auth.uid());
+
+drop policy if exists "anr_library_update" on storage.objects;
+create policy "anr_library_update" on storage.objects as PERMISSIVE for UPDATE to authenticated
+  using ((bucket_id = 'library' and owner = auth.uid()) or ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'))
+  with check ((bucket_id = 'library' and owner = auth.uid()) or ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'));
+
+drop policy if exists "anr_library_delete" on storage.objects;
+create policy "anr_library_delete" on storage.objects as PERMISSIVE for DELETE to authenticated
+  using (bucket_id = 'library' and ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'));
+
+-- ── 3. 六类小数据：进度／笔记／摘要／地图／图谱／口味，一张通用表 ──────────
+--    (owner_id, kind, key) 做主键 ⇒ 同一个 (kind,key) 两个人各存一格，互不顶掉。
+--    口味的 key 是固定字面 'global'（它不属于任何一本书）；其余五类的 key＝那本书的 content_hash。
+create table if not exists public.cloud_data (
+  owner_id   text        not null default (auth.jwt() ->> 'sub'),
+  kind       text        not null constraint cloud_data_kind_in
+               check (kind in ('progress','notes','summaries','maps','graphs','preferences')),
+  key        text        not null,
+  json       jsonb       not null,
+  updated_at timestamptz not null default now(),      -- 设备那一把（客户端填）
+  arrived_at timestamptz not null default now(),      -- 云端那一把（下面的触发器每写一次盖一次）
+  deleted    boolean     not null default false,      -- 软删：删掉也要能传播到另一台
+  constraint cloud_data_pkey primary key (owner_id, kind, key)
+);
+
+create index if not exists cloud_data_owner_kind_time
+  on public.cloud_data (owner_id, kind, updated_at desc);
+
+alter table public.cloud_data enable row level security;
+
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.cloud_data to authenticated;
+revoke all on public.cloud_data from anon;
+revoke all on public.cloud_data from public;
+
+drop policy if exists "anr_data_select" on public.cloud_data;
+create policy "anr_data_select" on public.cloud_data as PERMISSIVE for SELECT to authenticated
+  using ((owner_id = (auth.jwt() ->> 'sub')) or ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'));
+
+drop policy if exists "anr_data_insert" on public.cloud_data;
+create policy "anr_data_insert" on public.cloud_data as PERMISSIVE for INSERT to authenticated
+  with check (owner_id = (auth.jwt() ->> 'sub'));
+
+drop policy if exists "anr_data_update" on public.cloud_data;
+create policy "anr_data_update" on public.cloud_data as PERMISSIVE for UPDATE to authenticated
+  using (owner_id = (auth.jwt() ->> 'sub'))
+  with check (owner_id = (auth.jwt() ->> 'sub'));
+
+drop policy if exists "anr_data_delete" on public.cloud_data;
+create policy "anr_data_delete" on public.cloud_data as PERMISSIVE for DELETE to authenticated
+  using ((owner_id = (auth.jwt() ->> 'sub')) or ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'));
+
+-- ── 4. 「云端到达时刻」由云端打：客户端送什么都不盖得住它 ──────────────────
+create or replace function public.cloud_data_stamp() returns trigger
+  language plpgsql as $$ begin new.arrived_at := now(); return new; end $$;
+
+revoke all on function public.cloud_data_stamp() from public;
+grant execute on function public.cloud_data_stamp() to authenticated;
+
+drop trigger if exists cloud_data_arrived on public.cloud_data;
+create trigger cloud_data_arrived
+  before insert or update on public.cloud_data
+  for each row execute function public.cloud_data_stamp();
+
+-- ── 5. 跑完必复验（这四发都是只读，列在这是为了让照做的人能自己核）──────────
+-- 八条表侧策略＋四条桶侧策略，判据＝12 条：
+--   select schemaname||'.'||tablename||' | '||policyname||' | '||cmd||' | '||coalesce(qual,'-')||' | '||coalesce(with_check,'-')
+--     from pg_policies
+--    where (schemaname='public' and tablename in ('cloud_books','cloud_data'))
+--       or (schemaname='storage' and tablename='objects' and policyname like 'anr\_%')
+--    order by 1;
+-- 两张表的列数与主键，判据＝12 列／7 列：
+--   select table_name, count(*) from information_schema.columns
+--     where table_schema='public' and table_name in ('cloud_books','cloud_data') group by table_name;
+-- 桶在、且是私有：
+--   select id, public, file_size_limit from storage.buckets where id='library';
+-- 触发器与函数各一只：
+--   select tgname from pg_trigger where tgrelid='public.cloud_data'::regclass and not tgisinternal;
+--
+-- 撤（只有你自己要清场时用；这份脚本本身不含任何 drop table / drop bucket）：
+--   drop trigger if exists cloud_data_arrived on public.cloud_data;
+--   drop function if exists public.cloud_data_stamp();
+--   drop table if exists public.cloud_data;
+--   drop table if exists public.cloud_books;

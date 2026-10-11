@@ -431,9 +431,49 @@ Same username automatically syncs: reading progress, AI summaries, notes.
 - Large data sets automatically batch sync to avoid timeouts
 - **Single-device online**: only one device per username allowed online at a time; new login kicks the old device
 
-> Theme, font, and API config are not synced — each device / each user stores independently.
+> Reading preferences (theme, font, spacing…) are **not part of backend sync** — each device keeps its own copy. They do travel through the cloud library once you enable it; see "8. Cloud Library" below. API configuration and the cloud address / keys never sync either way: they stay on the device where you typed them.
 
-### 8. Offline Mode
+### 8. Cloud Library (an optional third copy)
+
+There are three copies of your data: ① **this browser** (the primary one), ② the **server library** (the sync chain described above), and ③ the **cloud library** (this section — take it or leave it). The cloud copy does not hang off the local server: whether the server is up, down, or in offline mode, the cloud leg only obeys its own switch.
+
+**Turning it on** (Settings → the "Cloud Library" card, whose badge reads "Not enabled" / "Enabled · not signed in" / "Signed in"):
+
+1. Tick "Enable cloud library". Flip it off again and this leg sends zero requests.
+2. Fill in "Project URL" and "Publishable key" (the one that is safe to expose), then press "Save URL and key". Both stay in this browser only — never stored in the server database, never pushed down to other devices, never included in exports. No cloud address is ever baked into the code.
+3. Press "Sign in to cloud". Cloud accounts have to be created by you in the cloud console — there is no sign-up flow in the app (the free tier's registration endpoint returns 429 straight away). A cloud account is a separate thing from your server login name.
+4. Create the schema: paste `server/cloud-schema.sql` from this repository into the cloud console's SQL editor and run it once. It is idempotent — a second run neither duplicates anything nor deletes what you already have. Three things SQL cannot do, so they stay console-only: creating accounts, granting the admin stamp `app_metadata.role = 'admin'`, and toggling "allow anonymous sign-in".
+5. Press "Check": four probe lines tell you whether the cloud is actually readable (this version only verifies read access; it never writes on your behalf).
+
+**What lives in the cloud**:
+
+| What it holds | Where it lands |
+|------|------|
+| Book catalogue | the `cloud_books` table — its primary key is the SHA-256 of the original file's bytes, so one book has exactly one row for the whole cloud; who uploaded it is recorded in `owner_id` |
+| The book texts | objects in the private `library` bucket, at `novels/<sha256>.<ext>` |
+| Progress / notes / summaries / maps / graphs / preferences | the `cloud_data` table — primary key is (person, kind, key), so the same key gives each person their own cell; nobody overwrites anybody |
+
+Preferences occupy one cell per person (the key is the literal `global`). Twelve things travel: theme, font size, font weight, line height, paragraph spacing, font family, reading mode, auto page turn, auto-read interval, auto-read speed, graph character limit, and the TTS settings blob. Inside that blob, "this device already downloaded the model" does not travel — that is a fact about the machine. Offline mode, the debug log, API keys and the cloud address/credentials never leave. Locally, preferences are now stored **one copy per user**, so pulling them down only affects whoever is signed in on that machine.
+
+When a pull finds that the cloud set was not put there by this device, the settings page shows a line about it plus a "Use the cloud set" button, and the set it replaced stays on this machine with a one-click "Restore that copy" — nothing gets swapped out silently.
+
+**On the bookshelf**:
+
+- The "Cloud library (shared by the whole household)" block with its "Read cloud library" button (it reads "Sign in to the cloud first" when you haven't). One press fetches all six kinds.
+- "Not uploaded yet: N books" plus "Retry upload" — anything that failed (quota, no network) is queued there for you to push manually. Uploads stop at 800 MB of files (the free tier gives 1 GB, so the margin stays visible), and the receipt says "Used X/1GB, stops at 800MB".
+- "N books have no fingerprint: their reading progress can't go to the cloud" plus "Point at the original file" — books imported before the fingerprint existed can be given one by pointing at the same file once.
+- Cloud cards are labelled "Mine" / "Someone else's" / "Owner unknown"; a book already on your shelf shows "Already on shelf" and re-reading the cloud will not overwrite your local copy.
+
+**Deletion**: the app has no "delete from cloud" button at all. Only the admin panel (`admin.html`, needs the `app_metadata.role = 'admin'` stamp) can remove the cloud copy. Deleting locally, and soft deletes of the six kinds, propagate to the other devices on the same cloud account, but they do not delete the cloud row.
+
+**The costs, stated plainly**:
+
+- "Shared by the whole household" is meant literally: everyone signed in to that cloud can read the catalogue and each other's book texts. Writes only accept your own `sub`, and not even an admin may write on someone's behalf.
+- Only the SQL-console role can bypass row-level security and see everything; every policy reads `app_metadata` from the JWT and never `user_metadata` (reading the latter would be no gate at all).
+- Offline mode only gates the server leg: with the cloud library enabled, the import and page-turn requests still go out. Switch off "Enable cloud library" if you don't want that.
+- The cloud session lives in this browser only, refreshes once inside the last 60 seconds before expiry, and is cleared (back to "not signed in") if the refresh fails.
+
+### 9. Offline Mode
 
 **Auto-detect**: Heartbeat checks server status every 15 seconds. 3 consecutive failures (~45 seconds) auto-enables offline mode, auto-disables when server recovers. Offline state persists across page refreshes; heartbeat continues reconnecting in background.
 
@@ -456,7 +496,7 @@ Same username automatically syncs: reading progress, AI summaries, notes.
 | Build index | No | Button auto-disabled, shows "Offline unavailable" |
 | Library browse | No | Button auto-disabled, requires server online |
 
-### 9. Export / Backup
+### 10. Export / Backup
 
 Settings page provides data export:
 - **Export all data**: All novels, summaries, notes (excluding API Key) → JSON file
@@ -464,7 +504,7 @@ Settings page provides data export:
 - **Import backup**: Restore data from JSON file
 - **Storage usage**: Shows browser used/available space, warns when near limit
 
-### 10. Admin Panel
+### 11. Admin Panel
 
 ```bash
 ./admin.sh       # Linux / macOS
