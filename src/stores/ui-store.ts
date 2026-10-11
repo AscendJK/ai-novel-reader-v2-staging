@@ -45,7 +45,7 @@ function getInitialFontFamily(): string {
 }
 
 function getInitialOfflineMode(): boolean {
-  // 设备级：这一枚决定"这台要不要用云"，跟着上云等于让对面那台悄悄把云关掉
+  // 设备级：这一枚决定"这台要不要连后端服务器"（云端只认它自己的开关），跟着上云等于让对面那台悄悄把后端同步关掉
   return safeGetBool("novel-reader-offline-mode");
 }
 

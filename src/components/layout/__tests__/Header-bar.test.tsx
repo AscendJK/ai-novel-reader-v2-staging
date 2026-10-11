@@ -276,6 +276,17 @@ describe("离线详情弹窗与「切换回在线」", () => {
     expect(screen.getByText(/重新认证/)).toBeInTheDocument();
   });
 
+  /**
+   * 10-11 实测：离线模式开着时云端那一条腿照发（导一本书 4 发、跳一章 2 发）——云端只认自己的开关。
+   * 手动／自动两支气泡都必须说清这一点，否则"离线"两个字会被读成"这台什么都不往外发"。
+   */
+  it.each([["手动"], ["自动"]])("%s离线的气泡里得有一句点名云端书库", (kind) => {
+    setOffline(kind === "手动");
+    show();
+    fireEvent.click(offlineBadge());
+    expect(screen.getAllByText(/云端书库/).length, `${kind}离线那一支要说清云端是另一条腿`).toBeGreaterThan(0);
+  });
+
   it("「切换回在线」一次做完三件事：重置自动离线、退出离线、关掉弹窗", () => {
     m.sync.isLoggedIn = true;
     setOffline(false);

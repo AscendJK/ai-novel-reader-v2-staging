@@ -105,6 +105,10 @@ export const Header = memo(function Header({ inBook, bookTitle, onBack, onSettin
                     <p className="text-muted-foreground">
                       离线模式下：阅读、笔记、AI 分析（直连 API）可用。
                     </p>
+                    {/* 这两句是同一件事的两半：这一项关的是后端那一条腿，云端书库只认它自己的开关。 */}
+                    <p className="text-muted-foreground">
+                      这一项只管后端服务器。云端书库是另一条腿：开着就照旧上传与取回，要停云请到设置里关掉「启用云端书库」。
+                    </p>
                     {!isManualOffline && (
                       <p className="text-muted-foreground/70">
                         服务器重启后所有设备需重新认证，在线恢复时同账号的其他设备可能被踢下线。

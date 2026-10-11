@@ -366,8 +366,10 @@ export function ApiSettings({ onBack }: { onBack?: () => void }) {
             离线模式
           </CardTitle>
           <CardDescription>
+            {/* 这一项只管后端那一条腿。云端书库只认它自己的开关（`useCloudCellSync.ts:25` 那类闸），
+                10-11 真浏览器实测过：这一格开着时导书与翻页照样往云端发。 */}
             {offlineMode
-              ? "已开启。浏览器不会与服务器通信，数据仅保存在本地。"
+              ? "已开启。这一项只管后端服务器：这台不再与它通信，后端同步已停止。云端书库是另一条腿，不归这一项管——上面那块开着就照旧上传，要一并停云请关掉「启用云端书库」。"
               : "服务器不可用时会自动开启（3 次心跳失败后）。手动切换会重置自动检测。"}
           </CardDescription>
         </CardHeader>
@@ -376,7 +378,7 @@ export function ApiSettings({ onBack }: { onBack?: () => void }) {
             variant={offlineMode ? "outline" : "default"}
             size="sm"
             onClick={() => {
-              if (!offlineMode && !window.confirm("开启离线模式后：\n\n• 服务器同步将停止\n• 已缓存的嵌入索引仍可使用，但无法构建新索引\n• 关闭浏览器再打开仍可使用本地数据\n• 退出登录后需服务器在线才能重新登录\n\n确认开启？")) return;
+              if (!offlineMode && !window.confirm("开启离线模式后：\n\n• 后端服务器同步将停止\n• 云端书库不受这一项影响：开着就照旧上传与取回（要停云请关掉上面的「启用云端书库」）\n• 已缓存的嵌入索引仍可使用，但无法构建新索引\n• 关闭浏览器再打开仍可使用本地数据\n• 退出登录后需服务器在线才能重新登录\n\n确认开启？")) return;
               syncClient.resetAutoOffline();
               setOfflineMode(!offlineMode);
             }}

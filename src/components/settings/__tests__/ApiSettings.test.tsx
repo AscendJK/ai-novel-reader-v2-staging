@@ -514,6 +514,27 @@ describe("离线模式那一格", () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(useUIStore.getState().offlineMode).toBe(false);
   });
+
+  /**
+   * 10-11 真浏览器实测：离线模式开着＋云端开着时，导一本书往外发 4 发（含一枚真上传），
+   * 跳一章再多 2 发（`POST /cloud/rest/v1/cloud_data`）。这一项只管后端那一条腿，
+   * 而卡片曾经写成"什么都不外发"。文案改了，判据先立在这里。
+   */
+  it("离线模式那张卡的说明要点名云端这一腿，并且不许说成一切外发都停了", () => {
+    useUIStore.setState({ offlineMode: true });
+    const { container } = render(<ApiSettings />);
+    const line = screen.getByText(/^已开启。/);
+    expect(line.textContent, "说明里得写出「云端」，不然读者会以为云也停了").toContain("云端");
+    expect(container.textContent, "这一屏不许出现「只存本地」那种把云端算进去的说法").not.toMatch(/数据仅保存在本地/);
+  });
+
+  it("「开启离线模式」那一下的确认文案要点名云端（用户按下去的那一秒决定的是两条腿里的一条）", () => {
+    let message = "";
+    vi.spyOn(window, "confirm").mockImplementation((text) => { message = String(text); return false; });
+    render(<ApiSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "开启离线模式" }));
+    expect(message).toContain("云端");
+  });
 });
 
 describe("这一屏的整块出口", () => {
