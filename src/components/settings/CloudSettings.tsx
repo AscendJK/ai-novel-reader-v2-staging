@@ -27,7 +27,7 @@ import {
   signInCloud,
 } from "@/cloud/auth";
 import { CLOUD_ERROR_TEXT, probeCloud, type CloudConfig, type CloudErrorKind, type CloudProbe } from "@/cloud/client";
-import { CLOUD_PREFS_LABEL, prefsRestoreText, prefsSupersededText, restoreSupersededPrefs } from "@/cloud/prefs";
+import { CLOUD_PREFS_LABEL, prefsForkTakeText, prefsForkText, prefsRestoreText, prefsSupersededText, restoreSupersededPrefs, takeCloudPrefsFork } from "@/cloud/prefs";
 
 type Phase = "loading" | "off" | "on-signed-out" | "on-signed-in";
 
@@ -60,6 +60,12 @@ export function CloudSettings() {
    */
   const [prefsNote, setPrefsNote] = useState(() => prefsSupersededText());
   const [prefsRestoreNote, setPrefsRestoreNote] = useState("");
+  /**
+   * 并发那一格那一只新手留下的两格读数（同一把理由：读的是本机 localStorage，同步、不用效应）。
+   * `prefsForkNote` 是"云上还有一套不是这台放的"那一行话；`forkTakeNote` 是按了那颗新手之后的实话。
+   */
+  const [prefsForkNote, setPrefsForkNote] = useState(() => prefsForkText());
+  const [forkTakeNote, setForkTakeNote] = useState("");
 
   /** 把"读到的两格本机记录"摊成界面状态的唯一一份写法：`refresh` 与挂载那一趟都走它 */
   const applyState = useCallback((nextConfig: CloudConfig, session: Awaited<ReturnType<typeof loadCloudSession>>) => {
@@ -74,6 +80,7 @@ export function CloudSettings() {
     applyState(await loadCloudConfig(), await loadCloudSession());
     // 登录／退出之后重读一次本机那一格：换回那一颗按钮该跟着"现在真留着哪一套"走
     setPrefsNote(prefsSupersededText());
+    setPrefsForkNote(prefsForkText());
   }, [applyState]);
 
   /**
@@ -282,6 +289,33 @@ export function CloudSettings() {
               换回那一份
             </button>
             {prefsRestoreNote && <span data-testid="cloud-prefs-restore-note" className="w-full">{prefsRestoreNote}</span>}
+          </div>
+        )}
+
+        {prefsForkNote && (
+          <div
+            data-testid="cloud-prefs-fork-notice"
+            className="flex flex-wrap items-center gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-600 dark:text-amber-400"
+          >
+            <span>{prefsForkNote}</span>
+            <button
+              type="button"
+              // 与上面那颗同一把尺：文案只从 `CLOUD_PREFS_LABEL` 那一处来，这里不另抄
+              aria-label={`换成云端的${CLOUD_PREFS_LABEL}`}
+              className="underline disabled:opacity-50"
+              disabled={busy === "prefs"}
+              onClick={() => {
+                const out = takeCloudPrefsFork();
+                // 这一只手一发都不出（云上那一格装的本来就是这一套）：换完只刷新屏幕上那两行话，
+                // 而字号／朗读那两处重读走的是 `applyPrefsSnapshot` 里那句 `fireApplied`
+                setPrefsForkNote(prefsForkText());
+                setPrefsNote(prefsSupersededText());
+                setForkTakeNote(prefsForkTakeText(out));
+              }}
+            >
+              换成云端那一份
+            </button>
+            {forkTakeNote && <span data-testid="cloud-prefs-fork-note" className="w-full">{forkTakeNote}</span>}
           </div>
         )}
 

@@ -39,6 +39,18 @@ function countIn(rel: string, re: RegExp): number {
     return re.test(code);
   }).length;
 }
+/**
+ * 切出**一整只函数**的源码（从 `export function 名字` 到下一个 `export`）。
+ * 不用"往后数 N 行"那种窗：窗的大小不是语义，函数长一行就整条判据安静地没跑（坑 176）。
+ * 找不到那只函数就抛——"零命中的否定判据"长得跟绿一模一样（坑 115）。
+ */
+function bodyOf(rel: string, name: string): string {
+  const text = textOf(rel);
+  const start = text.indexOf(`export function ${name}`);
+  if (start < 0) throw new Error(`${rel} 里没有 export function ${name}：那只手没挂上来，这条判据是空的`);
+  const next = text.indexOf("\nexport ", start + 1);
+  return text.slice(start, next < 0 ? text.length : next);
+}
 
 const DOOR = "hooks/useCloudPrefsSync.ts";
 
@@ -81,6 +93,25 @@ describe("甲那一记在界面上看得见：那一行话、那颗按钮、那�
 
   it("那颗按钮有可访问名，而且名字跟着 `CLOUD_PREFS_LABEL` 走（图标按钮不许只靠肉眼找）", () => {
     expect(countIn(rel, /aria-label=\{`换回之前的\$\{CLOUD_PREFS_LABEL\}`\}/)).toBe(1);
+  });
+
+  /**
+   * 并发那一格（制作人 2026-10-11 凌晨「并发那一格可以改」＝甲）：`kept` 那一支以前三样都没有——
+   * 留手 absent、这一行话没有、回执那句也没有 ⇒ 两台永久分叉且**零出口**。这一档钉它这次真的上了界面，
+   * 而且那只新手**不发公网**（云上那格装的本来就是它，多发一发＝把对面顶回去）。
+   */
+  it("云上那套不是这台放的 ⇒ 设置页有那一行话、那颗「换成云端的阅读口味」按得动", () => {
+    expect(countIn(rel, /prefsForkText\(\)/)).toBeGreaterThan(0);
+    expect(countIn(rel, /takeCloudPrefsFork\(\)/)).toBe(1);
+    expect(countIn(rel, /data-testid="cloud-prefs-fork-notice"/)).toBe(1);
+    expect(countIn(rel, /aria-label=\{`换成云端的\$\{CLOUD_PREFS_LABEL\}`\}/)).toBe(1);
+  });
+
+  it("那只新手压根不排队推（换上来的是云上那套：再推一发＝把对面刚挑的顶回去）", () => {
+    const hand = bodyOf("cloud/prefs.ts", "takeCloudPrefsFork");
+    for (const name of ["upsertCloudData", "schedulePrefsPush", "pushPrefs"]) {
+      expect(hand.includes(name), `那一只手不许碰发射手（${name}）：云上那一格装的本来就是这一套`).toBe(false);
+    }
   });
 
   it("「阅读口味」那三个字只在 `cloud/prefs.ts` 里写一次（组件另抄一份就会漂）", () => {

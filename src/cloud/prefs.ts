@@ -13,6 +13,14 @@
  * 留在本机（`novel-reader-prefs-superseded`），设置→云端那一屏读得到、能一键换回（`restoreSupersededPrefs`）；
  * 换回算这台此刻的一个新决定 ⇒ 时刻刷成"现在"再推。
  *
+ * **反过来的那一支也补了话**（制作人 2026-10-11 凌晨「并发那一格可以改」＝甲，文档 §58.9）：本机这份赢
+ * （`kept`）时，以前是"什么都不留、界面上一个字都没有"，而同一账号两台各挑一套、两把钟一模一样那一形
+ * 真在云上量到了（§58.7）——结果是两台**永久分叉且零提示零出口**。现在：云上那套不是这台放上去的
+ * 就把那一套存下来（`novel-reader-prefs-fork`）并给设置页一行话＋一颗「换成云端的阅读口味」；
+ * 是这台自己上一次推的那一套就闭嘴（`novel-reader-prefs-known` 那枚锚分得开这两种，见 `lib/prefs.ts`）。
+ * **㉛ 那把钟与谁赢的规则一个字没改**，书架回执那句也不动（`kept` 不进 `applied + unknownShape` 那两枚计数，
+ * 这是 `cloud-prefs.test.ts` 早就钉着的既有语义）。
+ *
  * 与三期不同的一条：**这一类不做墓碑**（③问之外我按默认走的那条）——界面上压根没有"删除我的口味"那颗按钮，
  * 所以推那一发永远不带 `deleted`，取回那一发用 `listCloudData` 的默认过滤（`deleted=is.false`）。
  * 那条"下云不许过滤墓碑"的规矩只管有墓碑的四类（进度／笔记／摘要／地图／图谱），这里没有要传播的删除。
@@ -37,9 +45,13 @@ import { effectiveProgressTime } from "./progress";
 import {
   applyPrefsSnapshot,
   prefsSig,
+  readPrefsFork,
+  readPrefsKnown,
   readPrefsSnapshot,
   readPrefsSuperseded,
   restorePrefsSnapshot,
+  writePrefsFork,
+  writePrefsKnown,
   writePrefsSuperseded,
   type PrefsData,
 } from "@/lib/prefs";
@@ -124,6 +136,11 @@ export async function pushPrefs(deps: PrefsDeps = {}): Promise<PrefsPushOutcome>
       { cloudFetch: deps.cloudFetch },
     );
     lastSent = sig;
+    // 那一枚锚只在**真落地的这一发**上刷：`unchanged` 不发公网，云上那格还带着它自己那把旧时刻，
+    // 拿本机新钟去刷锚会把"我自己上一次推的那一套"认歪成"另一台挑的"。
+    writePrefsKnown({ sig, updatedAt: snap.updatedAt });
+    // 云上那一格装的现在就是这台这一套 ⇒ 并发那一格那行话跟着没
+    writePrefsFork(null);
     return { status: "pushed" };
   } catch (e) {
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
@@ -197,7 +214,10 @@ export async function pullCloudPrefs(deps: PrefsDeps = {}, creds?: { cfg: CloudC
   } catch (e) {
     return { ...s, status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
-  if (rows.length === 0) return s;
+  if (rows.length === 0) {
+    writePrefsFork(null); // 云上那一格没了 ⇒ 那一行话跟着没，不许留一句过期话在设置页上
+    return s;
+  }
   const row = rows[0];
   const remote = prefsOf(row);
   if (!remote) {
@@ -213,8 +233,16 @@ export async function pullCloudPrefs(deps: PrefsDeps = {}, creds?: { cfg: CloudC
     const remoteMs = eff.clock === "arrived" ? (eff.ms || nowMs) : remote.updatedAt;
     const local = readPrefsSnapshot();
     const hasLocal = Object.keys(local.data).length > 0;
+    const remoteSig = prefsSig(remote);
     if (hasLocal && remoteMs <= local.updatedAt) {
       s.kept = 1;
+      // ㉛ 那把钟、谁赢的规则、以及"这一支不说回执那句"全没动。动的只有它说完之后留不留东西：
+      // 同一账号两台各挑一套、两把钟一模一样 ⇒ 一定有一台走这一支，而它以前三样都不留（§58.7）。
+      // 两种 `kept` 只有那枚锚分得开：云上那套**是这台自己推上去的**（我这台又改了还没推）⇒ 不许喊；
+      // 不是这台推的 ⇒ 那一套存下来，设置页要说、要给出口。
+      const known = readPrefsKnown();
+      const ownCopy = known !== null && known.sig === remoteSig && known.updatedAt === remote.updatedAt;
+      writePrefsFork(ownCopy ? null : { data: remote.data, updatedAt: remote.updatedAt, seenAt: nowMs });
       return s;
     }
     s.applied = applyPrefsSnapshot(remote.data, remote.updatedAt);
@@ -225,7 +253,10 @@ export async function pullCloudPrefs(deps: PrefsDeps = {}, creds?: { cfg: CloudC
       s.superseded = 1;
     }
     // 水位：云上那一格装的东西本机已经拿到了，改回去之前不必再推一发
-    lastSent = prefsSig({ data: remote.data, updatedAt: remote.updatedAt });
+    lastSent = remoteSig;
+    // 锚跟着刷成云上那一套：本机现在就是它，下一次取回再读到同一格时不许喊分叉（自己跟自己分叉）
+    writePrefsKnown({ sig: remoteSig, updatedAt: remote.updatedAt });
+    writePrefsFork(null);
     return { ...s, status: "done" };
   } catch {
     return { ...s, status: "failed", reason: "local" };
@@ -235,6 +266,10 @@ export async function pullCloudPrefs(deps: PrefsDeps = {}, creds?: { cfg: CloudC
 export type PrefsRestoreOutcome =
   | { status: "nothing" }
   | { status: "restored"; pushed: PrefsPushOutcome };
+
+export type PrefsForkTakeOutcome =
+  | { status: "nothing" }
+  | { status: "taken"; applied: number };
 
 /**
  * 把被换掉那一套换回来（设置→云端那一屏那颗「换回之前那份口味」）。
@@ -269,6 +304,43 @@ export function prefsSupersededText(): string {
   return back.from === "back"
     ? `刚才把${CLOUD_PREFS_LABEL}换回来过（之前那一套是 ${at} 挑的，还想换回去就再点一次）`
     : `这一套${CLOUD_PREFS_LABEL}被另一台那份换掉了（换掉那套是 ${at} 挑的，还留着）`;
+}
+
+/**
+ * 把云上那一套换上本机（并发那一格缺的那只出口）。
+ * **一发都不出**：云上那一格装的本来就是这一套，再推一发＝把对面刚挑的原样顶回去（同"取回不许反推"）。
+ * 落的形状与一次正常取回同：整包、照它自己的时刻、本机这一套变成留手——于是那颗「换回那一份」跟着管这一形，
+ * 按错了还能换回来（那一下算这台的新决定，照旧刷成"现在"再推）。
+ */
+export function takeCloudPrefsFork(): PrefsForkTakeOutcome {
+  const fork = readPrefsFork();
+  if (!fork || Object.keys(fork.data).length === 0) return { status: "nothing" };
+  const live = readPrefsSnapshot();
+  const applied = applyPrefsSnapshot(fork.data, fork.updatedAt);
+  // 本机压根没挑过口味 ⇒ 没有值得留手的东西（与 `restorePrefsSnapshot` 同一格理由）
+  if (Object.keys(live.data).length > 0) {
+    writePrefsSuperseded({ data: live.data, updatedAt: live.updatedAt, replacedAt: Date.now(), from: "cloud" });
+  }
+  writePrefsFork(null); // 换完了 ⇒ 那一行话不再喊，那颗按钮也没了东西可换
+  const sig = prefsSig(fork);
+  lastSent = sig; // 云上那一格装的本来就是这一套：水位跟着对上，同内容不再多发一发
+  writePrefsKnown({ sig, updatedAt: fork.updatedAt });
+  return { status: "taken", applied };
+}
+
+/** 那一行话（甲那句"不许静默"补到 `kept` 这一支上）。没有存根就回空串，组件据此决定挂不挂 */
+export function prefsForkText(): string {
+  const fork = readPrefsFork();
+  if (!fork || Object.keys(fork.data).length === 0) return "";
+  const at = new Date(Number(fork.updatedAt) || 0).toISOString().slice(0, 16).replace("T", " ");
+  return `云上那套${CLOUD_PREFS_LABEL}跟你这台现在用的不一样（那套是 ${at} 挑的），这次没换掉你这台`;
+}
+
+/** 按了「换成云端那一份」之后要说的那句实话（同 `prefsRestoreText`：成了就闭嘴，没成不许静默） */
+export function prefsForkTakeText(o: PrefsForkTakeOutcome): string {
+  const what = CLOUD_PREFS_LABEL;
+  if (o.status === "nothing") return `没有可换的云端${what}了（那一套可能刚刚又被改过，或者这一台已经换成它那套了）`;
+  return o.applied > 0 ? "" : `云上那套${what}一个字也没落进本机：这台机器读不出自己的设置`;
 }
 
 /** 取回之后要说的那句实话 */

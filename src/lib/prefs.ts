@@ -64,8 +64,39 @@ export interface SupersededPrefs {
   from: "cloud" | "back";
 }
 
+/**
+ * 并发那一格的两枚本机记录（制作人 2026-10-11 凌晨「并发那一格可以改」＝甲：只补可见性与出口，㉛ 那把钟不动）。
+ *
+ * - `fork`＝取回判成 `kept`、而云上那一套**不是这台自己放上去的**那一回，把云上那一套存下来：
+ *   设置页那一行话要有东西撑着，那颗「换成云端那一份」要有东西可换。
+ *   （以前这一支三样都没有：留手 absent、那一行话没有、书架回执那句也没有——`kept` 天生不进
+ *   `applied + unknownShape` 那两枚计数 ⇒ 两台**永久分叉且零出口**，文档 §58.7 量到的就是它。）
+ * - `known`＝这台认定「云上那一格装的是哪一套」那枚锚（内容签名＋它那把时刻）。
+ *
+ * 为什么非要有第二枚才能喊：`kept` 有两种模样，而钟分不出它们——
+ * 「云上那套就是我自己上一次推的，我这台又改了两下还没推上去」（正常）与
+ * 「两台各挑一套、谁也没盖动谁」（真分叉）。前者喊"另一台挑的"是假话，且每次取回都喊一遍。
+ * 两枚都**绝不上云**：它们不在 `PREFS_SYNCED_KEYS` 里，而推那一趟只遍历白名单。
+ */
+export interface PrefsKnown {
+  /** `prefsSig` 那一串（内容本身，不含时刻） */
+  sig: string;
+  /** 内容之外还要认时刻：同一套内容在不同时刻各推一次，对面那把才是"另一次挑的" */
+  updatedAt: number;
+}
+
+export interface PrefsFork {
+  data: PrefsData;
+  /** 云上那一套在它自己那台上的时刻（㉛：界面上要说的是"那套是谁那一刻挑的"） */
+  updatedAt: number;
+  /** 这台看见它那一下 */
+  seenAt: number;
+}
+
 const CLOCK_KEY = "novel-reader-prefs-at";
 const SUPERSEDED_KEY = "novel-reader-prefs-superseded";
+const KNOWN_KEY = "novel-reader-prefs-known";
+const FORK_KEY = "novel-reader-prefs-fork";
 
 /**
  * **整键**绝不上云的那几枚，写成一整份给判据钉（`cloud-prefs.test.ts` 拿它跟 `PREFS_SYNCED_KEYS` 求不相交）。
@@ -112,13 +143,13 @@ export function prefStorageKey(base: string): string {
 }
 
 /**
- * **给定用户名**那一套口味的全部键名（白名单十二格＋时刻＋被换掉那份）。
+ * **给定用户名**那一套口味的全部键名（白名单十二格＋时刻＋被换掉那份的留手＋并发那两枚记录）。
  * 给删用户那一趟用（`db/repositories.ts` 的 `deleteUserData` 第 5 步）：期末③甲之后这些键是按人一把，
  * 名单漏一格的后果与进度键漏掉一样——下一个用同名登录的人直接继承上一个的口味。
  * 老那把（不带用户名）不在名单里：那是**这台设备自己的**，删谁都不该动。
  */
 export function prefsUserKeys(username: string): string[] {
-  return [...PREFS_SYNCED_KEYS, CLOCK_KEY, SUPERSEDED_KEY].map((base) => userKeyFor(base, username));
+  return [...PREFS_SYNCED_KEYS, CLOCK_KEY, SUPERSEDED_KEY, KNOWN_KEY, FORK_KEY].map((base) => userKeyFor(base, username));
 }
 
 /**
@@ -268,6 +299,64 @@ export function readPrefsSuperseded(): SupersededPrefs | null {
 export function writePrefsSuperseded(next: SupersededPrefs | null): void {
   if (next === null) safeSet(prefStorageKey(SUPERSEDED_KEY), "");
   else safeSet(prefStorageKey(SUPERSEDED_KEY), JSON.stringify(next));
+}
+
+/**
+ * 只留白名单里那几枚（云上那一格多塞的、或本机记录里存的，一律按同一张表过一遍）。
+ * `applyPrefsSnapshot` 落本机时本来就走同一道过滤，这里是给**存根**那一格用的：
+ * 白名单是唯一那道闸，新路（并发那一格的存根）也一样——存进去的那几枚以后会原样落回本机。
+ */
+export function prefsWhitelist(data: PrefsData): PrefsData {
+  const out: PrefsData = {};
+  for (const key of PREFS_SYNCED_KEYS) {
+    const value = data[key];
+    if (typeof value === "string") out[key] = value;
+  }
+  return out;
+}
+
+/** 那枚锚读不出／形状不认识＝当没有（宁可多喊一声"云上那套不是这台放的"，也不许把真分叉圆成"自己的旧版本"） */
+export function readPrefsKnown(): PrefsKnown | null {
+  const raw = safeGet(prefStorageKey(KNOWN_KEY));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const p = parsed as Record<string, unknown>;
+    if (typeof p.sig !== "string" || !p.sig) return null;
+    const updatedAt = Number(p.updatedAt);
+    if (!Number.isFinite(updatedAt) || updatedAt <= 0) return null;
+    return { sig: p.sig, updatedAt };
+  } catch {
+    return null;
+  }
+}
+
+export function writePrefsKnown(next: PrefsKnown | null): void {
+  if (next === null) safeSet(prefStorageKey(KNOWN_KEY), "");
+  else safeSet(prefStorageKey(KNOWN_KEY), JSON.stringify(next));
+}
+
+export function readPrefsFork(): PrefsFork | null {
+  const raw = safeGet(prefStorageKey(FORK_KEY));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const p = parsed as Record<string, unknown>;
+    if (!p.data || typeof p.data !== "object" || Array.isArray(p.data)) return null;
+    const updatedAt = Number(p.updatedAt);
+    if (!Number.isFinite(updatedAt) || updatedAt <= 0) return null;
+    const seenAt = Number(p.seenAt);
+    return { data: prefsWhitelist(p.data as PrefsData), updatedAt, seenAt: Number.isFinite(seenAt) ? seenAt : updatedAt };
+  } catch {
+    return null;
+  }
+}
+
+export function writePrefsFork(next: PrefsFork | null): void {
+  if (next === null) safeSet(prefStorageKey(FORK_KEY), "");
+  else safeSet(prefStorageKey(FORK_KEY), JSON.stringify({ ...next, data: prefsWhitelist(next.data) }));
 }
 
 /** 换回那一份：整份落本机，并把刚才在用那份换成 `from: "back"` 留在原处（按错了还能再换回去） */

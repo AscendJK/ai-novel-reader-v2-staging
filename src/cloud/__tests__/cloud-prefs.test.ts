@@ -24,19 +24,22 @@
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { sharedDB } from "@/db/database";
-import { prefStorageKey, readPrefsClock, readPrefsSnapshot, PREFS_TTS_KEY } from "@/lib/prefs";
+import { prefStorageKey, readPrefsClock, readPrefsFork, readPrefsSnapshot, PREFS_TTS_KEY } from "@/lib/prefs";
 import { createFakeCloud, FAKE_ACCOUNT, type FakeCloud } from "../fake-cloud";
 import type { CloudConfig, CloudSession } from "../client";
 import { clearCloudSession, saveCloudConfig, saveCloudSession, signInCloud } from "../auth";
 import {
   CLOUD_PREFS_LABEL,
   clearPrefsSchedule,
+  prefsForkTakeText,
+  prefsForkText,
   prefsPullText,
   prefsRestoreText,
   prefsSupersededText,
   pullCloudPrefs,
   pushPrefs,
   restoreSupersededPrefs,
+  takeCloudPrefsFork,
 } from "../prefs";
 
 const USER = "prefs-user";
@@ -48,6 +51,9 @@ const DAY = 24 * 60 * 60 * 1000;
 /** `lib/prefs.ts` 里那把私有的钟键名：这一档要摆"本机这一套是哪一刻挑的"，只能按名写 */
 const CLOCK = "novel-reader-prefs-at";
 const SUPERSEDED = "novel-reader-prefs-superseded";
+/** 并发那一格的两枚本机记录（P-S5）：云上那套的存根＋这台认定"云上装的是哪一套"那枚锚 */
+const FORK = "novel-reader-prefs-fork";
+const KNOWN = "novel-reader-prefs-known";
 const THEME = "novel-reader-theme";
 const FONT = "novel-reader-font-size";
 const OFFLINE = "novel-reader-offline-mode";
@@ -313,5 +319,116 @@ describe("判据 P-S4｜一键换回（甲第 2 条：那一记手动决定算�
     expect(out.status === "restored" && out.pushed.status).toBe("skipped");
     expect(localStorage.getItem(prefStorageKey(THEME)), "本机这一份要真的换回来").toBe("light");
     expect(prefsRestoreText(out)).toContain("云端开关是关的");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 并发那一格（制作人 2026-10-11 凌晨「并发那一格可以改」＝甲：只补可见性与出口，㉛ 那把钟一个字不改）
+//
+// 真云量到的那一形（文档 §57.5 第③格／§58.7）：同一账号两台各挑一套，两把钟一模一样 ⇒ 取回走 `kept`。
+// 甲那句"不许静默"当时只挂在 `applyPrefsSnapshot` 那一条腿上，`kept` 走的恰是反面——症状是三样都没有：
+// 留手那一格 absent、设置页那一行话没有、书架回执那句也没有（`BookSelect.tsx:534` 的触发式按
+// `applied + unknownShape` 算，`kept` 天生不进那两枚）。于是那两台**永久分叉且零提示零出口**。
+//
+// `kept` 有两种模样，只看钟分不出来：
+// - **云上那套就是这台自己上一次推上去的**（正常：我这台又改了两下还没推）⇒ 不许喊，喊了是假话；
+// - **云上那套是别人放的**（真分叉）⇒ 要喊，还要给一只手能把云上那套换上本机。
+// 分得开它们的只有 `known` 那一枚锚＝「这台认定云上那一格装的是哪一套」（推上去／取回来／换上云端那一份都刷它）。
+//
+// 两头都有臂：那条「不喊」是**负向**判据，它的正向对照是第一条（同一只桩、同一趟会话，换个现场就喊）——
+// 只留「不喊」那一条，`prefsForkText()` 恒回空串也能绿（坑 115／155）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("判据 P-S5｜并发分叉要看得见、要有出口，而自己的旧版本在云上时不许乱喊", () => {
+  it("云上那套不是这台放的 ⇒ 记下那一套、本机不动、零请求，那一行话不是空的", async () => {
+    seedCloud({ [THEME]: "dark" }, NOW_A);
+    await seedLocal({ [THEME]: "light" }, NOW_A);
+    const s = await pullCloudPrefs({ cloudFetch: fake.fetchImpl });
+    expect({ kept: s.kept, applied: s.applied }).toEqual({ kept: 1, applied: 0 });
+    expect(localStorage.getItem(prefStorageKey(THEME)), "㉛ 没改：这一支还是本机那份赢").toBe("light");
+    expect(localStorage.getItem(prefStorageKey(SUPERSEDED)), "这一支压根没东西被换掉，不许造留手").toBeNull();
+    const rec = JSON.parse(String(localStorage.getItem(prefStorageKey(FORK)))) as { data: Record<string, string>; updatedAt: number };
+    expect(rec.data, "那一行话与那颗按钮都要有东西撑着").toEqual({ [THEME]: "dark" });
+    expect(rec.updatedAt).toBe(NOW_A);
+    expect(localStorage.getItem(FORK), "③甲：这一格也按用户一把，不许回写裸键").toBeNull();
+    expect(prefsForkText()).toContain(CLOUD_PREFS_LABEL);
+    expect(prefsSupersededText(), "「被换掉了」那一行不能提前出现（这一支没被换）").toBe("");
+    expect(posts(), "看见≠动手：这一趟一发都不许出去").toHaveLength(0);
+  });
+
+  it("云上那套就是这台自己上一次推的 ⇒ 一个字都不喊（否则每次取回都喊一句假话）", async () => {
+    await seedLocal({ [THEME]: "dark" }, NOW_A);
+    expect(await pushPrefs({ cloudFetch: fake.fetchImpl })).toEqual({ status: "pushed" });
+    // 这台又改了两下、那一发还在 8 秒防抖里：钟与内容都比云上那格新 ⇒ kept，而云上那格是**自己的旧版本**
+    await seedLocal({ [THEME]: "light", [FONT]: "20" }, NOW_B);
+    const s = await pullCloudPrefs({ cloudFetch: fake.fetchImpl });
+    expect(s.kept, "正向对照：现场压根没走到 kept，下面那条「不喊」就是空的（坑 115）").toBe(1);
+    expect(prefsForkText(), "把自己上一次推的那一套喊成另一台挑的＝假话").toBe("");
+    const anchor = JSON.parse(String(localStorage.getItem(prefStorageKey(KNOWN)))) as { sig: string; updatedAt: number };
+    expect(anchor.updatedAt, "那一枚锚记的是内容＋时刻两样：只比内容会把「我这台又改了还没推」当成对面").toBe(NOW_A);
+    expect(anchor.sig.length, "签名是内容本身拼出来的（不是常量哈希，长得很）").toBeGreaterThan(40);
+    expect(localStorage.getItem(prefStorageKey(FORK))).toBeNull();
+    expect(localStorage.getItem(prefStorageKey(SUPERSEDED))).toBeNull();
+  });
+
+  it("按「换成云端那一份」⇒ 本机换成云上那套、钟照它的、刚才那套变留手，且这一只手一发都不出", async () => {
+    seedCloud({ [THEME]: "dark", [FONT]: "30" }, NOW_A);
+    await seedLocal({ [THEME]: "light", [FONT]: "18" }, NOW_A);
+    await pullCloudPrefs({ cloudFetch: fake.fetchImpl });
+    fake.calls.length = 0;
+    expect(takeCloudPrefsFork()).toEqual({ status: "taken", applied: 2 });
+    expect(readPrefsSnapshot().data).toEqual({ [THEME]: "dark", [FONT]: "30" });
+    expect(localStorage.getItem(prefStorageKey(CLOCK)), "换上云端那一份要照它自己的时刻：刷成「现在」就把对面那台顶回去了").toBe(String(NOW_A));
+    expect(prefsForkText(), "换完了还喊＝那一行话赖在设置页上不走").toBe("");
+    expect(posts(), "云上那格装的本来就是这一套：这一只手不需要发公网").toHaveLength(0);
+    expect(prefsSupersededText()).toContain("被另一台那份换掉了");
+    // 出口接在既有那条腿上：按错了还能换回来，而换回算这台的新决定 ⇒ 那一发要真出去
+    const out = await restoreSupersededPrefs({ cloudFetch: fake.fetchImpl });
+    expect(out.status).toBe("restored");
+    expect(readPrefsSnapshot().data).toEqual({ [THEME]: "light", [FONT]: "18" });
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("没有那一套可换＝不动本机、不打公网，那句实话得有（不许静默）", async () => {
+    await seedLocal({ [THEME]: "dark" }, NOW_A);
+    expect(takeCloudPrefsFork()).toEqual({ status: "nothing" });
+    expect(dataCalls()).toHaveLength(0);
+    expect(localStorage.getItem(prefStorageKey(THEME))).toBe("dark");
+    expect(prefsForkTakeText({ status: "nothing" })).toContain(CLOUD_PREFS_LABEL);
+  });
+
+  it("云上那一格没了 ⇒ 那一行话跟着没（不许留一句过期话在设置页上）", async () => {
+    seedCloud({ [THEME]: "dark" }, NOW_A);
+    await seedLocal({ [THEME]: "light" }, NOW_A);
+    await pullCloudPrefs({ cloudFetch: fake.fetchImpl });
+    expect(prefsForkText()).not.toBe("");
+    fake.softDeleteData("preferences", "global");
+    fake.calls.length = 0;
+    const again = await pullCloudPrefs({ cloudFetch: fake.fetchImpl });
+    expect({ kept: again.kept, applied: again.applied }).toEqual({ kept: 0, applied: 0 });
+    expect(prefsForkText(), "云上压根没有那一套了还喊＝读者按下去换回来一堆旧字节").toBe("");
+    // 判"那一格没了"走**读它的那只手**，不走裸字符串：抹掉一格在 jsdom 读回 null、在真浏览器读回 ""
+    expect(readPrefsFork()).toBeNull();
+  });
+
+  it("云上那格多塞白名单外那两枚 ⇒ 既不落本机也不落进那一格（白名单是唯一那道闸，新路也一样）", async () => {
+    seedCloud({ [THEME]: "dark", [OFFLINE]: "true", [DEBUG]: "true" }, NOW_A);
+    await seedLocal({ [THEME]: "light" }, NOW_A);
+    await pullCloudPrefs({ cloudFetch: fake.fetchImpl });
+    const rec = JSON.parse(String(localStorage.getItem(prefStorageKey(FORK)))) as { data: Record<string, string> };
+    expect(Object.keys(rec.data), "把设备级那一枚存进那一格，下一趟落本机时它就顺着漏进来了").toEqual([THEME]);
+    takeCloudPrefsFork();
+    expect(localStorage.getItem(prefStorageKey(OFFLINE)), "离线模式跟过来＝这台自己关不掉云了（⑩）").toBeNull();
+    expect(localStorage.getItem(OFFLINE)).toBeNull();
+  });
+
+  it("整包换那一路会把锚刷成云上那一套 ⇒ 第二次取回不再喊分叉", async () => {
+    seedCloud({ [THEME]: "dark" }, NOW_B);
+    await seedLocal({ [THEME]: "light" }, NOW_A);
+    expect((await pullCloudPrefs({ cloudFetch: fake.fetchImpl })).applied).toBe(1);
+    const again = await pullCloudPrefs({ cloudFetch: fake.fetchImpl });
+    expect({ kept: again.kept, applied: again.applied }).toEqual({ kept: 1, applied: 0 });
+    expect(prefsForkText(), "云上那套刚落到本机，第二次取回就喊分叉＝自己跟自己分叉").toBe("");
+    expect(takeCloudPrefsFork(), "那颗新手也不该还有东西可换").toEqual({ status: "nothing" });
   });
 });
