@@ -110,20 +110,15 @@ describe("服务器说 joined=false 时", () => {
   });
 });
 
-describe("章节墓碑", () => {
-  it("novels 行不在而章节墓碑在 = 用户删过这本书：绝不重新下载", async () => {
-    const db = getUserDB();
-    // deleteNovel 的形状：硬删 novel 行 + 章节留着 deleted 标记
-    await db.chapters.bulkPut([CHAPTER("srv-3-ch0", 0, { novelId: "srv-3", deleted: true })] as never);
-    serve([{ id: "srv-3", title: "已被我删掉的书", fileName: "c.txt", fileFormat: "txt", totalChars: 80, chapterCount: 1, createdAt: 1, joined: true }]);
-
-    await run();
-
-    expect(apiFetch.mock.calls.some(([u]) => /\/api\/novels\/srv-3\/chapters$/.test(u)), "删掉的书被整本重新拉回来了").toBe(false);
-    expect(await db.novels.get("srv-3")).toBeUndefined();
-  });
-
-  it("记录与章节都不存在（从没本地化过）才走下载，并且要上屏", async () => {
+/**
+ * ㊀（制作人 2026-10-12 深夜拍「只要甲」＋「比对取代送达」）把这一档的第一条**换了锚**：
+ * 旧形状是"`novels` 行不在而章节墓碑在 ⇒ 跳过重新下载"，那枚墓碑就是"整本正文压箱底当收据"，
+ * ㊀-B 不留它。闸门换成"这台报上来的书架"——判据搬家到 `shelf-retreat-server-leg.test.ts`
+ * 的 R4（不在架 ⇒ 只发 `POST /leave`、一章都不拉）与 R6（空书架不对账），那边比这里更硬：
+ * 它连那一发 leave 都数了。**覆盖没丢，别在这里再拿墓碑当凭据。**
+ */
+describe("甲：这台第一次登这个账号那一趟按服务器名单搬下来", () => {
+  it("记录与章节都不存在（这台第一次见这本）⇒ 走下载，并且要上屏", async () => {
     const db = getUserDB();
     serve(
       [{ id: "srv-4", title: "另一台设备导入的书", fileName: "d.txt", fileFormat: "txt", totalChars: 60, chapterCount: 2, createdAt: 1, joined: true }],
