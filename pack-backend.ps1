@@ -74,6 +74,13 @@ Copy-Item "admin-backend.bat" "backend-pack-tmp/admin.bat"
 Copy-Item "admin-backend.sh" "backend-pack-tmp/admin.sh"
 Copy-Item "README-BACKEND.txt" "backend-pack-tmp/README.txt"
 
+# Cloud library setup: schema SQL + the from-scratch guide. Kept ASCII-only here on
+# purpose (this file is read as GBK by Windows PowerShell 5.1 without a BOM, so a
+# non-ASCII literal path would turn into mojibake and only fail at pack time).
+# The gate that these two are actually present lives in REQUIRED_PACK_FILES.
+Copy-Item "server/cloud-schema.sql" "backend-pack-tmp/server/"
+Copy-Item "CLOUD-SETUP.md" "backend-pack-tmp/CLOUD-SETUP.md"
+
 # 停止脚本 + 进程清理脚本：start.bat/start.sh 启动前会自动清理残留，
 # 用户也可运行 stop.bat/stop.sh 手动停止（杀 node + python tts-worker）
 Copy-Item "stop.bat" "backend-pack-tmp/stop.bat"

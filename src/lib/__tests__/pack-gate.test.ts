@@ -19,8 +19,11 @@
  * - PK6 取消 `data/` 与 `*.log` 的排除 → PG6 红（同时 PG7 也红）。
  * - PK7 `REQUIRED_PACK_FILES` 缺一只却照样通过 → PG6 红。
  * - PK8 `SHIP_EXT` 退回只有 js/mjs（不收 py 与 html）→ PG7 红。
+ * - PK9 把 `REQUIRED_PACK_FILES` 里云端那两条摘掉 → PG11 红（出包时闸门也不再查它们）。
+ * - PK10 把 `pack-backend.ps1` 里那两行 `Copy-Item` 删掉 → PG11 红（这一刀动的是脚本，
+ *   还原时要连着核 sha256；脚本是 CRLF，别用会改写行尾的工具动它）。
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error - 出包脚本是纯 JS，没有类型声明（与 server/lib 那些同一待遇）
@@ -113,6 +116,32 @@ describe("PG 名字集合：仓库里的源码必须全进包", () => {
     expect(list.filter((f) => f.startsWith("data/"))).toEqual([]);
     expect(list.filter((f) => f.endsWith(".log"))).toEqual([]);
     expect(list.filter((f) => f.includes("__tests__"))).toEqual([]);
+  });
+
+  /**
+   * PG11 云端书库那两样必须进包：建库脚本 `.sql` 与从零建云的指南。
+   *
+   * 两头都查，因为这两头会各自身坏：
+   * - 只查 `REQUIRED_PACK_FILES` 的话，谁把 `pack-backend.ps1` 里那行 Copy-Item 删掉，
+   *   判据仍然绿——真漏了要等到出包时才由闸门喊（那是运行时，不是这一档）。
+   * - 只查脚本行的话，把名字从 `REQUIRED` 里摘掉就又没人看着了。
+   * `.sql` 走不到 `listShippable` 那条扩展名清单（`SHIP_EXT` 不含 `.sql`），所以这一格
+   * 只能靠 `REQUIRED_PACK_FILES` 那一头钉住，不是"顺手也被 ② 那条覆盖了"。
+   */
+  it("PG11 建库脚本与建云指南：名单里有、脚本里也真拷了，两头都在", () => {
+    const CLOUD_PACK_FILES = ["server/cloud-schema.sql", "CLOUD-SETUP.md"];
+    for (const f of CLOUD_PACK_FILES) {
+      expect(REQUIRED_PACK_FILES, `${f} 应当列进包根清单`).toContain(f);
+    }
+    const packScript = readFileSync("pack-backend.ps1", "utf-8");
+    expect(packScript).toContain('Copy-Item "server/cloud-schema.sql" "backend-pack-tmp/server/"');
+    expect(packScript).toContain('Copy-Item "CLOUD-SETUP.md" "backend-pack-tmp/CLOUD-SETUP.md"');
+    // 源文件得真的存在（缺一只的话上面两条照样绿，只有出包时才炸）
+    expect(existsSync("server/cloud-schema.sql"), "仓库里得有建库脚本");
+    expect(existsSync("CLOUD-SETUP.md"), "仓库里得有那份建云指南");
+    // 反向那一条：包里没有它们时，闸门必须逐只点名（不是只报第一只）
+    const pack = REQUIRED_PACK_FILES.filter((f) => !CLOUD_PACK_FILES.includes(f));
+    expect(missingRequiredFiles(REQUIRED_PACK_FILES, pack)).toEqual(CLOUD_PACK_FILES);
   });
 });
 

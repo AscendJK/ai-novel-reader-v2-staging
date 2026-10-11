@@ -437,7 +437,7 @@ Same username automatically syncs: reading progress, AI summaries, notes.
 
 There are three copies of your data: ① **this browser** (the primary one), ② the **server library** (the sync chain described above), and ③ the **cloud library** (this section — take it or leave it). The cloud copy does not hang off the local server: whether the server is up, down, or in offline mode, the cloud leg only obeys its own switch.
 
-> **Setting the cloud up from scratch** (creating the project, running the schema, creating accounts, the optional admin stamp, and a troubleshooting table) is covered step by step in [`云端建立指南.md`](云端建立指南.md) at the repository root — currently Chinese only. Both that guide and `server/cloud-schema.sql` live in the repository, **not** in the backend zip.
+> **Setting the cloud up from scratch** (signing up, creating the project, grabbing the URL and key, running the schema, creating accounts, wiring the admin console, plus a troubleshooting table) is covered step by step in [`CLOUD-SETUP.md`](CLOUD-SETUP.md) at the repository root — currently Chinese only. Both that guide and `server/cloud-schema.sql` now ship **inside the backend zip** as well, so anyone who only downloaded the package has them too.
 
 **Turning it on** (Settings → the "Cloud Library" card, whose badge reads "Not enabled" / "Enabled · not signed in" / "Signed in"):
 

@@ -49,6 +49,10 @@ export const REQUIRED_PACK_FILES = [
   "admin.sh",
   "scripts/cleanup-processes.ps1",
   "scripts/cleanup-processes.sh",
+  // 云端书库那两样：建库脚本与从零建云的指南。使用者手上只有这只 zip，让他去仓库找
+  // 等于这一步没人能做——脚本不含地址／钥匙，进包不外泄任何东西。
+  "server/cloud-schema.sql",
+  "CLOUD-SETUP.md",
 ];
 
 /** 源码里"指向一个包内文件"的相对路径清单 */
