@@ -437,6 +437,8 @@ Same username automatically syncs: reading progress, AI summaries, notes.
 
 There are three copies of your data: ① **this browser** (the primary one), ② the **server library** (the sync chain described above), and ③ the **cloud library** (this section — take it or leave it). The cloud copy does not hang off the local server: whether the server is up, down, or in offline mode, the cloud leg only obeys its own switch.
 
+> **Setting the cloud up from scratch** (creating the project, running the schema, creating accounts, the optional admin stamp, and a troubleshooting table) is covered step by step in [`云端建立指南.md`](云端建立指南.md) at the repository root — currently Chinese only. Both that guide and `server/cloud-schema.sql` live in the repository, **not** in the backend zip.
+
 **Turning it on** (Settings → the "Cloud Library" card, whose badge reads "Not enabled" / "Enabled · not signed in" / "Signed in"):
 
 1. Tick "Enable cloud library". Flip it off again and this leg sends zero requests.
@@ -468,7 +470,7 @@ When a pull finds that the cloud set was not put there by this device, the setti
 
 **The costs, stated plainly**:
 
-- "Shared by the whole household" is meant literally: everyone signed in to that cloud can read the catalogue and each other's book texts. Writes only accept your own `sub`, and not even an admin may write on someone's behalf.
+- "Shared by the whole household" is meant literally: everyone signed in to that cloud can read the catalogue and each other's book texts. **Inserting a new cell only accepts your own `sub`**; an admin can read the whole family, edit a catalogue row, and hard-delete, but **cannot insert on someone's behalf or edit another person's cell** in the six kinds.
 - Only the SQL-console role can bypass row-level security and see everything; every policy reads `app_metadata` from the JWT and never `user_metadata` (reading the latter would be no gate at all).
 - Offline mode only gates the server leg: with the cloud library enabled, the import and page-turn requests still go out. Switch off "Enable cloud library" if you don't want that.
 - The cloud session lives in this browser only, refreshes once inside the last 60 seconds before expiry, and is cleared (back to "not signed in") if the refresh fails.
