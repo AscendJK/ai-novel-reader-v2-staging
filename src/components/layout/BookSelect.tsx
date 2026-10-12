@@ -31,7 +31,7 @@ import { resolveModelKey } from "@/rag/engines";
 import { apiFetch } from "@/lib/api-client";
 import { buildAndPollRAGIndex, downloadAndCacheIndex } from "@/rag/build-index";
 import { onCacheEviction } from "@/rag/rag-cache-utils";
-import { enqueuePendingLeave, clearPendingLeave } from "@/sync/pending-leave";
+import { enqueuePendingLeave, clearPendingLeave, markCloudDelivered } from "@/sync/pending-leave";
 import { NovelBuildWindow } from "@/components/common/NovelBuildWindow";
 import { NovelCard } from "./NovelCard";
 import {
@@ -49,7 +49,7 @@ import { progressPushText, progressPullText, pullCloudProgress, pushNovelProgres
 import { cellPullText, pullCloudCells } from "@/cloud/cell";
 import { pullCloudStacks, stackPullText } from "@/cloud/stack";
 import { prefsPullText, pullCloudPrefs } from "@/cloud/prefs";
-import { purgeCloudBookCells, purgeCloudBookCellsText, reconcileCloudShelf, reconcileCloudShelfText } from "@/cloud/reconcile";
+import { retreatCloudBook, retreatCloudBookText } from "@/cloud/reconcile";
 import { sha256Hex } from "@/cloud/content-hash";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import type { NovelMeta } from "@/parsers/types";
@@ -538,15 +538,6 @@ export function BookSelect() {
       }
       // 一句不剩地并上：这一栏只有 20 秒，说三句会盖掉前一句，所以真没动什么时一个字都不说
       if (receipt.length) setCloudNotice(receipt.join("；"));
-      // ㊀-C 云端对账（口径 ㊀，制作人 2026-10-12 深夜拍「比对取代送达」）：这台书架外那几本，
-      // 云上属于我的那五类各摘掉。排在五发取回**后面**是设计好的——那一几发要先按原样把
-      // 「这台没有那本书」（`orphan`）喊出来，这一发才动手摘；顺序反过来那一句就永远看不见。
-      // 同一条规矩：红了不许把目录那一发盖掉（`reconcileCloudShelfText` 自己会返回空串）。
-      // 也排在上面那句**之后**：这一发要往云上列五趟、再按不在册的格发摘除，
-      // 云上慢的时候该把已经发生的那几句先送到屏幕上，别让读者点了按钮干等一秒。
-      const shelf = await reconcileCloudShelf({}, { cfg: cloudCfg, session: live.session });
-      const shelfText = reconcileCloudShelfText(shelf);
-      if (shelfText) setCloudNotice((prev) => (prev ? `${prev}；${shelfText}` : shelfText));
       setCloudScanned(true);
     } catch (e) {
       const kind = e instanceof CloudError ? e.kind : "server";
@@ -612,15 +603,10 @@ export function BookSelect() {
         };
         return [meta, ...prev.filter((n) => n.id !== meta.id)];
       });
-      // 丙（制作人 2026-10-12 中午「选丙」）：『取回』恰好把这本**放回书架**，㊀-C 那只按书架对账的手从此不再碰它，
-      // 于是真云 18-退仓取回臂量到的那一形就成立了——删过的那本取回正文后再点一次「读取云端书库」，
-      // 笔记／摘要／地图／图谱**全跟着回来，还是当「新增」落进本机**（另一台一个字没动也回来，文档 §17 乙形）。
-      // 这一发按**那一枚指纹**摘、不问书架，所以『取回』与『云上那本我不要了』这两句不再互相打架。
-      // 它自己**不抛**（五类各走各的，红了收进 summary），所以不许把上面那句"已导入 N 章"盖掉；
-      // 真没摘掉时 `purgeCloudBookCellsText` 自己会喊"没摘掉——下次读取它们还会跟着正文回来"。
-      const purged = await purgeCloudBookCells({}, { cfg: cloudCfg, session: live.session }, row.content_hash);
-      const purgedText = purgeCloudBookCellsText(purged);
-      setCloudNotice(`已从云端导入《${novel.title}》：${novel.chapterCount} 章${purgedText ? `；${purgedText}` : ""}`);
+      // ㊁：这里**不再往云上摘任何东西**。『取回』只是从公共原文池把正文搬回这台，
+      // 云上属于我的那五格只在**点删除那一刻**被那一台摘掉（见 `handleDelete`）。
+      // 所以"误删之后取回正文，那五格永久回不来"是这一口径的固有代价——回来的是一本干净的正文。
+      setCloudNotice(`已从云端导入《${novel.title}》：${novel.chapterCount} 章`);
     } catch (e) {
       setCloudError(CLOUD_ERROR_TEXT[e instanceof CloudError ? e.kind : "server"]);
     } finally {
@@ -852,11 +838,24 @@ export function BookSelect() {
 
   const handleDelete = useCallback(async (e: React.MouseEvent, novelId: string, title: string) => {
     e.stopPropagation();
-    if (!window.confirm(`从书架移除《${title}》？\n\n将删除你关于此书的所有数据：\n- AI 总结和分析\n- 人物关系图谱\n- 笔记\n- 阅读进度\n\n小说本身仍保留在服务器书库中。开着云端书库时，云上那本原文也留着，之后能从「读取云端书库」把正文取回来——但取回的那一刻，这本在云上属于你的那五样（进度／笔记／摘要／地图／图谱）会一起摘掉、回不来（除非另一台机器还留着它们，之后又往云上推一次）。`)) return;
+    if (!window.confirm(`从书架移除《${title}》？\n\n将删除你关于此书的所有数据：\n- AI 总结和分析\n- 人物关系图谱\n- 笔记\n- 阅读进度\n\n小说本身仍保留在服务器书库和云端原文池里，之后能从「读取云端书库」把正文取回来。但「这本我不要了」会替你这个账号说一次：后端名单上划掉，云上它名下的那五样（进度／笔记／摘要／地图／图谱）当场摘掉——取回时得到的是干净的正文，那五样回不来（除非另一台机器本机还留着它们，之后又往云上推一次）。`)) return;
+    // ㊁ 规则①：删除那一刻，做删除动作的这一台把三处一起收——本机硬删＋后端划卡＋云上按指纹摘那五格。
+    // 指纹要在**删本机之前**读（那一行删掉就读不出来了）。丁之后书的身份就是那份字节的 sha256，
+    // 所以旧版那一扇门导的没记指纹的行还能从 `novelId` 兜一层；两条都不中就是空串——
+    // 云上那半句这台说不出口，但不许因此挡住删除本身。
+    let hash = "";
+    try {
+      hash = (await loadAllNovelMeta()).find((n) => n.id === novelId)?.contentHash ?? "";
+    } catch (err) {
+      console.warn("[BookSelect] 读不出这一本的内容指纹（不影响删除）:", err);
+    }
+    if (!hash && /^[0-9a-f]{64}$/.test(novelId)) hash = novelId;
+    // 两半句先记账再说（`pending-leave.ts`：说完的划掉、没说完的留着下次同步再说，两半都说完整行才消失）。
+    // 云开关没开时不记云上那半句——此刻这台没有替这个账号决定「云上那五格不要了」的授权。
+    enqueuePendingLeave(novelId, cloudCfg?.enabled === true ? hash : "");
     // leave 失败必须记账重试，否则服务器一直认为 joined，下次同步会把这本书
     // 连同云端摘要/笔记一起拉回来（删除复活）。先入队，成功后出队——原来只是
     // fire-and-forget 打个 warn，失败即永久失效
-    enqueuePendingLeave(novelId);
     apiFetch(`/api/novels/${novelId}/leave`, { method: "POST" })
       .then((resp) => {
         if (resp.ok || resp.status === 404) clearPendingLeave(novelId);
@@ -866,13 +865,26 @@ export function BookSelect() {
         console.warn("[BookSelect] leave novel failed，已加入补发队列:", err);
       });
     await deleteNovel(novelId);
-    // ㉗-A 换成 ㊀（制作人 10-12 深夜「比对取代送达」）：删本机**不往云上写一个字**，也不留删除章——
-    // `deleteNovel` 是硬删，这台一行不剩（㊀-A）。云上那几格由**比对**收：下一次「读取云端书库」里
-    // `reconcileCloudShelf` 把「这台书架外那几本」里我自己名下那五类各摘掉一格。
-    // 丙（制作人 10-12 午「选丙」）补的是那一格缝：『取回』恰好把这本**放回书架**，对账从此不碰它，
-    // 于是那一发自己按那一枚指纹把五格当场了结（`purgeCloudBookCells`）。真云 18-退仓取回臂量到的旧形状是
-    // 「删掉 → 取回正文 → 下一次读取把笔记／地图／图谱当**新增**整叠搬回来，另一台没动过也搬」——
-    // 上面那句确认框写的就是这一条代价（取了回＝拿到一本干净的正文），话术与判据同源，别改回来。
+    // 云上那半句：当场打一发，**按那一枚指纹**（㊁ 不按书架——「这台没有」永远不等于「这个人不要」）。
+    // `retreatCloudBook` 自己不许抛：五类各走各的，红了收进 summary。它是删除的尾巴，
+    // 送不到就留在待办账上，下一次同步由 `replayRetreats` 替这台把话说完。
+    if (cloudCfg?.enabled === true && hash) {
+      try {
+        const live = await getLiveSession(cloudCfg);
+        if (live.ok) {
+          const retreated = await retreatCloudBook({}, { cfg: cloudCfg, session: live.session }, hash);
+          if (retreated.status === "done") markCloudDelivered([novelId]);
+          const text = retreatCloudBookText(retreated);
+          if (text) setNotice(text);
+        } else {
+          setCloudSignedIn(false);
+          console.warn("[cloud] 退仓云上那半句没送达（会话不可用），已留在待办账:", live.kind);
+        }
+      } catch (err) {
+        console.warn("[cloud] 退仓那一发异常（不影响本机删除）:", err);
+      }
+    }
+    // ㊁：本机硬删不留任何章（`deleteNovel` 一行的这一台一行不剩）。
     // 但"还没上云"的那一本要连着待传记录与停放的原文一起清掉：本机书架都没这本了，
     // 再把它推上去是错的，而那几十 MB 的缓存留着也没人再读它。
     // ⚠ 这一步成不成都**不许动摇删除本身**：这台机器的浏览器存储被拒（无痕模式／配额满）时，
@@ -889,7 +901,7 @@ export function BookSelect() {
     useNovelStore.getState().removeNovel(novelId);
     setSavedNovels((prev) => prev.filter((n) => n.id !== novelId));
     setServerNovels((prev) => prev.map((n) => n.id === novelId ? { ...n, joined: false } : n));
-  }, []);
+  }, [cloudCfg]);
 
   const loading = isParsing || batchParsing;
 
@@ -1015,7 +1027,7 @@ export function BookSelect() {
               </div>
             )}
             {notice && (
-              <p className="mt-2 text-sm text-muted-foreground" onClick={(e) => e.stopPropagation()}>
+              <p className="mt-2 text-sm text-muted-foreground" data-notice onClick={(e) => e.stopPropagation()}>
                 {notice}
               </p>
             )}

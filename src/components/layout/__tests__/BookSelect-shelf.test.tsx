@@ -93,6 +93,7 @@ vi.mock("@/rag/rag-cache-utils", () => ({
 vi.mock("@/sync/pending-leave", () => ({
   enqueuePendingLeave: vi.fn(),
   clearPendingLeave: vi.fn(),
+  markCloudDelivered: vi.fn(),
 }));
 vi.mock("@/hooks/useFileParser", () => ({
   useFileParser: () => ({
@@ -324,14 +325,19 @@ describe("BookSelect：删除与 join 那两步", () => {
     await waitFor(() => expect(deleteNovel).toHaveBeenCalledWith("n1"));
     await new Promise((r) => setTimeout(r, 20));
 
-    // 丙（制作人 10-12 午「选丙」）之后那句确认框的实话：原文留着、正文能取回来，而**取回那一刻**
-    // 这本名下云上那五样一起摘掉、回不来。（旧那句「笔记、摘要、地图、图谱取不回来」讲的是"删除章挡住下云"
-    // 那一套机制，㊀-A 改成本机硬删之后已经没有删除章了——留着那句就是假话。）
+    // ㊁ 那句确认框的实话（制作人 2026-10-12 午「我接受你的全部建议」）：原文留着、正文能取回来，
+    // 而**删除那一刻**这本名下云上那五样就替整个账号摘掉了——取回来的是一本干净的正文，那五样回不来。
+    // （旧那句「取回的那一刻才摘」讲的是丙那一记，㊁ 把摘格的手搬回删除那一刻；
+    //  再旧的「笔记、摘要、地图、图谱取不回来」讲的是"删除章挡住下云"那一套，㊀-A 之后已经没有删除章了。）
     expect(String(asked.mock.calls[0][0])).toContain("把正文取回来");
-    expect(String(asked.mock.calls[0][0])).toContain("那五样（进度／笔记／摘要／地图／图谱）会一起摘掉");
+    expect(String(asked.mock.calls[0][0])).toContain("那五样（进度／笔记／摘要／地图／图谱）当场摘掉");
+    expect(String(asked.mock.calls[0][0]), "㊁：那一句是替整个账号说的，不是只说这一台").toContain("替你这个账号");
     expect(String(asked.mock.calls[0][0])).toContain("回不来");
 
     expect(order, "记账必须发生在请求之前，否则这一发压根没送达就没人知道").toEqual(["enqueue", "leave"]);
+    // ㊁ 那本账一行两位：这一本没记内容指纹（旧版那一扇门导的形状）⇒ 云上那半句**不许编一个 key 去打**，
+    // 传空串进去 = 那一位直接算说完（`cloud-retreat.test.ts` 判据 R7D 那条"空指纹直接划掉"是同一件事的另一头）
+    expect(enqueuePendingLeave).toHaveBeenCalledWith("n1", "");
     expect(clearPendingLeave).toHaveBeenCalledWith("n1");
   });
 

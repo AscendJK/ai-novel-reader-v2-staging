@@ -35,7 +35,7 @@ const SRC = path.resolve(__dirname, "../..");
  * 期末（偏好）照同一形状再补两支：第三只门轴 `useCloudPrefsSync.ts` 里那一处 `schedulePrefsPush`，
  * 与书架那一发的 `pullCloudPrefs`。`flushPrefsPush` 与 `restoreSupersededPrefs` 不在册，理由同三期那两句。
  */
-const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress|pushNovelProgress|scheduleCellPush|pullCloudCells|scheduleStackPush|pullCloudStacks|schedulePrefsPush|pullCloudPrefs|reconcileCloudShelf|purgeCloudBookCells)\s*\(/;
+const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress|pushNovelProgress|scheduleCellPush|pullCloudCells|scheduleStackPush|pullCloudStacks|schedulePrefsPush|pullCloudPrefs|retreatCloudBook)\s*\(/;
 const GATE = /enabled\s*!==\s*true|enabled\s*===\s*true/;
 /** 闸只认**本函数的上半段**：往前找到最近的一行函数起手（`function …`／`const x = (…) =>`），在那一段里找闸 */
 const FUNC_START = /^\s*(export\s+)?(async\s+)?function\s|^\s*const\s+\w+\s*=\s*(async\s*)?\(/;
@@ -88,24 +88,33 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
     // 三期（地图／图谱整叠）再 +3 → **15**：另一扇门轴里那一处 `scheduleStackPush`，加书架那两发 `pullCloudStacks`（地图、图谱各一发）。
     // 期末（偏好）再 +2 → **17**：第三只门轴 `useCloudPrefsSync.ts` 里那一处 `schedulePrefsPush`，加书架那一发 `pullCloudPrefs`。
     // （这一层只有**一格**要取回，不像二期三期按书／按两类各一发。）
-    // 退仓 ㊀-C（云端对账）再 +1 → **18**：书架那一发的 `reconcileCloudShelf`。它是新写的出网点，
-    // 而且是这一族里**唯一会删东西**的那一个，漏闸的症状是"开关关着也往云上发 DELETE"，比多读一发贵。
-    // 丙（制作人 10-12 中午「选丙」）再 +1 → **19**：书架『取回』那一发的 `purgeCloudBookCells`
-    // （**19** 是把这个名字登进上面那条正则之后重扫一遍量回来的；把 `BookSelect.tsx` 里那一发改成别的名字，
-    // 扫描就回 18——刀 KP4b 实测红过那一条计数臂，所以这个数是钉在产品中心那一句上的，不是我手写的）。
-    // 它和 `reconcileCloudShelf` 共用 `dropCloudCells` 那一发 DELETE，所以静态"DELETE 只许有一发"那条没跟着动——
-    // 但它是**第二个调用点**，漏闸的症状同样是"开关关着也往云上摘格"，所以必须单独在册。
+    // 退仓 ㊀-C（云端对账）曾再 +1 → **19**（`reconcileCloudShelf` 与丙的 `purgeCloudBookCells` 那两支），
+    // **㊁ 批次 9 把那两只手整条拆了**：对账那条腿拿"这台书架"当判据＝任何一台都能替整个账号决定"这本不要了"
+    // （`cloud_data` 主键 `(owner_id, kind, key)` 没有设备那一维，真云 `18-退仓取回臂` 量到的正是这一形）。
+    // ⇒ 清单上换成**一支**：`retreatCloudBook`——删除那一刻、由做删除动作的那台、按那一枚字节指纹摘格
+    //（`BookSelect.handleDelete`，闸是它上面那句 `cloudCfg?.enabled === true && hash`）。
+    // 它是这一族里**唯一会删东西**的一支，漏闸的症状是"开关关着也往云上发 DELETE"，比多读一发贵。
+    // ⚠ **`replayRetreats`（待办账的补发那一支）不在册**，理由要说清：它的闸在函数体第一行
+    // （`src/cloud/reconcile.ts` 的 `openCloudGate`，开关关着／没会话 ⇒ 整趟停手、一发都不出、也不许划账），
+    // 而扫描面故意跳过 `src/cloud`——这一层"每只出口自己开一道闸"的形状本来就长这样（同 `cell.ts`／`stack.ts`／`prefs.ts`）。
+    // 它的牙在另一档：`cloud-retreat.test.ts` 判据 R7C 两臂各量一次（关着⇒`skipped:off`、零发、账不动）。
+    // 这一跑**实扫 18 处**，两界都是量回来的：地板 18 绿，抬到 19 当场红（`expected 18 to be greater than or equal to 19`）
+    // ⇒ `retreatCloudBook` 那一支真在册（不在册就回 17，18 那一界绿不了）。地板跟着出口升降，
+    // 悄悄不判才是允许的反面；那两支的旧读数留在 §18 的刀账里）。
     // ⚠ 这一条**抓不到"摘掉 `handleCloudImport` 顶上那道闸"**（刀 KP4a 实测：摘掉之后 7 条全绿）。
     // 原因在上面那句"往上看最近的函数起手"：`handleCloudImport` 的起手是 `const x = useCallback(async (…) =>`，
     // `FUNC_START` 认不出那种形状 ⇒ 窗一路够到上面 `scanCloud` 第 488 行那句 `enabled !== true`，白借了别人的闸。
     // 界面上这一格不是裸的：开关关着时云端那一段压根不进 DOM，那颗『取回』没处点（`BookSelect-cloud-shelf` 第一条
     // 与浏览器档 `BC1` 各判过一次）——但那是**另一层的防线**，不等于这条判据判到了。按坑账 93／161 记成**少牙**。
+    // 同一根洞也盖着 `handleDelete` 里那一发 `retreatCloudBook`：`const handleDelete = useCallback(async (…) =>`
+    // 同样认不出起手 ⇒ 它的窗是硬顶 40 行。摘掉那句 `cloudCfg?.enabled === true` 会红（闸字面就在窗里），
+    // 但**摘掉 `hash` 那一半**不会红——那一半由 `cloud-retreat.test.ts` 的「算不出指纹 ⇒ 一发都不许出去」判。
     // （`dropCloudCells` 本身不在册：它在 `src/cloud/client.ts` 里，而扫描面故意跳过 `src/cloud`——
-    //  那一层的闸由"每个编排出口自己开一道"钉，`reconcile.ts` 里那只私有 `openGate` 就是那一道的实体。）
-    // 六个组件调用点**不在这 15 里**，这是设计好的：它们调的是 `scheduleCellPushGated`／`scheduleStackPushGated`，
+    //  那一层的闸由"每个编排出口自己开一道"钉，`reconcile.ts` 的 `openCloudGate` 就是那一道的实体。）
+    // 六个组件调用点**不在这 18 里**，这是设计好的：它们调的是 `scheduleCellPushGated`／`scheduleStackPushGated`，
     // 正则按名字扫不到它（名字后面跟的是 `Gated(`），那一格的闸在门轴函数体内两行处——
     // "绕过门轴自己 import 发射手"由下面那条名单钉，不是没判。
-    expect(checked).toBeGreaterThanOrEqual(19);
+    expect(checked).toBeGreaterThanOrEqual(18);
   });
 
   it("没有一处云端请求出口漏了闸", () => {
@@ -129,6 +138,7 @@ describe("四层的写腿门轴各自一只（`cell.ts`／`stack.ts`／`prefs.ts
     "hooks/useCloudCellSync.ts",
     "hooks/useCloudPrefsSync.ts",
     "hooks/useCloudProgressSync.ts",
+    "hooks/useSyncOrchestration.ts",
     "components/layout/BookSelect.tsx",
     "components/summary/shared/CloudStackNotice.tsx",
     // 期末甲那一记的出口：它拿的是 `restoreSupersededPrefs`（换回被整包换掉那套口味）与那句提示的文案，
@@ -165,11 +175,13 @@ describe("四层的写腿门轴各自一只（`cell.ts`／`stack.ts`／`prefs.ts
     ]);
   });
 
-  it("㊀-C 那一层（云端对账）只有书架一只：多一只＝有人把摘格的手挂到别处去（那一发是 DELETE）", () => {
-    // 丙之后这一层有**两只**手（`reconcileCloudShelf` 按书架对账、`purgeCloudBookCells` 按那一枚指纹摘），
-    // 但 import 处照旧只许书架那一只——两只手共用 `dropCloudCells`，挂到别处就等于多一个能发 DELETE 的地方。
+  it("㊁ 那一层（退仓那一只手＋待办账补发）的 import 处逐字点名：多一只＝有人把能发 DELETE 的手挂到别处", () => {
+    // ㊁ 之后这一层只剩两只手，但**挂点也只有两处**：书架删除那一刻（`retreatCloudBook`）与
+    // 同步那一趟补那句没说完的（`replayRetreats`）。旧档那句"只许书架一只"跟着 ㊀-C 一起没了——
+    // 那只手当时挂在 `scanCloud` 上，正是它最大的问题：任何一台点一次『读取云端书库』就能替整个账号摘格。
     expect(importersOf("reconcile")).toEqual([
       "components/layout/BookSelect.tsx",
+      "hooks/useSyncOrchestration.ts",
     ]);
   });
 

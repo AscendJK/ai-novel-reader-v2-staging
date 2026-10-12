@@ -4,13 +4,13 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 
 /**
- * `syncJoinedNovels` 的两条"绝不删本地、绝不让删掉的书复活"策略（覆盖地板第 2 档第二批）。
+ * `syncJoinedNovels` 那两条"绝不删本地数据"的策略（覆盖地板第 2 档第二批）。
  *
- * 为什么值得单独钉：这两条各写着一整段历史教训的注释，而症状都是**用户数据没了**——
- * - join 请求是 fire-and-forget，后端重启/网络闪断都会让服务器 `joined=false` 而本地数据
- *   完整；旧实现在这里软删本地副本，于是小说连同摘要/笔记/地图/图谱全部丢失且不会重下。
- * - `novels` 行不在而章节墓碑在 = 用户明确删过这本书；旧实现把它当"没本地化过"重新下载，
- *   删掉的书整本复活、墓碑被清。
+ * 为什么值得单独钉：这一条写着一整段历史教训的注释，症状是**用户数据没了**——
+ * join 请求是 fire-and-forget，后端重启/网络闪断都会让服务器 `joined=false` 而本地数据
+ * 完整；旧实现在这里软删本地副本，于是小说连同摘要/笔记/地图/图谱全部丢失且不会重下。
+ * （㊀-B 之前还有第二条：`novels` 行不在而章节墓碑在 = 用户明确删过。那枚墓碑现在不留了，
+ *  "删掉的书会不会回来"改成由 `shelf-retreat-server-leg.test.ts` 判据 T1 那一族管。）
  *
  * IndexedDB 用真的（fake-indexeddb），因为要判的就是"库里那几行还在不在"；
  * 只有网络与模型下载是桩。
@@ -22,7 +22,7 @@ type FakeResp = { ok: boolean; status: number; json: () => Promise<unknown> };
 const apiFetch = vi.hoisted(() => vi.fn<(url: string, init?: { method?: string }) => Promise<FakeResp>>()
   .mockImplementation(async () => ({ ok: false, status: 599, json: async () => [] })));
 vi.mock("@/lib/api-client", () => ({ apiFetch, getEffectiveServerUrl: () => "" }));
-vi.mock("@/sync/pending-leave", () => ({ flushPendingLeaves: vi.fn(async () => undefined) }));
+vi.mock("@/sync/pending-leave", () => ({ flushPendingLeaves: vi.fn(async () => undefined), getPendingCloudHalves: vi.fn(() => []), markCloudDelivered: vi.fn() }));
 vi.mock("@/sync/sync-bridge", () => ({ gatherChanges: vi.fn(), applyServerData: vi.fn(async () => undefined) }));
 vi.mock("@/rag/index", () => ({ buildIndex: vi.fn(), retrieveRelevantWithDetails: vi.fn(), getBGEMeta: () => null }));
 vi.mock("@/rag/model-loader", () => ({ downloadModel: vi.fn(async () => undefined) }));
@@ -111,13 +111,13 @@ describe("服务器说 joined=false 时", () => {
 });
 
 /**
- * ㊀（制作人 2026-10-12 深夜拍「只要甲」＋「比对取代送达」）把这一档的第一条**换了锚**：
+ * ㊁（制作人 2026-10-12 午「新设备自动搬」）之后这一条的锚：**卡＝并集，`joined` 而本机没有 ⇒ 照名单搬下来**。
  * 旧形状是"`novels` 行不在而章节墓碑在 ⇒ 跳过重新下载"，那枚墓碑就是"整本正文压箱底当收据"，
- * ㊀-B 不留它。闸门换成"这台报上来的书架"——判据搬家到 `shelf-retreat-server-leg.test.ts`
- * 的 R4（不在架 ⇒ 只发 `POST /leave`、一章都不拉）与 R6（空书架不对账），那边比这里更硬：
- * 它连那一发 leave 都数了。**覆盖没丢，别在这里再拿墓碑当凭据。**
+ * ㊀-B 不留它；㊀-C 一度把它换成"这台报上来的书架对账 ⇒ 发 leave"，㊁ 又把那条腿整条拆了
+ * （`user_novels` 主键没有设备那一维 ⇒ "这台没有"会被翻译成"这个人不要"，第二台第一次同步就抹掉老设备后端的笔记）。
+ * 现在这一族搬家到 `shelf-retreat-server-leg.test.ts` 判据 T1：那里既数了"整本搬下来"，也数了"同步里零发 `leave`"。
  */
-describe("甲：这台第一次登这个账号那一趟按服务器名单搬下来", () => {
+describe("㊁ 卡＝并集：`joined` 而这台没有那一本 ⇒ 按服务器名单搬下来并且上屏", () => {
   it("记录与章节都不存在（这台第一次见这本）⇒ 走下载，并且要上屏", async () => {
     const db = getUserDB();
     serve(

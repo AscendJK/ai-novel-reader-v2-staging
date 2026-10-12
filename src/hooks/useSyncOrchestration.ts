@@ -9,7 +9,8 @@ import { loadAllNovels, loadSummaries, cleanupDeletedRecords, deleteUserData, lo
 import { getUserDB, setCurrentUser, deleteUserDB } from "@/db/database";
 import { shouldDownloadNovel, shouldDeleteLocalNovel, rekeyNovelOwnedRows } from "@/sync/novel-reconciliation";
 import { syncClient } from "@/sync/sync-client";
-import { flushPendingLeaves } from "@/sync/pending-leave";
+import { flushPendingLeaves, getPendingCloudHalves, markCloudDelivered } from "@/sync/pending-leave";
+import { replayRetreats } from "@/cloud/reconcile";
 import { gatherChanges, applyServerData } from "@/sync/sync-bridge";
 import type { SyncData } from "@/sync/types";
 import { apiFetch, getEffectiveServerUrl } from "@/lib/api-client";
@@ -27,13 +28,6 @@ interface SyncOrchestrationOptions {
 }
 
 export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchestrationOptions) {
-  /**
-   * 这台设备**本次会话开机那一刻**认识哪些本机用户（口径 ㊀ 甲那道闸的判据）。
-   * 必须在第一次渲染就拍快照：登录流程会把名字写进 `getLocalUsers()`，等同步那一趟再读就永远"认识"了
-   * ⇒ 换设备第一次自动搬书那条形会静默失效（坑 180：换键口径之后要列出"谁在什么时候读它"）。
-   */
-  const bootLocalUsersRef = useRef<Set<string> | null>(null);
-  if (bootLocalUsersRef.current == null) bootLocalUsersRef.current = new Set(getLocalUsers());
   const addNovel = useNovelStore((s) => s.addNovel);
   const setSummaries = useSummaryStore((s) => s.setSummaries);
   const syncStarted = useRef(false);
@@ -68,6 +62,18 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       // 先补发积压的 leave，再拉服务器列表：否则这次拉回来的 joined=true 会
       // 在同一次流程里就把用户早已删掉的书重新下载（R-17）
       await flushPendingLeaves();
+
+      // ㊁ 规则②：云上那半句也在这一趟补（同一本待办账，两半句各记一位，说完即消失）。
+      // 排在拉服务器列表**前面**是设计好的：下面那一圈"照账号名单搬书"要按 `joined` 起手，
+      // 刚摘掉的那几格不许被同一趟再当新增搬回来。这只手不抛、闸在它自己那层（`openCloudGate`），
+      // 但这一趟不许因为云上没连上就打断后端那一整条同步。
+      const cloudHalves = getPendingCloudHalves();
+      if (cloudHalves.length > 0) {
+        try {
+          const replayed = await replayRetreats({}, cloudHalves);
+          if (replayed.delivered.length > 0) markCloudDelivered(replayed.delivered.map((r) => r.novelId));
+        } catch (e) { console.warn("[cloud] 退仓云上那半句补发异常（不打断后端同步）:", e); }
+      }
 
       const resp = await apiFetch(`/api/novels?username=${encodeURIComponent(username)}`);
       if (!resp.ok) return;
@@ -200,19 +206,17 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
         }
       }
 
-      // **㊀-C 对账**（口径 ㊀，制作人 2026-10-12 深夜：「系统不能自己比对吗？看到前端没了就直接删除不就好了」）：
-      // 把"这台报上来的书架"当唯一判据，替掉原来那两条共用同一个输入的旧规则
-      // （「凭章节墓碑跳过下载」＋「joined 就自动下载」——它们分不开"这台删过它"与"这台从没要过它"，
-      //  所以才必须留一整本正文当收据）。
-      //   在架 ⇒ 本机数据缺了才自愈重下（原形状保留）；
-      //   不在架 ⇒ 发 `POST /api/novels/:id/leave`（服务端 `leaveNovel` 本来就硬删我名下那六张表，
-      //            `server/database.js:343-351` ⇒ **零新服务端代码**），**不下载**、也不读本机任何历史。
-      //            这句话每趟同步重说一遍：在线当场生效，离线删的下次自愈，没有"送达状态"要记。
-      // **甲**（制作人拍「只要甲」）：这台设备**第一次**登这个账号那一趟仍按服务器名单整架自动搬下来，
-      //   此后不再自动——换设备第一次不必一本本点，第二次起书架是这台自己决定的。
-      // **护栏**：空书架不对账——刚被浏览器清过库的那一趟不许替这台做"全都不要了"的决定。
-      const firstLoginOnThisDevice = !bootLocalUsersRef.current?.has(username);
-      const reconcileMembership = !firstLoginOnThisDevice && localNovels.length > 0;
+      // **㊁ 第二格（制作人 2026-10-12 午「新设备自动搬」）：卡＝并集，同步里不许有 `leave` 这一发。**
+      // ㊀-C 那条对账腿（`joined` 而这台的清单里没有 ⇒ 发 leave）整条拆掉。拆的理由是读出来的，不是推的：
+      // `user_novels` 的主键是 `(username, novel_id)`（`server/database.js:53`）＝**账号级、没有设备这一维**，
+      // 所以"这台没有这本"传到后端只剩一种翻译："这个账号没有这本"——而 `leaveNovel`（`:343-351`）
+      // 是硬删我这个用户名下那六张表。后果：**第二台设备第一次同步就把老设备在这个账号后端的
+      // 笔记／摘要／地图／图谱／进度抹掉**，且推送是增量的（`sync-client.ts:301` `gatherChanges(lastSyncTime)`），
+      // 抹掉的老笔记永远回不来。「这台」永远不能替「这个人」做这个决定。
+      // ⇒ 划卡的唯一入口＝**删除那一刻那一发**（`BookSelect.handleDelete`）＋它的待办补发（`flushPendingLeaves`，
+      //   就在这一趟的最前面：那句话是"还没说出口"，说完即消失，不是"我删过什么"的存档）。
+      // 于是这里只剩一条规矩：`joined` 而本机没有 ⇒ 按名单搬下来（第一次登录与第二趟**同一条**，
+      // ㊀ 里"甲"那道一次性的闸与"空书架不对账"那道护栏都随之消失——不再比对，就没有可比对错的两样东西）。
       // 「在架」有两种长相：本机有同 id 的行，或本机某行与它同一枚字节指纹（认亲那条腿负责把前者并成后者）
       const shelfHashes = new Set(localNovels.map((n) => n.contentHash).filter((h): h is string => !!h));
 
@@ -223,23 +227,7 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
         const existing = await udb.novels.get(sn.id).catch(() => null);
         const onShelf = !!existing || (!!sn.contentHash && shelfHashes.has(sn.contentHash));
 
-        if (!onShelf) {
-          if (firstLoginOnThisDevice) {
-            console.log(`[retreat] 这台第一次登〈${username}〉⇒ 按服务器名单把《${sn.title}》搬下来（甲）`);
-            // 落到下面的下载分支
-          } else if (reconcileMembership) {
-            try {
-              const leaveResp = await apiFetch(`/api/novels/${sn.id}/leave`, { method: "POST" });
-              console.log(`[retreat] 对账：《${sn.title}》不在这台的书架上 ⇒ 已发 leave（${leaveResp.status}），这一趟不下书`);
-            } catch {
-              console.log(`[retreat] 对账：《${sn.title}》这一趟没连上 ⇒ 下次同步重说这句话（不记账、也不靠账）`);
-            }
-            continue;
-          } else {
-            console.log(`[retreat] 这台书架是空的 ⇒ 不对账（刚被清过库的一趟不能替这台决定"全都不要了"）`);
-            continue;
-          }
-        } else if (existing) {
+        if (onShelf && existing) {
           // 本地已有记录：检查章节完整性。若章节全部缺失或被软删（历史误删
           // 或导入异常），视为数据损坏，从服务器重新下载恢复（覆盖写入会
           // 物理清除 deleted 标记）。目录因此可以自愈，无需用户重新导入。

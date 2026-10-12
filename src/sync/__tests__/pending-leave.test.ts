@@ -1,5 +1,8 @@
 /**
- * /leave 补发队列测试（round 2 批次 1b / R-17 删除侧）
+ * 「这句话还没说出口」那本账（round 2 批次 1b / R-17 的删除侧，口径 ㊁ 批次 9 扩成两半句）
+ *
+ * 后端那半句＝`POST /leave`，云上那半句＝按那一枚字节指纹摘我自己名下那五格。
+ * **两位各记各的，两半都说完整行才消失**；它记的是"还没送达"，不是"我删过什么"（不许当历史读）。
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -11,7 +14,15 @@ vi.mock("@/lib/api-client", () => ({
   apiFetch: (...args: unknown[]) => apiFetchMock(...args),
 }));
 
-import { enqueuePendingLeave, getPendingLeaves, clearPendingLeave, flushPendingLeaves } from "../pending-leave";
+import {
+  enqueuePendingLeave,
+  getPendingLeaves,
+  getPendingCloudHalves,
+  getPendingRetreats,
+  clearPendingLeave,
+  markCloudDelivered,
+  flushPendingLeaves,
+} from "../pending-leave";
 
 const KEY = "novel-reader-pending-leave";
 
@@ -75,5 +86,27 @@ describe("pending leave 队列", () => {
     setCurrentUser("alice");
     localStorage.setItem("sync-username", "alice");
     expect(getPendingLeaves()).toEqual(["n1"]);
+  });
+
+  it("㊁：一行记两位——带指纹才欠云上那半句，两位都划完整行才消失", () => {
+    enqueuePendingLeave("n1", "f".repeat(64));
+    expect(getPendingCloudHalves()).toEqual([{ novelId: "n1", contentHash: "f".repeat(64), leaveSent: false, cloudSent: false }]);
+    clearPendingLeave("n1");
+    expect(getPendingLeaves(), "后端那句说完了").toEqual([]);
+    expect(getPendingCloudHalves().map((r) => r.novelId), "云上那句还没说 ⇒ 行必须留着（提前消失＝那五格永远挂在云上）").toEqual(["n1"]);
+    markCloudDelivered(["n1"]);
+    expect(getPendingRetreats(), "两半都说完了 ⇒ 账上不许留历史").toEqual([]);
+  });
+
+  it("㊁：算不出指纹（空串）就没有云上那半句可说 ⇒ 只欠后端那一位", () => {
+    enqueuePendingLeave("n9");
+    expect(getPendingLeaves()).toEqual(["n9"]);
+    expect(getPendingCloudHalves(), "没指纹就不许让补发那一只手去猜一本摘").toEqual([]);
+  });
+
+  it("㊁：旧格式那本账（纯 id 数组）读得出来，云上那一位直接算说完", () => {
+    localStorage.setItem(userKey(KEY), JSON.stringify(["legacy-1"]));
+    expect(getPendingLeaves()).toEqual(["legacy-1"]);
+    expect(getPendingCloudHalves()).toEqual([]);
   });
 });

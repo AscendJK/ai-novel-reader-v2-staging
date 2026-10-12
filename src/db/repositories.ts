@@ -323,16 +323,19 @@ async function findOtherLocalUserKeepingNovel(novelId: string): Promise<string |
 }
 
 /**
- * **书架退仓**（口径 ㊀，制作人 2026-10-12 深夜：「除了删除小说正文，全部都是以前端为准的」＋
- * 「我不希望产生任何冗余的数据」）：这本书在「这台 · 这个用户名下」的一切**当场物理消失**，
- * 不留作废章、不留收据、不留按书的水位。
+ * **书架退仓**（口径 ㊁，制作人 2026-10-12 午「我接受你的全部建议」；上游 ㊀ 那两条同一方向）：
+ * 这本书在「这台 · 这个用户名下」的一切**当场物理消失**，不留作废章、不留收据、不留按书的水位。
  *
  * 三层各管一件事（设计 §1）：
- * - **本机这一层**：七张表按 `novelId` 物理删（`summaries` 一张表装四类：章节总结／全书总览／
+ * - **本机这一层**（就是这一只手）：七张表按 `novelId` 物理删（`summaries` 一张表装四类：章节总结／全书总览／
  *   人物关系分析／剧情时间线，`summary-store.ts:12` ⇒ 一起走），加上按书的那几枚 localStorage 键。
  * - **设备共享那一层**（`sharedDB.ragCache`）：只有这台没有任何一个本机用户还留着这本才清。
- * - **仓库那一层**（后端书库／云端池子／别人名下那一格）：这里**一个字都不写**——
- *   后端与云端由"每次同步对账"那条腿去清平（`useSyncOrchestration.ts`），前端不猜送达、也不记账。
+ * - **账号那两处**（后端那张借书卡／云上那五格）：**这里不碰**，但**不是"留给对账"**——
+ *   ㊁ 没有对账那一只手。它们由**调用这一只手的那一位**（`BookSelect.handleDelete`）在同一刻说出去：
+ *   后端一发 `POST /leave`，云上按那一枚字节指纹摘那五格；送不到的那半句攥在待办账里，
+ *   下一次同步补说（`src/sync/pending-leave.ts`）。删完之后"这台没有这本"这句话**永远不再由同步去猜**
+ *   （旧 ㊀-C 那条比对腿已整条拆掉：`user_novels`／`cloud_data` 都没有设备那一维，
+ *   拿"这台"当判据＝任何一台都能替整个账号退书，真云 18-退仓取回臂量到过）。
  */
 export async function deleteNovel(novelId: string): Promise<void> {
   const udb = getUserDB();
@@ -742,11 +745,12 @@ async function doCleanupDeletedRecords() {
       return count;
     };
 
-    // 口径 ㊀：书名行已经没了 ⇒ 那些作废章**不是"某一条删除"的凭据**，是历代退仓压箱底的收据。
+    // 口径 ㊀-B：书名行已经没了 ⇒ 那些作废章**不是"某一条删除"的凭据**，是历代退仓压箱底的收据。
     // 它们在两条上行腿上永远推不出去（`pushNovelCell`／`pushNovelStack` 都先按 `novels` 行取指纹，
-    // 取不到就 `skipped:no_hash`），而"别再把它下载回来"那半句今天也换了凭据＝每次同步对账
-    // （`useSyncOrchestration.ts`，不读本机历史）。既不传播任何东西、又不再有闸的作用 ⇒ 当场物理抹，
-    // 不看年龄也不看双水位。**反面那一半由判据 R3 第二条钉着：书还在书架上的条目级墓碑一律不动。**
+    // 取不到就 `skipped:no_hash`），而"别再把它下载回来"那半句今天也不靠本机历史——㊁ 里没有对账那一只手，
+    // 挡它的是**删除那一刻送出去的那发 `leave`**（后端不再把那本列成我的借书）＋没送到时攥着的那本待办账。
+    // 既不传播任何东西、又不再有闸的作用 ⇒ 当场物理抹，不看年龄也不看双水位。
+    // **反面那一半由判据 R3 第二条钉着：书还在书架上的条目级墓碑一律不动。**
     const existingNovelIds = new Set(await db.novels.toCollection().primaryKeys());
     const deleteIdsInBatches = async (ids: string[], table: Table<{ id: string }, string>): Promise<number> => {
       let count = 0;

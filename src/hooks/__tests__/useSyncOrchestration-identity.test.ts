@@ -81,7 +81,7 @@ const broadcastSend = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/broadcast", () => ({ broadcast: { send: broadcastSend, on: vi.fn(), close: vi.fn() } }));
 
 vi.mock("@/sync/sync-bridge", () => ({ gatherChanges: vi.fn(), applyServerData: vi.fn(async () => undefined) }));
-vi.mock("@/sync/pending-leave", () => ({ flushPendingLeaves: vi.fn(async () => undefined) }));
+vi.mock("@/sync/pending-leave", () => ({ flushPendingLeaves: vi.fn(async () => undefined), getPendingCloudHalves: vi.fn(() => []), markCloudDelivered: vi.fn() }));
 vi.mock("@/sync/novel-reconciliation", () => ({
   shouldDownloadNovel: vi.fn(() => false),
   shouldDeleteLocalNovel: vi.fn(() => false),

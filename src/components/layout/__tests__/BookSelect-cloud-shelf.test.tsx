@@ -25,7 +25,9 @@ import { useNovelStore } from "@/stores/novel-store";
 import { useUIStore } from "@/stores/ui-store";
 import { useRAGStore } from "@/stores/rag-store";
 import { useBuildStore } from "@/stores/build-store";
-import { loadAllNovelMeta, setNovelContentHash } from "@/db/repositories";
+import { loadAllNovelMeta, setNovelContentHash, deleteNovel } from "@/db/repositories";
+import { apiFetch } from "@/lib/api-client";
+import { clearPendingLeave, enqueuePendingLeave, markCloudDelivered } from "@/sync/pending-leave";
 import { createFakeCloud, fakeBook, FAKE_ACCOUNT, type FakeCloud } from "@/cloud/fake-cloud";
 import { clearProgressSchedule } from "@/cloud/progress";
 import { CLOUD_ERROR_TEXT, CLOUD_NOTES_KIND, CLOUD_PREFERENCES_KIND, CLOUD_PREFS_KEY } from "@/cloud/client";
@@ -109,7 +111,7 @@ vi.mock("@/rag/model-loader", () => ({ ensureModelReady: vi.fn().mockResolvedVal
 vi.mock("@/rag/engines", () => ({ resolveModelKey: () => ENGINE, getEngineDisplayName: (e: string) => e }));
 vi.mock("@/rag/build-index", () => ({ buildAndPollRAGIndex: vi.fn(), downloadAndCacheIndex: vi.fn() }));
 vi.mock("@/rag/rag-cache-utils", () => ({ onCacheEviction: () => () => {} }));
-vi.mock("@/sync/pending-leave", () => ({ enqueuePendingLeave: vi.fn(), clearPendingLeave: vi.fn() }));
+vi.mock("@/sync/pending-leave", () => ({ enqueuePendingLeave: vi.fn(), clearPendingLeave: vi.fn(), markCloudDelivered: vi.fn() }));
 vi.mock("@/hooks/useFileParser", () => ({
   useFileParser: () => ({ parseFile: parser.parseFile, isParsing: false, progress: 0, warning: undefined }),
 }));
@@ -578,21 +580,18 @@ describe("取回按内容哈希并入（㉜ 第 3 步）", () => {
 });
 
 /**
- * 丙（制作人 2026-10-12 中午「选丙」）：**点『取回』当场把这一本名下云上那五格摘掉**。
+ * ㊁：『取回』**一个字都不往云上写**。
  *
- * 为什么挂在这一发上：㊀-C 那只手按「这台书架上还有哪几本」对账，而『取回』恰好把那本**放回书架**，
- * 从此对账不碰它。真云 18-退仓取回臂量到的就是这一形（文档 §17 乙形）：
- * **删掉 → 点『取回』把正文搬回来 → 再点一次「读取云端书库」⇒ 笔记／摘要／地图／图谱全跟着回来，
- * 当「新增」落进本机，另一台一个字没动也回来。** 这一簇判的就是"那句『我不要这本』不再被一次『取回』洗掉"。
+ * 这一族以前钉的是丙（制作人 2026-10-12 午「选丙」：点『取回』那一刻把这本名下那五格摘掉），
+ * 判据整条反过来了。换口径的理由不是审美：`cloud_data` 主键 `(owner_id, kind, key)` 没有设备那一维
+ * ⇒ "这台不要这本"只剩一种翻译（"这个账号不要这本"），而**做这个决定的必须是产生那一次删除动作的台**。
+ * 于是摘格那一发搬进 `handleDelete`（删除当场级联三处），『取回』退成一只纯粹的读手。
  *
- * 五条各自的牙（缺一条就少一格自觉）：
- * ①摘的**射程**：只摘我自己名下、只有这一枚指纹，`preferences` 那一格与别人的那格一个字不动（㊀-D）；
- * ②云上本来没格 ⇒ **一句都不许多写**（不许把"没东西可摘"写成"摘掉了 0 格"）；
- * ③那一发红 ⇒ 已导入那句**不许被盖掉**，同时必须喊「没摘掉——下次读取它们还会跟着正文回来」，
- *   这是唯一的预告机会，沉默等于骗他以为干净了；
- * ④⑤**只有真取回成功才摘**：按哈希认出已有、`parseFile` 没把书交回来那两臂，一发 DELETE 都不许出去。
+ * 固有代价①跟着搬到话术里（确认框那句）：**误删之后把正文取回来 = 拿到一本干净的正文**，
+ * 那五格已经在删除那一刻没了（除非另一台本机还留着它们、之后又往云上推一次）。
+ * 这一族里"云上那五格还在"的几臂因此是**没删过**那一种形，别读成"删了还能拿回来"。
  */
-describe("『取回』当场摘掉云上那五格（丙）", () => {
+describe("『取回』只是一只读手：一个字都不往云上写（㊁）", () => {
   const OTHER_SUB = "22222222-2222-2222-2222-222222222222";
   const deletes = () => fake.calls.filter((c) => c.method === "DELETE");
   const mine = () => fake.dataRows().filter((r) => r.owner_id === FAKE_ACCOUNT.sub);
@@ -613,57 +612,27 @@ describe("『取回』当场摘掉云上那五格（丙）", () => {
     await settle(2);
     fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
     await screen.findByText("《起风了》");
-    // 起跑前的账要钉死：`db.novels.toArray()` 在这档恒回 `[]`，所以 `scanCloud` 末尾那次对账走的是
-    // `empty_shelf` 那道护栏——它要是把这两格摘了，下面的绿就全是我的桩给的（坑 115 反用：先证明靶还在）
-    expect(mine().filter((r) => r.key === "h1"), "扫描那一趟不许先把靶摘掉").toHaveLength(CLOUD_SHELF_KINDS.length);
+    // 起跑前的账要钉死：靶还在。摘格那一发今天只有一个入口（删除那一刻），
+    // 所以从扫描到取回这一整趟都不许让它少一行（坑 115 反用：先证明靶还在）
+    expect(mine().filter((r) => r.key === "h1"), "这一趟压根不许碰云上那五格").toHaveLength(CLOUD_SHELF_KINDS.length);
+    expect(deletes(), "㊁：同步与读腿里都不许有 DELETE").toHaveLength(0);
     return container;
   }
 
-  it("点『取回』→ 正文入库那一句后面跟着「摘掉 5 格」，云上我名下这一枚指纹一行不剩", async () => {
+  it("点『取回』⇒ 回执只有「已导入 2 章」那一句，云上我名下那一枚指纹那五格一行不少、DELETE 零发", async () => {
     const container = await renderWithCloudCells();
-    fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
-
-    await screen.findByText(/摘掉 5 格/);
-    expect(noticeOf(container)).toContain("已从云端导入《起风了》：2 章");
-    expect(mine().filter((r) => r.key === "h1"), "五类各一格，摘完要一行不剩").toEqual([]);
-    expect(fake.dataRows().some((r) => r.kind === CLOUD_NOTES_KIND && r.owner_id === OTHER_SUB), "㊀-D：别人名下那一格不许被带走").toBe(true);
-    expect(fake.dataRows().some((r) => r.kind === CLOUD_PREFERENCES_KIND), "口味那一格不属于任何一本书").toBe(true);
-    expect(fake.dataRows().some((r) => r.key === "别的书"), "点名摘这一本，不许把另一本也带走").toBe(true);
-    expect(deletes()).toHaveLength(CLOUD_SHELF_KINDS.length);
-    expect(deletes().every((c) => c.path.includes("/rest/v1/cloud_data"))).toBe(true);
-    expect(deletes().every((c) => c.hasSession), "摘格那一发没有会话就不该打得出去").toBe(true);
-  });
-
-  it("云上这一本名下压根没格 ⇒ 回执只有导入那一句（不许写「摘掉 0 格」）", async () => {
-    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
-    await mintSession();
-    fake.setBooks([fakeBook({ content_hash: "h1", title: "起风了", body: BODY })]);
-    parser.parseFile.mockResolvedValue(shelfNovel({ id: "n8", title: "起风了", fileName: "起风了.txt" }));
-    const { container } = render(<BookSelect />);
-    await settle(2);
-    fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
-    await screen.findByText("《起风了》");
     fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
 
     await screen.findByText("已从云端导入《起风了》：2 章");
-    expect(noticeOf(container)).toBe("已从云端导入《起风了》：2 章");
-    expect(deletes(), "没东西可摘时一发都不许出去").toHaveLength(0);
+    expect(noticeOf(container), "摘格那句话今天不该出现（那一发压根没打）").toBe("已从云端导入《起风了》：2 章");
+    expect(deletes()).toHaveLength(0);
+    expect(mine().filter((r) => r.key === "h1"), "没删过的那本凭什么被摘").toHaveLength(CLOUD_SHELF_KINDS.length);
+    expect(fake.dataRows().some((r) => r.kind === CLOUD_NOTES_KIND && r.owner_id === OTHER_SUB), "㊀-D：别人名下那一格不许被带走").toBe(true);
+    expect(fake.dataRows().some((r) => r.kind === CLOUD_PREFERENCES_KIND), "口味那一格不属于任何一本书").toBe(true);
+    expect(fake.dataRows().some((r) => r.key === "别的书"), "取回这一本，不许把另一本也带走").toBe(true);
   });
 
-  it("摘那一发红 ⇒「已导入 2 章」不许被盖掉，且要喊出「没摘掉……还会跟着正文回来」", async () => {
-    const container = await renderWithCloudCells();
-    fake.setOptions({ dataWriteForbidden: true });
-    fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
-
-    await screen.findByText(/没摘掉/);
-    const notice = noticeOf(container);
-    expect(notice).toContain("已从云端导入《起风了》：2 章");
-    expect(notice).toContain("还会跟着正文回来");
-    expect(container.querySelector("[data-cloud-error]"), "摘格红了不许变成整页错误").toBeNull();
-    expect(mine().filter((r) => r.key === "h1"), "那一发红就该一行都没少（回执与云上要能对上）").toHaveLength(CLOUD_SHELF_KINDS.length);
-  });
-
-  it("按哈希认出本机已有那本 ⇒ 不下载，也一发摘格都不出去（在册的一本不该被摘）", async () => {
+  it("按哈希认出本机已有那本 ⇒ 不下载、也一发都不往云上打（在册的一本更不该被碰）", async () => {
     for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: "h1", json: { items: [] } });
     cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
     await mintSession();
@@ -681,7 +650,7 @@ describe("『取回』当场摘掉云上那五格（丙）", () => {
     expect(mine().filter((r) => r.key === "h1")).toHaveLength(CLOUD_SHELF_KINDS.length);
   });
 
-  it("`parseFile` 没把书交回来 ⇒ 那一本没进书架，摘格那一发也不许跟着出去", async () => {
+  it("`parseFile` 没把书交回来 ⇒ 那一本没进书架，云上那五格也一个字没动", async () => {
     const container = await renderWithCloudCells();
     parser.parseFile.mockResolvedValue(null);
     fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
@@ -689,6 +658,119 @@ describe("『取回』当场摘掉云上那五格（丙）", () => {
     await screen.findByText(/这本没进书架/);
     expect(deletes()).toHaveLength(0);
     expect(mine().filter((r) => r.key === "h1")).toHaveLength(CLOUD_SHELF_KINDS.length);
+  });
+});
+
+/**
+ * ㊁ 规则①：**删除那一刻，做删除动作的这一台把三处一起收**（本机硬删＋后端划卡＋云上按那一枚指纹摘那五格）。
+ *
+ * 这一族是 ㊁ 把挂点搬回来之后**第一次有直接判据**的那一格：旧档（㊀-C）那句
+ * "挂点在这档没有直接判据，按坑 93 记成少牙"今天作废——挂点从『读取云端书库』挪到了那颗『删除』上，
+ * 而那颗手在这档点得到（`BookSelect-shelf` 判的是没云那一形，这里判的是开着云的那一形）。
+ *
+ * 四臂各自的牙：
+ * ①开着云＋有指纹 ⇒ 云上**只有那一枚指纹**那五格没了（别的书那格与口味那格照旧），回执当场报格数，
+ *   账上那两位（`leave`／云上）都划掉；
+ * ②云开关关着 ⇒ 假云一条 rest 都没收到，而且账上**不带指纹**——这台此刻没资格替整个账号摘格；
+ * ③开着云但那本没指纹（旧版那一扇门导的）⇒ 摘格那一发压根不打（不许拿 `novelId` 之外的东西猜一枚 key），
+ *   本机删除照旧完成；
+ * ④那一发红 ⇒ 那句"没摘掉……下次同步这台会再说一遍"必须在屏幕上，**而且不许反过来撤销本机那一下硬删**。
+ */
+describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那一枚指纹摘那五格", () => {
+  const H = "c".repeat(64);
+  const deletes = () => fake.calls.filter((c) => c.method === "DELETE");
+  const rest = () => fake.calls.filter((c) => c.path.includes("/rest/v1/"));
+  const noticeOf = (c: HTMLElement) => c.querySelector("[data-notice]")?.textContent ?? "";
+
+  async function shelfWithBook(over: { enabled: boolean; hash?: string }) {
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([
+      shelfNovel({ id: "local-1", title: "这一本", fileName: "这一本.txt", contentHash: over.hash }) as NovelMeta,
+    ]);
+    hashStore.set("local-1", { contentHash: over.hash });
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: over.enabled };
+    if (over.enabled) await mintSession();
+    vi.mocked(apiFetch).mockImplementation(async (url) => ({
+      ok: true, status: 200, json: async () => (String(url).includes("/leave") ? { novelId: "local-1" } : []),
+    }) as unknown as Response);
+    const { container } = render(<BookSelect />);
+    await settle(over.enabled ? 2 : 1);
+    return container;
+  }
+
+  beforeEach(() => {
+    // factory 里那三只 `vi.fn()` 的调用史不会被 `restoreAllMocks` 清掉，
+    // 而这一族读的全是 `toHaveBeenCalledWith`——不清就是拿上一条用例的绿糊这一条（坑 115 同族）
+    vi.mocked(enqueuePendingLeave).mockReset();
+    vi.mocked(clearPendingLeave).mockReset();
+    vi.mocked(markCloudDelivered).mockReset();
+    vi.mocked(deleteNovel).mockReset().mockResolvedValue(undefined);
+  });
+
+  it("开着云、这本有指纹 ⇒ 云上那一枚指纹那五格一行不剩，别的格照旧，回执当场报格数", async () => {
+    for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: H, json: { items: [] } });
+    fake.putData({ kind: CLOUD_NOTES_KIND, key: "别的书", json: { items: [] } });
+    fake.putData({ kind: CLOUD_PREFERENCES_KIND, key: CLOUD_PREFS_KEY, json: { v: 1 } });
+    const container = await shelfWithBook({ enabled: true, hash: H });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    fireEvent.click(screen.getByTitle("删除此书"));
+    await waitFor(() => expect(deletes()).toHaveLength(CLOUD_SHELF_KINDS.length));
+
+    expect(deleteNovel).toHaveBeenCalledWith("local-1");
+    expect(enqueuePendingLeave).toHaveBeenCalledWith("local-1", H);
+    await waitFor(() => expect(clearPendingLeave).toHaveBeenCalledWith("local-1"));
+    expect(markCloudDelivered).toHaveBeenCalledWith(["local-1"]);
+    expect(fake.dataRows().some((r) => r.key === H), "摘完这一本名下要一行不剩").toBe(false);
+    expect(fake.dataRows().some((r) => r.key === "别的书"), "只点这一本，不许把另一本带走").toBe(true);
+    expect(fake.dataRows().some((r) => r.kind === CLOUD_PREFERENCES_KIND), "口味那一格不属于任何一本书").toBe(true);
+    expect(deletes().every((c) => c.path.includes("/rest/v1/cloud_data"))).toBe(true);
+    expect(deletes().every((c) => c.hasSession)).toBe(true);
+    await waitFor(() => expect(noticeOf(container)).toContain("摘掉 5 格"));
+  });
+
+  it("云开关关着 ⇒ 假云一条 rest 都没收到，账上那一行**不带指纹**（这台此刻没资格替账号摘格）", async () => {
+    for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: H, json: { items: [] } });
+    const container = await shelfWithBook({ enabled: false, hash: H });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    fireEvent.click(screen.getByTitle("删除此书"));
+    await waitFor(() => expect(deleteNovel).toHaveBeenCalledWith("local-1"));
+
+    expect(rest(), "⑩：开关关着连列都不许多发一发").toHaveLength(0);
+    expect(deletes()).toHaveLength(0);
+    expect(enqueuePendingLeave).toHaveBeenCalledWith("local-1", "");
+    expect(markCloudDelivered).not.toHaveBeenCalled();
+    expect(fake.dataRows()).toHaveLength(CLOUD_SHELF_KINDS.length);
+    expect(noticeOf(container), "压根没发生的事不许凑字").toBe("");
+  });
+
+  it("开着云但那本没指纹（旧版那一扇门导的）⇒ 摘格那一发压根不打，本机删除照旧完成", async () => {
+    for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: H, json: { items: [] } });
+    const container = await shelfWithBook({ enabled: true, hash: undefined });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    fireEvent.click(screen.getByTitle("删除此书"));
+    await waitFor(() => expect(deleteNovel).toHaveBeenCalledWith("local-1"));
+
+    expect(deletes(), "没有指纹就没有那句话：不许拿别的东西猜一枚 key 去打").toHaveLength(0);
+    expect(enqueuePendingLeave).toHaveBeenCalledWith("local-1", "");
+    expect(fake.dataRows()).toHaveLength(CLOUD_SHELF_KINDS.length);
+    expect(noticeOf(container)).toBe("");
+  });
+
+  it("云上那一发红 ⇒「没摘掉……下次同步这台会再说一遍」必须写在屏幕上，而不许撤销本机那一下硬删", async () => {
+    for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: H, json: { items: [] } });
+    const container = await shelfWithBook({ enabled: true, hash: H });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    fake.setOptions({ dataWriteForbidden: true });
+
+    fireEvent.click(screen.getByTitle("删除此书"));
+    await waitFor(() => expect(noticeOf(container)).toContain("没摘掉"));
+
+    expect(deleteNovel, "云上没连上不许把删除本身撤销（这一格踩过：删除点了没反应比留下一格更糟）").toHaveBeenCalledWith("local-1");
+    expect(markCloudDelivered, "没送达就不许划账").not.toHaveBeenCalled();
+    expect(noticeOf(container)).toContain("下次同步");
+    expect(fake.dataRows()).toHaveLength(CLOUD_SHELF_KINDS.length);
   });
 });
 

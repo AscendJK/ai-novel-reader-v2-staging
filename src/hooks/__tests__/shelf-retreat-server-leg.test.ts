@@ -1,21 +1,25 @@
 /**
- * 口径 ㊀ 批次 1｜**后端那条腿改成"对账"**（设计 §3，制作人 2026-10-12 深夜
- * 「系统不能自己比对吗？看到前端没了就直接删除不就好了」＋「只要甲」）。
+ * 口径 ㊁ 批次 9｜**后端那条腿不再比对**：这台同步里压根不许有 `leave` 这一发（设计 §19，制作人 2026-10-12 午
+ * 「我接受你的全部建议」＋「第一格待办要」＋「第二格新设备自动搬」）。
  *
- * 换掉的今天那两条规则（`useSyncOrchestration.ts:214-225` 与那条"joined 就自动下载"）：
- * - 今天：`novels` 行不在而章节墓碑在 ⇒ 跳过重新下载＝**拿一整本正文当收据**（㊀-B 不要）；
- * - 今天：`joined:true` 而本机没有 ⇒ 无条件整本下回来（这是"第二台设备自动搬整架"那件事，
- *   也正是"离线删过的书会不会回来"只能靠墓碑挡的原因——两条规则共用同一个输入，分不开）。
- * - ㊀：**每次同步都把自己书架的指纹／id 全集报上去，服务器列成 `joined` 而不在架的那本 ⇒ 发 `leave`、
- *   且不下载**。在线当场生效、离线下次自愈，**不读任何本机历史**（服务端 `leaveNovel` 本来就是硬删
- *   我那六张表的行，`server/database.js:343-351` ⇒ 零新服务端代码）。
- * - **甲**：这台设备**第一次**登这个账号（名字不在 `novel-reader-local-users` 里）⇒ 那一趟仍按服务器
- *   名单自动整架搬下来；此后不再自动。**空书架不对账**：这台一本都没有 ⇒ 一个字都不删
- *   （否则"刚被浏览器清过库的那一趟"会把后端属于我的账洗平＝事故，不是退仓）。
+ * 为什么把 ㊀-C 那条对账腿整条拆掉（读代码读出来的，不是猜的）：
+ * - 「这个人的书架」这件事**后端本来就记着**（`server/database.js:53` 的 `user_novels`，PK `(username, novel_id)`，
+ *   **账号级、没有设备这一维**）。㊀-C 让它听「这台」的：`joined:true` 而这台的清单里没有 ⇒ 发 `leave`，
+ *   而 `leaveNovel`（`server/database.js:343-351`）是**硬删我这个用户名下那六张表**。
+ * - 连起来的后果：**第二台设备第一次同步，就会把老设备在这个账号后端的笔记／摘要／地图／图谱／进度抹掉**
+ *   （那台桌上没有这些书＝对账判定"这个人不要了"）。而且抹完不会自己长回来——推送是增量的
+ *   （`src/sync/sync-client.ts:301` 起 `gatherChanges(lastSyncTime)`），老笔记的 `updatedAt` 早在水位之前。
+ * - 「这台没有这本」只能说明**这家**，永远不能说明**这个人**。所以这一格不修，换什么话术都是打补丁。
+ *
+ * ㊁ 的形状（这三条判据就是它）：
+ * 1. **划卡只有一个人有权**：做了删除动作的那台，在删除那一刻发 `leave`（＋同一个动作里摘掉云上那五格，见组件那一档）；
+ *    送不出去的话**攥在本地待办**（`pending-leave`，说成功即消失＝"还没说出口的话"，不是"我删过什么"的存档）。
+ * 2. **同步里不许有 `leave`**：这台列到 `joined` 而本机没有的书 ⇒ 按账号名单**自动搬下来**（第二格），
+ *    既不划卡也不摘格——本机空架／第一次登录／第二次登录**同一条规矩**（㊀ 那两道护栏与"甲"那一次性的闸随之消失）。
+ * 3. **卡是并集**：`join` 由"这台有这本"产生，`leave` 只由删除产生 ⇒ 一台导入的书会自动出现在这个账号的所有设备（固有代价，话术批次要点名）。
  *
  * IndexedDB 用真的（要判"库里那几行还在不在"，坑 211 同一层只算半个读数）；只有网络是桩。
- * ⚠ 这一档里"今天就是绿的"那几条（R5/R6 的后半）是**新行为锁**，不是立红——按规矩不许假称立过红，
- * 它们的判别力由批次 4 刀账那一栏逐条给出。
+ * ⚠ 这一档里"今天就是绿的"那几条是**新行为锁**，不是立红——按规矩不许假称立过红，判别力由批次 9 刀账那一栏逐条给出。
  */
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -25,6 +29,15 @@ type FakeResp = { ok: boolean; status: number; json: () => Promise<unknown> };
 const apiFetch = vi.hoisted(() => vi.fn<(url: string, init?: { method?: string; body?: string }) => Promise<FakeResp>>()
   .mockImplementation(async () => ({ ok: true, status: 200, json: async () => [] })));
 vi.mock("@/lib/api-client", () => ({ apiFetch, getEffectiveServerUrl: () => "" }));
+/**
+ * 云上那半句的补发那一支（判据 T2 的靶）：整档默认"这趟没补成"（`delivered` 空），
+ * 只有 T2 那两臂各改自己那一发。真的 `replayRetreats` 会去开 `openCloudGate`，
+ * 而这一档 localStorage 里压根没有云配置 ⇒ 永远 `skipped:off`，那样只测得到闸、测不到挂点。
+ */
+type ReplayOut = { delivered: Array<{ novelId: string; contentHash: string }>; held: Array<{ novelId: string; contentHash: string }> };
+const replayRetreats = vi.hoisted(() => vi.fn<(deps: unknown, pending: unknown) => Promise<ReplayOut>>()
+  .mockResolvedValue({ delivered: [], held: [] }));
+vi.mock("@/cloud/reconcile", () => ({ replayRetreats }));
 vi.mock("@/sync/sync-bridge", () => ({ gatherChanges: vi.fn(), applyServerData: vi.fn(async () => undefined) }));
 vi.mock("@/rag/index", () => ({ buildIndex: vi.fn(), retrieveRelevantWithDetails: vi.fn(), getBGEMeta: () => null }));
 vi.mock("@/rag/model-loader", () => ({ downloadModel: vi.fn(async () => undefined) }));
@@ -55,15 +68,25 @@ const srv = (id: string, over: Record<string, unknown> = {}) => ({
   totalChars: 60, chapterCount: 1, createdAt: 1, joined: true, ...over,
 });
 
-/** 按剧本回话：列书单＋每本一章；`/leave` 与 `/join` 都算成功 */
+/**
+ * 按剧本回话：列书单＋每本一章；`/leave` 与 `/join` 都算成功。
+ *
+ * **桩要跟着 `leave` 改口**（`left` 那本之后回 `joined:false`）：真实服务器收了 `leave` 就不再把那本
+ * 列成我的借书，写死的 `joined:true` 等于替产品把那一发"已经送达"的后果抹掉——㊁ 这一档里
+ * 「补发完就不该再搬下来」那一臂会绿在我的桩上而不是绿在产品上（记忆里那条"桩不忠实"同族）。
+ */
 function serve(novels: Array<Record<string, unknown>>) {
+  const left = new Set<string>();
   apiFetch.mockImplementation(async (url: string, init?: { method?: string }) => {
     const method = init?.method ?? "GET";
-    if (method === "GET" && url.startsWith("/api/novels?")) return { ok: true, status: 200, json: async () => novels };
+    if (method === "GET" && url.startsWith("/api/novels?")) {
+      return { ok: true, status: 200, json: async () => novels.map((n) => (left.has(String(n.id)) ? { ...n, joined: false } : n)) };
+    }
     if (method === "GET" && /\/api\/novels\/[^/]+\/chapters$/.test(url)) {
       const id = url.split("/")[3];
       return { ok: true, status: 200, json: async () => [chapter(`${id}-ch0`, 0, id)] };
     }
+    if (method === "POST" && /\/leave$/.test(url)) left.add(url.split("/")[3]);
     return { ok: true, status: 200, json: async () => ({ novelId: url.split("/")[3] }) };
   });
 }
@@ -97,39 +120,60 @@ beforeEach(async () => {
   useNovelStore.setState({ novels: [], currentNovel: null, readingPositions: {} });
 });
 
-describe("判据 R4｜服务器列成 joined 而本机书架没有 ⇒ 发 leave 且不下载（今天红：它会整本下回来）", () => {
-  /**
-   * 前提要说清：对账这一只手**要求这台报得出一个非空的书架**（R6 那道护栏）。
-   * 所以这里每一臂都先摆一本"这台还在读的书"，被退掉的那本才是对账要处理的对象。
-   * "用户把最后一本也删了"那一形交给当场那一发 `leave`＋`pending-leave` 那本待办账兜底
-   * （见本档最后那条：它是"还没说出口的话"，不是"我删过什么"的收据）。
-   */
-  it("这一趟只对不在架的那本发 `POST /leave`，一章都不许拉", async () => {
+describe("判据 T1｜服务器 `joined` 而本机没有 ⇒ 按账号名单搬下来，**同步里一个字都不许划卡**（今天红：这台会替整个账号退掉它）", () => {
+  it("这台有一本在读，卡上另一本不在架 ⇒ 那本整本下回来，`leave` 零发", async () => {
     await seedLocalOnShelf("mine-x");
-    serve([srv("mine-x"), srv("gone-1")]);
+    serve([srv("mine-x"), srv("other-device-reads")]);
 
     await run();
 
-    const leaves = calls(/\/api\/novels\/gone-1\/leave$/, "POST");
-    expect(leaves, "对账这一发压根没打出去＝后端还以为我在读这本").toHaveLength(1);
-    expect(calls(/\/api\/novels\/gone-1\/chapters$/), "已退仓的书被整本重新拉回来").toHaveLength(0);
     const db = getUserDB();
-    expect(await db.novels.get("gone-1")).toBeUndefined();
-    expect(await db.chapters.where("novelId").equals("gone-1").count()).toBe(0);
+    expect(calls(/\/api\/novels\/other-device-reads\/leave$/, "POST"),
+      "「这台没有这本」被当成「这个人不要这本」＝另一台在这个账号后端的笔记／摘要／地图／图谱／进度被硬删（`database.js:343`）").toHaveLength(0);
+    expect(calls(/\/api\/novels\/other-device-reads\/chapters$/), "第二格＝新设备自动搬：这一发必须打出去").toHaveLength(1);
+    expect(await db.novels.get("other-device-reads"), "搬下来要真落到本机库里").toBeTruthy();
+    expect(await db.chapters.where("novelId").equals("other-device-reads").count()).toBe(1);
   });
 
-  it("这条对账**不读任何本机账本**：`pending-leave` 那本账为空也要发得出去", async () => {
-    // 自愈那一形（设计 §8 J5）：删书那趟可以不入任何账，靠每次同步比对
-    expect(localStorage.getItem(PENDING_LEAVE_KEY), "桩不许往待补发账里写东西").toBeNull();
-    await seedLocalOnShelf("mine-x");
-    serve([srv("mine-x"), srv("gone-2")]);
+  it("本机空架（刚清过库／新装的一台）⇒ 整架按名单搬，仍然零 `leave`（㊀ 那道「空书架不对账」护栏随之消失，因为不再比对）", async () => {
+    localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify([USER]));
+    serve([srv("wipe-1"), srv("wipe-2"), srv("wipe-3")]);
 
     await run();
 
-    expect(calls(/\/api\/novels\/gone-2\/leave$/, "POST"), "没有账就不发＝㊀-C 的「比对取代送达」没落地").toHaveLength(1);
+    expect(calls(/\/leave$/, "POST"), "空书架不等于「这个人把这三本都删了」，它只说明这台还没要过").toHaveLength(0);
+    const db = getUserDB();
+    for (const id of ["wipe-1", "wipe-2", "wipe-3"]) {
+      expect(await db.novels.get(id), `空架那一趟要按账号名单把《${id}》搬下来`).toBeTruthy();
+    }
   });
 
-  it("本地数据完整的那本一个字节都不许动（服务器 joined=false 也一样）——㊀ 不撤这条保命防线", async () => {
+  it("这台第一次登这个账号那一趟同一条规矩（㊀ 里「甲」那道一次性的闸不再需要）", async () => {
+    localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(["someone-else"]));
+    serve([srv("first-1"), srv("first-2")]);
+
+    await run();
+
+    const db = getUserDB();
+    expect(await db.novels.get("first-1")).toBeTruthy();
+    expect(await db.chapters.where("novelId").equals("first-1").count()).toBe(1);
+    expect(await db.novels.get("first-2")).toBeTruthy();
+    expect(calls(/\/leave$/, "POST")).toHaveLength(0);
+    expect(useNovelStore.getState().novels.map((n) => n.id)).toEqual(expect.arrayContaining(["first-1", "first-2"]));
+  });
+
+  it("同一个人第二趟起也照搬（卡＝并集：一台导入的书会出现在这个账号的所有设备＝固有代价）", async () => {
+    localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify([USER]));
+    await seedLocalOnShelf("mine-1");
+    serve([srv("mine-1"), srv("other-9")]);
+
+    await run();
+
+    expect(calls(/\/api\/novels\/other-9\/leave$/, "POST")).toHaveLength(0);
+    expect(await getUserDB().novels.get("other-9"), "第二格＝自动搬：这台没有它不代表这个账号不要它").toBeTruthy();
+  });
+
+  it("本地数据完整的那本一个字节都不许动（服务器 joined=false 也一样）——这条保命防线不撤", async () => {
     await seedLocalOnShelf("keep-1");
     serve([srv("keep-1", { joined: false })]);
 
@@ -138,73 +182,89 @@ describe("判据 R4｜服务器列成 joined 而本机书架没有 ⇒ 发 leave
     const db = getUserDB();
     expect(await db.novels.get("keep-1"), "本地已有的书被 joined=false 抹掉过（历史教训，注释里写着）").toBeTruthy();
     expect(await db.chapters.where("novelId").equals("keep-1").count()).toBe(2);
-    expect(calls(/\/api\/novels\/keep-1\/leave$/, "POST"), "这本还在书架上，对账不许把它撤了").toHaveLength(0);
+    expect(calls(/\/api\/novels\/keep-1\/leave$/, "POST"), "这本还在书架上，同步不许把它撤了").toHaveLength(0);
   });
 
-  it("在架那本与已退仓那本同框时，只撤不在架的那一本", async () => {
-    await seedLocalOnShelf("keep-2");
-    serve([srv("keep-2"), srv("gone-3")]);
+  it("⚠ 唯一还能让同步发 `leave` 的入口＝**待办账**（那句话是删书那一刻攥下的，不是比对猜出来的）", async () => {
+    const { enqueuePendingLeave, getPendingRetreats } = await import("@/sync/pending-leave");
+    // 只欠后端那半句那一形＝云开关没开时 `BookSelect` 记账的形状（没授权就不记云上那一位）
+    enqueuePendingLeave("spoken-but-not-delivered");
+    // 两半都欠的那一形＝开着云删的那本：这一趟云的闸没开，那半句得留着下次再说
+    enqueuePendingLeave("also-owes-cloud", "f".repeat(64));
+    serve([srv("spoken-but-not-delivered"), srv("also-owes-cloud"), srv("never-touched-by-anyone")]);
 
     await run();
 
-    expect(calls(/\/api\/novels\/keep-2\/leave$/, "POST")).toHaveLength(0);
-    expect(calls(/\/api\/novels\/gone-3\/leave$/, "POST")).toHaveLength(1);
-    expect(await getUserDB().novels.get("keep-2")).toBeTruthy();
+    expect(calls(/\/api\/novels\/spoken-but-not-delivered\/leave$/, "POST"),
+      "待办里那句「还没说出口的退书」必须重说一遍——这是 ㊁ 第一格批的「攥」").toHaveLength(1);
+    expect(calls(/\/api\/novels\/never-touched-by-anyone\/leave$/, "POST"),
+      "同一趟里，账上没有的那本照样不许被划").toHaveLength(0);
+    expect(calls(/\/api\/novels\/spoken-but-not-delivered\/chapters$/), "那句说完之后这一趟不许再把它搬回来").toHaveLength(0);
+    expect(calls(/\/api\/novels\/never-touched-by-anyone\/chapters$/)).toHaveLength(1);
+    expect(getPendingRetreats().map((r) => r.novelId),
+      "后端那句说完了就消失；云上那句这一趟闸没开 ⇒ 只是此刻不能说，不许划账（`cloud-retreat.test.ts` R7C 是同一件事的另一头）").toEqual(["also-owes-cloud"]);
+    expect(JSON.parse(localStorage.getItem(PENDING_LEAVE_KEY) || "[]"),
+      "说完那一本必须从字节上消失，不是读的时候替我过滤掉（留着它就变成「我删过什么」的存档）").toEqual([
+      { novelId: "also-owes-cloud", contentHash: "f".repeat(64), leaveSent: true, cloudSent: false },
+    ]);
   });
 });
 
-describe("判据 R5｜甲：这台第一次登这个账号那一趟仍自动整架搬下来（新行为锁，今天恰好也绿）", () => {
-  it("名字不在本机用户名单里 ⇒ 按服务器名单下载，且**不发** leave", async () => {
-    localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(["someone-else"]));
-    serve([srv("first-1"), srv("first-2")]);
-
-    await run();
-
-    const db = getUserDB();
-    expect(await db.novels.get("first-1"), "换设备第一趟要能看到书（甲批的那条形）").toBeTruthy();
-    expect(await db.chapters.where("novelId").equals("first-1").count()).toBe(1);
-    expect(await db.novels.get("first-2")).toBeTruthy();
-    expect(calls(/\/leave$/, "POST"), "第一次登录这一趟不许把服务器名单当成「这台都删过了」").toHaveLength(0);
-    expect(useNovelStore.getState().novels.map((n) => n.id)).toEqual(expect.arrayContaining(["first-1", "first-2"]));
-  });
-
-  it("同一个人第二趟起就不再自动搬（这台已经有自己的书架了）", async () => {
-    localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify([USER]));
-    await seedLocalOnShelf("mine-1");
-    serve([srv("mine-1"), srv("other-9")]);
-
-    await run();
-
-    expect(await getUserDB().novels.get("other-9"), "第二次还自动搬＝前端不再是权威").toBeUndefined();
-    expect(calls(/\/api\/novels\/other-9\/leave$/, "POST")).toHaveLength(1);
-  });
-});
-
-describe("判据 R6｜空书架不对账：这台一本都没有 ⇒ 后端一个字不删（今天红：会把三本全下回来）", () => {
-  it("书架为空而名字在本机名单里 ⇒ 既不下书也不发 leave（刚被清过库的那一趟不许替我做决定）", async () => {
-    localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify([USER]));
-    serve([srv("wipe-1"), srv("wipe-2"), srv("wipe-3")]);
-
-    await run();
-
-    expect(calls(/\/leave$/, "POST"), "空书架当成「这台把这三本都删了」＝事故，不是退仓").toHaveLength(0);
-    expect(calls(/\/chapters$/), "这一趟也不该下书").toHaveLength(0);
-    expect(await getUserDB().novels.count()).toBe(0);
-  });
-});
-
-describe("判据 R6b｜删到空书架那一趟：对账停手，由当场那一发＋待办账兜底（护栏不能把退仓堵死）", () => {
-  it("最后一本也没了 ⇒ 对账这一只手停手，但账上那一条 `leave` 必须发得出去", async () => {
+/**
+ * ㊁ 规则②的**挂点**：云上那半句由"下一次同步那一趟"补说（`useSyncOrchestration.ts` 里那两行）。
+ *
+ * 为什么这一族要单独摆（刀账 KA19／KA20 第一批把它叫出来的）：`cloud-retreat.test.ts` R7D 判的是
+ * `replayRetreats` 这只手**自己**会不会补、会不会划账，那一档把 `replayRetreats` 直接调起来跑。
+ * 把挂点那两行整个摘掉之后 R7D 照样全绿＝**这只手活着但没人 call 它**：待办账上"云上那半句"永远欠着，
+ * 每趟同步白列五发都不去补，用户看到的是"下次同步这台会再说一遍"而那句永远说不出口（坑 93／175：
+ * 界面到不了的那一只手，这一层就没牙）。⇒ 判据必须钉"这一趟真打了这一发、且只有账上欠着的那几本"。
+ *
+ * 这里把 `@/cloud/reconcile` 打成桩（只换那一发，不动别的腿）：闸在 `openCloudGate` 里读真 localStorage，
+ * 真跑起来这一趟永远 `skipped:off`，那就只测得到闸、测不到挂点。两臂各判一个方向：
+ * **报成功 ⇒ 账上消失**／**没报成功 ⇒ 账上一动不动**。
+ */
+describe("判据 T2｜云上那半句的补发挂点：同步这一趟真去说它，说完才划账", () => {
+  it("账上欠着云上那半句 ⇒ 这一趟真打 `replayRetreats`，报成功的那些行从账上消失（两半句都说完了）", async () => {
     const { enqueuePendingLeave } = await import("@/sync/pending-leave");
-    enqueuePendingLeave("last-one");
-    serve([srv("last-one"), srv("other-1")]);
+    const H = "e".repeat(64);
+    enqueuePendingLeave("owes-cloud-half", H);
+    replayRetreats.mockResolvedValueOnce({ delivered: [{ novelId: "owes-cloud-half", contentHash: H }], held: [] });
+    serve([]);
 
     await run();
 
-    expect(calls(/\/api\/novels\/last-one\/leave$/, "POST"),
-      "这一形唯一的出口是删书那一刻入的那条待办账（它记的是「这句话还没说出口」，不是「我删过什么」）").toHaveLength(1);
-    expect(calls(/\/api\/novels\/other-1\/leave$/, "POST"),
-      "这台报不出书架 ⇒ 不许把服务器列的另外那本也判成退仓").toHaveLength(0);
-    expect(calls(/\/chapters$/), "护栏这一趟同样不下书").toHaveLength(0);
+    expect(replayRetreats, "挂点摘掉＝这只手永远没人 call（那句『下次同步再说』就成了假话）").toHaveBeenCalledTimes(1);
+    expect(replayRetreats.mock.calls[0][1], "补发只许读账上欠着云上那半句的那几本，不是整本账、更不是书架").toEqual([
+      // `leaveSent` 到这儿已经是 `true`：同一趟里后端那半句排在前面补完了（`flushPendingLeaves` 在那一发之前）
+      // ⇒ 这一行递给云端那一只手的必须是**这一趟此刻的真实状态**，不是记账那一刻的形状。
+      { novelId: "owes-cloud-half", contentHash: H, leaveSent: true, cloudSent: false },
+    ]);
+    expect(JSON.parse(localStorage.getItem(PENDING_LEAVE_KEY) || "[]"),
+      "后端那半句（`leave`）与云上那半句都报了成功 ⇒ 整行从字节上消失").toEqual([]);
+  });
+
+  it("那一发没报成功（闸挡／云端红）⇒ 账上一行都不许划，下一趟还得再说一遍", async () => {
+    const { enqueuePendingLeave, getPendingRetreats } = await import("@/sync/pending-leave");
+    const H = "d".repeat(64);
+    enqueuePendingLeave("cloud-half-still-owed", H);
+    replayRetreats.mockResolvedValueOnce({ delivered: [], held: [{ novelId: "cloud-half-still-owed", contentHash: H }] });
+    serve([]);
+
+    await run();
+
+    expect(replayRetreats).toHaveBeenCalledTimes(1);
+    expect(getPendingRetreats().map((r) => r.novelId), "没送达就不许把这句话当成说完了").toEqual(["cloud-half-still-owed"]);
+    expect(JSON.parse(localStorage.getItem(PENDING_LEAVE_KEY) || "[]"), "云上那一位必须还是 false（后端那半句送到了，那一位居然是 true＝只欠云端）").toEqual([
+      { novelId: "cloud-half-still-owed", contentHash: H, leaveSent: true, cloudSent: false },
+    ]);
+  });
+
+  it("账上没有欠云上那半句的书 ⇒ 这一趟对云端一个字都不发（不许每趟同步白列五发）", async () => {
+    serve([srv("plain-1")]);
+
+    await run();
+
+    expect(replayRetreats, "空账上跑那一发＝每次同步都往云上列五趟（`asked=0` 那一句还白喊一声）").not.toHaveBeenCalled();
+    expect(await getUserDB().novels.get("plain-1"), "顺带：这一趟照常按名单把这本搬下来").toBeTruthy();
   });
 });

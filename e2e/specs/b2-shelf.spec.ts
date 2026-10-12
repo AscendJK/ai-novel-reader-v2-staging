@@ -18,6 +18,16 @@ import { backToShelf, epubFile, importFiles, miniNovel, openBook, readRowShape, 
 const USER = "e2e-shelf2-user";
 const PENDING_LEAVE_KEY = `novel-reader-pending-leave:${USER}`;
 
+/**
+ * 那本待办账的读手（㊁ 之后一行是对象：`{novelId, contentHash, leaveSent, cloudSent}`，旧格式才是裸 id）。
+ * 页面里跑的函数不许引闭包（坑 205），所以键靠参数递进去。
+ */
+const readRetreatLedger = (page: import("@playwright/test").Page) =>
+  page.evaluate((k) => (JSON.parse(localStorage.getItem(k) || "[]") as Array<unknown>)
+    .map((x) => (typeof x === "string" ? { novelId: x, contentHash: "", leaveSent: false, cloudSent: true } : x as { novelId: string; contentHash: string; leaveSent: boolean; cloudSent: boolean })), PENDING_LEAVE_KEY);
+const pendingRetreatIds = (page: import("@playwright/test").Page) =>
+  readRetreatLedger(page).then((rows) => rows.map((r) => r.novelId));
+
 /** 服务器书库那一行的形状，照 `BookSelect.tsx:50-61` 的 `ServerNovel`。 */
 const CLOUD_ID = "srv-cloud-book";
 const CLOUD_CHAPTERS = [
@@ -367,13 +377,16 @@ test("B14 删一本书要做满那几件事：确认框如实、leave 真发、�
   });
   await page.getByTitle("删除此书").click();
 
-  // 确认框里那句承诺得有据：服务器那一份不能被他这一删带走
-  expect(asked, "确认框没写清服务器那份仍在").toContain("小说本身仍保留在服务器书库中");
+  // 确认框里那句承诺得有据：服务器那一份不能被他这一删带走。
+  // ㊁ 之后这句还多带一件实话：那一发是**替整个账号**说的（后端名单划掉＋云上那五格当场摘），
+  // 取回的是干净的正文——话术与判据同源，别只钉前半句（`BookSelect.handleDelete` 那一句）。
+  expect(asked, "确认框没写清服务器那份仍在").toContain("仍保留在服务器书库");
+  expect(asked, "㊁：那一句是替整个账号说的，不许只说这一台").toContain("替你这个账号");
   await expect(shelfTitle(page, "云端旧事")).toHaveCount(0);
   expect(backend.count("POST", `/api/novels/${CLOUD_ID}/leave`), "从书架移除要发 leave，否则服务器一直认为我 joined").toBe(1);
 
   // 本地那条 leave 记账要清掉：留着它，下次同步会一直补发一次已经送达的请求
-  expect(await page.evaluate((k) => JSON.parse(localStorage.getItem(k) || "[]"), PENDING_LEAVE_KEY)).not.toContain(CLOUD_ID);
+  expect(await pendingRetreatIds(page), "两半句都说完了 ⇒ 这行得从账上消失，不许留着当历史").not.toContain(CLOUD_ID);
 
   // 书库那一行回到可加入：删了的就是没 join 的
   await expect(page.getByRole("button", { name: "加入书架" })).toBeVisible();
@@ -400,8 +413,13 @@ test("B14b leave 没送达要记账，不许静默丢掉", async ({ page }) => {
 
   // 不记账的话服务器永远认为这本书挂着，下一次同步把它连同云端摘要一起拉回来——删除复活
   await expect
-    .poll(() => page.evaluate((k) => JSON.parse(localStorage.getItem(k) || "[]"), PENDING_LEAVE_KEY))
+    .poll(() => pendingRetreatIds(page))
     .toContain(CLOUD_ID);
+  // ㊁ 那一行记**两位**：这一台没开云 ⇒ 云上那半句压根没说出口可记，欠的只有后端那一句
+  const rows = (await readRetreatLedger(page)).filter((r) => r.novelId === CLOUD_ID);
+  expect(rows, "账上那一行要说清欠的是哪半句（`leaveSent:false`＝这句还没送达）").toEqual([
+    { novelId: CLOUD_ID, contentHash: "", leaveSent: false, cloudSent: true },
+  ]);
 });
 
 test("B15 离线：书库这一区不许留出口，也不许偷打接口", async ({ page }) => {

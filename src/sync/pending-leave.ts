@@ -1,10 +1,21 @@
 /**
- * `/leave` 的持久化重试队列（round 2 批次 1b / R-17 的删除侧）
+ * 「这句话还没说出口」那本账（round 2 批次 1b / R-17 的删除侧，口径 ㊁ 批次 9 把它扩成两半句）
  *
- * 离线时从书架移除一本书：本地数据已经删了，但服务器仍认为该用户 joined，
- * 而且没有任何地方记下"用户要求退出这本书"。等下次同步，joined=true 会把整本
- * 书连同云端的摘要/笔记重新下载回来——删除复活。这里把待发的 leave 落到
- * localStorage，等下一次真正联网的同步流程再补发。
+ * 离线时从书架移除一本书：本机已经硬删干净了，但服务器仍认为该用户 joined，云上那五格也照旧活着。
+ * 不记账的后果：下一次同步 `joined=true` 会把整本书连同摘要/笔记重新下载回来——删除复活。
+ *
+ * ㊁ 的形状（制作人 2026-10-12 午「第一格待办要」）：退掉一本要往外说的是**两半句**——
+ * - **后端那半句**＝`POST /api/novels/:id/leave`（服务端硬删我名下那六张表）；
+ * - **云上那半句**＝按那一枚字节指纹摘掉 `cloud_data` 里我名下那五格（`src/cloud/reconcile.ts` 的 `retreatCloudBook`）。
+ * 两半句各记一位，**说完的那半划掉、没说完的那半留着下次再说**，两半都说完了整行才消失。
+ *
+ * ⚠ 这本账**不是历史**：它记的是"这句话还没说完"，说完就没了——不许拿它当"我删过什么"的存档读，
+ * 也不许用它去反推"这台曾经有过哪几本"（㊁ 拆掉 ㊀-C 那条对账腿，正是因为它当时把"这台没有"当成了
+ * "这个人不要"；这本账说的永远是**这一台自己说过但还没送达的那一句**）。
+ *
+ * 旧格式兼容：这批账在 ㊁ 之前是 `string[]`（只有后端那半句）。旧行读出来时 `contentHash` 记空、
+ * 云上那半句直接算"说完了"——这台算不出那一本的指纹，那句话永远说不出口，
+ * 留在账上只会每趟同步重试到永远（`src/cloud/reconcile.ts` 的 `replayRetreats` 里同一条规矩）。
  */
 
 import { apiFetch } from "@/lib/api-client";
@@ -12,39 +23,101 @@ import { userKey } from "@/lib/user-utils";
 
 const PENDING_LEAVE_KEY = "novel-reader-pending-leave";
 
-export function getPendingLeaves(): string[] {
+/** 一行＝"这台退掉了这一本，还有哪半句没说完" */
+export interface PendingRetreat {
+  novelId: string;
+  /** 那本书的字节指纹＝`cloud_data` 那一列的 `key`；空＝这台算不出它（旧行／从没上过云也没指认过） */
+  contentHash: string;
+  /** 后端那半句已送达（`leave` 回 2xx／404） */
+  leaveSent: boolean;
+  /** 云上那半句已送达（那五格摘完，或压根没这五格） */
+  cloudSent: boolean;
+}
+
+type LegacyEntry = string | Partial<PendingRetreat>;
+
+const normalize = (raw: LegacyEntry): PendingRetreat | null => {
+  if (typeof raw === "string") return { novelId: raw, contentHash: "", leaveSent: false, cloudSent: true };
+  const novelId = typeof raw.novelId === "string" ? raw.novelId : "";
+  if (!novelId) return null;
+  const contentHash = typeof raw.contentHash === "string" ? raw.contentHash : "";
+  return {
+    novelId,
+    contentHash,
+    leaveSent: raw.leaveSent === true,
+    // 没有指纹就没有云上那半句可说（含全部旧格式行）
+    cloudSent: raw.cloudSent === true || !contentHash,
+  };
+};
+
+function read(): PendingRetreat[] {
   try {
     const raw = JSON.parse(localStorage.getItem(userKey(PENDING_LEAVE_KEY)) || "[]");
-    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+    if (!Array.isArray(raw)) return [];
+    return raw.map(normalize).filter((x): x is PendingRetreat => !!x && !(x.leaveSent && x.cloudSent));
   } catch {
     return [];
   }
 }
 
-export function enqueuePendingLeave(novelId: string): void {
-  const list = getPendingLeaves();
-  if (list.includes(novelId)) return;
+function write(rows: PendingRetreat[]): void {
   try {
-    localStorage.setItem(userKey(PENDING_LEAVE_KEY), JSON.stringify([...list, novelId]));
+    localStorage.setItem(userKey(PENDING_LEAVE_KEY), JSON.stringify(rows));
   } catch {
-    // 配额满：最坏退化成修复前的行为（leave 丢失），不该因此让删除操作本身失败
-    console.warn("[sync] 无法记录待补发的 leave（localStorage 写入失败）");
+    // 配额满／这台机器拒绝写：最坏退化成"这句话丢了"，不该因此让删除操作本身失败
+    console.warn("[sync] 记不下还没说出口的退仓（localStorage 写入失败）");
   }
 }
 
-export function clearPendingLeave(novelId: string): void {
-  try {
-    localStorage.setItem(
-      userKey(PENDING_LEAVE_KEY),
-      JSON.stringify(getPendingLeaves().filter((id) => id !== novelId))
-    );
-  } catch { /* ignore */ }
+/** 两半句里至少有一半还没说完的行 */
+export function getPendingRetreats(): PendingRetreat[] {
+  return read();
+}
+
+/** 后端那半句还没说出口的那些书（界面那栏「有 N 本没说完」与旧判据读这一枚） */
+export function getPendingLeaves(): string[] {
+  return read().filter((r) => !r.leaveSent).map((r) => r.novelId);
+}
+
+/** 云上那半句还没说出口的那些行（补发挂点读这一枚：`useSyncOrchestration` 的同步那一趟） */
+export function getPendingCloudHalves(): PendingRetreat[] {
+  return read().filter((r) => !r.cloudSent && !!r.contentHash);
 }
 
 /**
- * 补发积压的 leave。
- * @returns 已送达服务器（可视为完成）的 novelId 列表；网络仍不通时返回空数组，
- *          队列原样保留，下一轮同步再试。
+ * 退掉一本就先记账，再说那两半句。
+ * 必须在**任何一发往外说的手之前**调用——否则那一发压根没打出去就没人知道它没过。
+ */
+export function enqueuePendingLeave(novelId: string, contentHash: string = ""): void {
+  const rows = read();
+  if (rows.some((r) => r.novelId === novelId)) return;
+  rows.push({ novelId, contentHash, leaveSent: false, cloudSent: !contentHash });
+  write(rows);
+}
+
+/** 后端那半句说完了（`leave` 成功／404 都算送达：404＝那边压根没这一本，目的已达到） */
+export function clearPendingLeave(novelId: string): void {
+  const rows = read();
+  const row = rows.find((r) => r.novelId === novelId);
+  if (!row) return;
+  row.leaveSent = true;
+  write(rows.filter((r) => !(r.novelId === novelId && r.leaveSent && r.cloudSent)));
+}
+
+/** 云上那半句说完了（`replayRetreats` 报"真摘成"的那些行；没有格可摘也算说完） */
+export function markCloudDelivered(novelIds: string[]): void {
+  if (novelIds.length === 0) return;
+  const rows = read();
+  for (const id of novelIds) {
+    const row = rows.find((r) => r.novelId === id);
+    if (row) row.cloudSent = true;
+  }
+  write(rows.filter((r) => !(r.leaveSent && r.cloudSent)));
+}
+
+/**
+ * 补发积压的后端那半句（云上那半句由 `src/cloud/reconcile.ts` 的 `replayRetreats` 在同一趟里各自补）。
+ * @returns 已送达服务器（可视为说完）的 novelId 列表；网络仍不通时返回空数组，账上原样留着，下一轮同步再说。
  */
 export async function flushPendingLeaves(): Promise<string[]> {
   const pending = getPendingLeaves();

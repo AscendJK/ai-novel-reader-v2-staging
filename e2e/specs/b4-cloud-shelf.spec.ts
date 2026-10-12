@@ -400,7 +400,7 @@ test.describe("写腿：上架不等云端（㉔-A）", () => {
   });
 });
 
-test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上那份（㉗-A）、App 里没有池子的删除手（㉝）", () => {
+test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走池子那两份（㉗-A／㊀-E）、App 里没有池子的删除手（㉝）", () => {
   const SAME_BODY = miniNovel("SAME_BODY");
   /** 独立实现算出来的锚（node 的 crypto）——拿我自己那份纯 TS 去预置假云，红了分不清是谁错 */
   const SAME_HASH = createHash("sha256").update(Buffer.from(SAME_BODY, "utf8")).digest("hex");
@@ -422,7 +422,7 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
     await expect(page.locator("[data-cloud-pending-list]")).toHaveCount(0);
   });
 
-  test("BC12：删本机一根手指都不碰云端，重列云端仍能看见那本", async ({ page }) => {
+  test("BC12：删本机不许带走池子那两份，重列云端仍能看见那本", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
     await openOnline(page);
     await signInCloudAndBack(page, cloud);
@@ -435,18 +435,19 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
     await page.getByTitle("删除此书", { exact: true }).click();
     await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
 
-    expect(deletes(cloud), "㉗-A：删本机不许把云上那份一起带走（那是不可逆的）").toHaveLength(0);
+    // ㊁ 之后"这一趟有没有 DELETE 出门"已经不是判据（云上真有我那五格时删除**就该**发摘格那一发，
+    // 那是 BC13B 的靶），所以这里按**打在哪一张表**判：池子那两份永远零 DELETE（㉝／㊀-E）
+    expect(poolDeletes(cloud), "㉗-A／㊀-E：删本机不许把池子那两份一起带走（那是不可逆的，而且是全家的）").toHaveLength(0);
     // 换到"能看见全量的那一面"重列，而不是信我这一发的返回值（坑 81／86）
     await scanBtn(page).click();
     await expect(cloudTitle(page, CLOUD_TITLE)).toBeVisible();
-    expect(deletes(cloud)).toHaveLength(0);
+    expect(poolDeletes(cloud)).toHaveLength(0);
   });
 
   /**
-   * 2026-10-09 ㉝ 立的是"整条旅程一发 DELETE 都不许出去"。**㊀-C 之后这句不再成立，也不该成立**：
-   * 删掉一本书之后，云上属于我的那五类各有一格，而㊀-A 说"除了池子里那本原文，都以这台为准"，
-   * 所以那句话得由书架替这台说（BC13B 判那一发真出去、BC13C 判空书架那一趟拦住它）。
-   * 于是这一条换成钉**射程**：池子那两份（`cloud_books` 那一行＋桶里那只对象）**永远零 DELETE**（㉝／㊀-E），
+   * 2026-10-09 ㉝ 立的是"整条旅程一发 DELETE 都不许出去"。**㉗-A／㊀-C 之后这句不再成立，也不该成立**：
+   * 云上属于我的那五格是"这个人还要不要这本"的那一份，**删除那一刻**就得替这个账号摘掉。
+   * 于是这一条只钉**射程**：池子那两份（`cloud_books` 那一行＋桶里那只对象）**永远零 DELETE**（㉝／㊀-E），
    * 因为删它会打掉别人书架上那本"以后还能取回"；界面上也**不许长出那颗手**（没有『删云端』那颗按钮）。
    *
    * 对照臂在同一段的 BC13B：那条真打出一发 `DELETE` 到 `cloud_data`，说明这一档的读手是活的
@@ -491,17 +492,21 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
   });
 
   /**
-   * BC13B：㊀-C 那一发在浏览器层（**挂点判据**）。jsdom 那一档判的是这只编排手本身，
-   * 这一条判的是"点了『读取云端书库』之后那句话真上了屏幕、那一发真打在 `cloud_data` 上"。
+   * BC13B：㊁ 规则①在浏览器层（**挂点判据**）——点『从书架移除』那一刻，云上**那一枚指纹**名下我的那几格当场摘掉，
+   * 那句话真上屏幕（`data-notice`，不是只写控制台）。
+   *
+   * 为什么㊁ 之后浏览器层还要单独一条：jsdom 那一档（`BookSelect-cloud-shelf`）判的是级联那几只手接没接上，
+   * 这一条判的是**真页面 + 真浏览器 fetch** 那一发打到 `cloud_data`、键是真从本机那一行里读出来的指纹，
+   * 而且摘完只剩在册那本（射程）。
    *
    * 在册那一本的格用**它自己库里记的那枚指纹**摆（不硬编码 `cb1`）：取回那条路到底把哪一枚写进本机那行，
-   * 是这一条要一起量出来的事实，不是我该猜的前提——写错的那一版会让空书架／没指纹那两道护栏误红。
+   * 是这一条要一起量出来的事实，不是我该猜的前提——写错的那一版会让"另一本被带走"那一句误红。
    */
-  test("BC13B：删掉的那本，云上属于我的那一格按「读取云端书库」自动摘掉，回执要说出来（㊀-C）", async ({ page }) => {
+  test("BC13B：点删除那一刻，云上那一枚指纹名下我那一格当场摘掉，回执要说出来（㊁）", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
     await openOnline(page);
     await signInCloudAndBack(page, cloud);
-    // 本机导一本"这台要留着"的：书架不能空着，空着那一趟走的是 BC13C 那道护栏
+    // 本机导一本"这台要留着"的：它那一格是射程的靶（在册的一本一个字都不许动）
     await importFiles(page, [txtFile("在册的那本.txt", miniNovel("在册的那本"))]);
     await expect(shelfTitle(page, "在册的那本")).toBeVisible();
     // 云端那一栏的名单是组件里的 `useState`：没点『读取云端书库』就没有那张卡，`pullBtn` 压根不存在（坑 215）
@@ -511,14 +516,15 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
 
     const rows = await shelfRows(page);
     expect(rows.length, "书架上应该有两本（一台导的一本云上取回的）").toBe(2);
-    // 取回那一本到底记没记指纹：没记就撞在 `unhashed_shelf` 那道护栏上，这一条要红给我看，不许静默跳过
-    for (const r of rows) expect(r.contentHash, `《${r.title}》本机那行没有内容指纹 ⇒ 这一趟压根不会对账`).toBeTruthy();
+    // 取回那一本到底记没记指纹：没记就压根没有云上那半句可说，这一条要红给我看，不许静默跳过
+    for (const r of rows) expect(r.contentHash, `《${r.title}》本机那行没有内容指纹 ⇒ 那一发压根打不出去`).toBeTruthy();
     const keepHash = rows.find((r) => r.title === "在册的那本")!.contentHash;
     const goneHash = rows.find((r) => r.title === CLOUD_TITLE)!.contentHash;
     expect(keepHash, "两本记了同一枚指纹：样本没分开，这一条判不出射程").not.toBe(goneHash);
 
     cloud.cloud.putData({ kind: "notes", key: keepHash, json: { v: 1, items: [] } });
     cloud.cloud.putData({ kind: "notes", key: goneHash, json: { v: 1, items: [] } });
+    cloud.cloud.putData({ kind: "preferences", key: "global", json: { v: 1 } });
 
     // 点名删**那一本**：同名标题在「云端书库」那一栏还挂着一份（坑 208），所以只许在书架那个 grid 里找卡片
     page.once("dialog", (d) => void d.accept());
@@ -529,24 +535,29 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
     await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
     await expect(shelfTitle(page, "在册的那本")).toBeVisible();
 
-    await scanBtn(page).click();
-    // 回执那句要上屏幕（`data-cloud-notice`）：只记在控制台等于读者看不见
-    await expect(page.locator("[data-cloud-notice]")).toContainText("云上摘掉 1 格（笔记 1）", { timeout: 20_000 });
+    // 回执那句要上屏幕（删除那一记走的是 `data-notice`，不是扫描那一栏）：只记在控制台等于读者看不见
+    await expect(page.locator("[data-notice]")).toContainText("云上这一本名下那些格一并摘掉 1 格（笔记 1）", { timeout: 20_000 });
     const dataDeletes = deletes(cloud).filter((h) => h.path.includes("/rest/v1/cloud_data"));
     expect(dataDeletes, "摘格那一发要真出门，且只打 `cloud_data`").toHaveLength(1);
     expect(decodeURIComponent(dataDeletes[0].url)).toContain(`key=in.(${goneHash})`);
     expect(poolDeletes(cloud), "同一趟里池子那两份不许被碰").toHaveLength(0);
-    // 换到"能看见那张表的那一面"重列：在册那一本的那格一个字不动（坑 81／86：别信我这一发的返回值）
+    // 换到"能看见那张表的那一面"重列：在册那一本的那格与口味那一格一个字不动（坑 81／86：别信我这一发的返回值）
     const left = cloud.cloud.dataRows().filter((r) => r.kind === "notes").map((r) => r.key);
     expect(left).toEqual([keepHash]);
+    expect(cloud.cloud.dataRows().some((r) => r.kind === "preferences"), "口味那一格不属于任何一本书").toBe(true);
   });
 
   /**
-   * BC13C：**空书架那道护栏在浏览器层的后果**（㊀-C 的固有代价，制作人要知道的那一格）。
-   * 删掉最后一本之后，这台报上去的是一份空清单，那一趟**不对账**——云上那几格留着，
-   * 而界面上那句话要说清为什么没对（不然是"以这台为准"却悄悄没动）。
+   * BC13C：㊁ 拆掉"空书架不对账"那道护栏之后的形状——**删掉最后一本也当场摘干净**。
+   *
+   * 旧那一形（㊀-C）是"这台报上去的是空清单 ⇒ 那一趟不对账 ⇒ 云上那几格留着，界面上要讲清为什么没对"。
+   * ㊁ 不需要那道护栏：摘格那一发**按那一枚指纹**打、压根不问书架上有几本，所以"这台只剩这一本"
+   * 与"这台还有五本"是同一条路。这一条判的就是这件事，顺带钉**比对腿没回来**：
+   * 删完再点一次『读取云端书库』，不许多出一发 DELETE，而且**云上那一格（＝另一台在删之后写的）必须还在**。
+   * 后一句不是多余的（刀 KE3）：删除那一刻这台已经把那一格摘空了，"扫描不许多发 DELETE"若只数发数
+   * 会绿在"没靶可摘"上 ⇒ 必须留一格活靶在那儿（坑 175）。
    */
-  test("BC13C：书架空了 ⇒ 这一趟不对账，那一格留着，那句话要讲清（㊀-C 的护栏）", async ({ page }) => {
+  test("BC13C：删掉最后一本 ⇒ 云上那一格照样当场摘掉；再点一次『读取』不许多出一发 DELETE（㊁ 没有比对腿）", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
     await openOnline(page);
     await signInCloudAndBack(page, cloud);
@@ -562,29 +573,37 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
     await page.getByTitle("删除此书", { exact: true }).click();
     await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
 
+    await expect(page.locator("[data-notice]")).toContainText("一并摘掉 1 格", { timeout: 20_000 });
+    expect(cloud.cloud.dataRows().filter((r) => r.kind === "notes"), "书架空了那一形照样摘得动（不再看这台报得出几本）").toEqual([]);
+
+    cloud.cloud.putData({ kind: "notes", key: "另一台刚写的那格", json: { v: 1, items: [{ id: "n-8", content: "另一台在删之后写的那条笔记", createdAt: 1, updatedAt: 1 }] } });
+    const afterDelete = deletes(cloud).length;
     await scanBtn(page).click();
-    await expect(page.locator("[data-cloud-notice]")).toContainText("这台书架是空的", { timeout: 20_000 });
-    expect(deletes(cloud), "空书架那一趟连一发 DELETE 都不许出门").toHaveLength(0);
-    expect(cloud.cloud.dataRows().filter((r) => r.kind === "notes").map((r) => r.key)).toEqual([goneHash]);
+    /**
+     * 这一句不是装饰（刀 KE3 第一次没红就是这么来的）：`click()` 只等点击动作本身，而 `expect(值).toHaveLength()`
+     * **不会重试**——扫描那一趟的尾巴（五发列＋摘格）还没跑完，这一数就已经按"没多"绿了。
+     * 假云是进程内的桩，整趟扫描 ≪ 1.2 秒，这个窗够它落定；真把这一句摘掉，KE3 那把刀就白落。
+     */
+    await page.waitForTimeout(1_200);
+    expect(deletes(cloud), "比对那一只手已经拆了：扫描那一趟不许替这台再摘任何东西").toHaveLength(afterDelete);
+    expect(cloud.cloud.dataRows().filter((r) => r.kind === "notes"), "云上那一格是另一台的，这台书架空着也不许替账号摘它").toHaveLength(1);
   });
 
   /**
-   * BC13D：丙（制作人 2026-10-12 中午「选丙」）——**点『取回』那一发当场把这本名下我名那五格摘掉**。
+   * BC13D：**『取回』只是一只读手**（㊁ 把丙那一记整条反过来的那一条）＋固有代价①在浏览器层的形状。
    *
-   * 为什么浏览器层要单独一条：真云 18-退仓取回臂量到的那一形是**删了又活**（文档 §17 乙形）——
-   * ㊀-C 那只手按「这台书架上还有哪几本」对账，而『取回』恰好把那本放回书架，从此对账不碰它，
-   * 于是下一次「读取云端书库」把笔记／摘要／地图／图谱**当「新增」整叠搬回本机**，另一台一个字没动也搬。
-   * BC13B 判的是「没取回」那条路（对账摘得动），这一条判的是「取了回」那条路（摘格的手必须跟着那一发出去），
-   * 两条合起来才是「删了就是删了」，缺这一条那一句就只看两台谁手快。
-   *
-   * 三个锚各自钉住一件事：
-   * - **第 4 步那趟扫描必须一发 `DELETE` 都不出**（空书架那道护栏）⇒ 后面那五格是『取回』那一发摘的，
-   *   不是对账顺手摘的（不然这一条判的是我自己的桩，不是产品，坑 115 反用）；
-   * - 摘完之后云上那一枚指纹**一行不剩**，而「别的书」那一格与 `preferences` 那一格照旧在（射程）；
-   * - **第 7 步是正控**：往云上再摆一格、扫一次，那句「云端笔记：新增 1 条」必须喊出来——
-   *   读腿活着，前面那句"没落回来"才算数（坑 134／214）。
+   * 丙（制作人 10-12 午「选丙」）那一版是"点『取回』当场摘那五格"；㊁ 把摘格的手搬回**删除那一刻**，
+   * 于是『取回』一个字都不往云上写。这条判三件事：
+   * 1. 删除那一刻五格当场摘（`key=in.(那一枚)` 五发，只打 `cloud_data`）；
+   * 2. **删完之后往云上按同一枚指纹再摆一格**（＝另一台在删之后又写了这一次——㊁ 口径里云上那一格
+   *    只能这么来）⇒ 紧接着点『取回』把正文搬回来，**一发 DELETE 都不许多、那一格必须还在**。
+   *    这一格不能省（刀 KE2 教的）：删除那一刻那五格已经空了，直接点『取回』去判"零发 DELETE"
+   *    会绿在"压根没东西可摘"上，把丙那只手装回去也照样绿（坑 175：靠"今天没靶"绿着的防线要造一条打通它的对照刀）。
+   *    取回来的仍是一本**干净的正文**（那五样是别台后来写的，不是这台退掉的那五样）＝代价①；
+   * 3. **正控**：下一次扫描要真把云上那一格当"新增"落回本机——读腿活着，
+   *    前面那句"没落回来"才算数（坑 134／214）。
    */
-  test("BC13D：点『取回』→ 云上这一本名下那五格当场摘掉；再摆一格照样落得回来（丙）", async ({ page }) => {
+  test("BC13D：『取回』一个字都不往云上写；误删之后取回来的是干净的正文，而读腿照样活着（㊁＋代价①）", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
     await openOnline(page);
     await signInCloudAndBack(page, cloud);
@@ -592,43 +611,42 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
     await pullBtn(page).click();
     await expect(shelfTitle(page, CLOUD_TITLE)).toBeVisible();
 
-    // 摘格打的键＝这台**真记下来**的那枚指纹（同 BC13B 不硬编码 `cb1`）；没落住这一条要红给我看
+    // 摘格打的键＝这台**真记下来**的那枚指纹（不硬编码 `cb1`）；没落住这一条要红给我看
     const rows = await shelfRows(page);
     const hash = rows.find((r) => r.title === CLOUD_TITLE)!.contentHash;
     expect(hash, "取回那一本没把云端指纹落到本机行上 ⇒ 摘格那一发压根打不中").toBeTruthy();
-
-    page.once("dialog", (d) => void d.accept());
-    await page.getByTitle("删除此书", { exact: true }).click();
-    await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
 
     const KINDS = ["progress", "notes", "summaries", "maps", "graphs"] as const;
     for (const kind of KINDS) cloud.cloud.putData({ kind, key: hash, json: { v: 1, items: [] } });
     cloud.cloud.putData({ kind: "notes", key: "别的书", json: { v: 1, items: [] } });
     cloud.cloud.putData({ kind: "preferences", key: "global", json: { v: 1 } });
 
-    // 第 4 步：书架此刻是空的 ⇒ 这一趟**不对账**，那五格必须还全在（靶留到『取回』那一发手里）
-    await scanBtn(page).click();
-    await expect(page.locator("[data-cloud-notice]")).toContainText("这台书架是空的", { timeout: 20_000 });
-    expect(deletes(cloud), "对账那一趟不许替『取回』把活干了，否则这一条判的是桩不是产品").toHaveLength(0);
-    expect(cloud.cloud.dataRows().filter((r) => r.key === hash)).toHaveLength(KINDS.length);
+    page.once("dialog", (d) => void d.accept());
+    await page.getByTitle("删除此书", { exact: true }).click();
+    await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
+    await expect(page.locator("[data-notice]")).toContainText("一并摘掉 5 格", { timeout: 20_000 });
+    expect(cloud.cloud.dataRows().filter((r) => r.key === hash), "删除那一刻就该一行不剩").toEqual([]);
 
+    // 靶留到『取回』那一发手里（刀 KE2）：按同一枚指纹再摆一格＝另一台在删之后写的
+    cloud.cloud.putData({ kind: "notes", key: hash, json: { v: 1, items: [{ id: "n-9", content: "另一台刚写的那条笔记", createdAt: 1, updatedAt: 1 }] } });
+
+    const afterDelete = deletes(cloud).length;
+    await scanBtn(page).click();
     await pullBtn(page).click();
-    await expect(page.locator("[data-cloud-notice]")).toContainText("摘掉 5 格", { timeout: 20_000 });
     await expect(shelfTitle(page, CLOUD_TITLE)).toBeVisible();
-    const dataDeletes = deletes(cloud).filter((h) => h.path.includes("/rest/v1/cloud_data"));
-    expect(dataDeletes, "五类各一发，且只打 `cloud_data`").toHaveLength(KINDS.length);
-    expect(dataDeletes.every((h) => decodeURIComponent(h.url).includes(`key=in.(${hash})`))).toBe(true);
-    expect(cloud.cloud.dataRows().filter((r) => r.key === hash), "摘完要一行不剩").toEqual([]);
-    expect(cloud.cloud.dataRows().some((r) => r.key === "别的书"), "点名摘这一本，不许把另一本也带走").toBe(true);
+    expect(deletes(cloud), "㊁：『取回』不许替这台摘任何东西（那一发压根没这只手）").toHaveLength(afterDelete);
+    expect(cloud.cloud.dataRows().filter((r) => r.key === hash), "取回那一刻云上那一格必须一格不少（有靶才判得出「不许打」）").toHaveLength(1);
+    expect(cloud.cloud.dataRows().some((r) => r.key === "别的书"), "点名拿这一本，不许把另一本也带走").toBe(true);
     expect(cloud.cloud.dataRows().some((r) => r.kind === "preferences"), "口味那一格不属于任何一本书").toBe(true);
     expect(poolDeletes(cloud), "池子那两份（`cloud_books`＋桶）不许被碰").toHaveLength(0);
+    await expect(page.locator("[data-cloud-notice]")).toContainText("已从云端导入", { timeout: 20_000 });
 
-    // 正控：读腿活着——再摆一格（＝另一台刚写的），下一次扫描要真把它当"新增"落回来
-    cloud.cloud.putData({ kind: "notes", key: hash, json: { v: 1, items: [{ id: "n-1", content: "另一台刚写的那条笔记", createdAt: 1, updatedAt: 1 }] } });
+    // 正控：读腿活着——上面那一格（＝另一台在删之后写的）下一次扫描要真把它当"新增"落回本机。
+    // 前面那句"取回没把它摘掉"与"云上那一格还在"全靠这一条撑着：读腿要是压根不动，
+    // 那两句绿的是我的桩不是产品（坑 134／214）。
     await scanBtn(page).click();
     await expect(page.locator("[data-cloud-notice]")).toContainText("云端笔记：新增 1 条", { timeout: 20_000 });
   });
-
   /**
    * ㉚㉜：这一段列的是**全家共用的一池**，所以每本要标出是谁传上来的。
    * 认的是云端盖章的 `owner_id`（假云按登录者的 `sub` 盖，与真表的 `DEFAULT (auth.jwt() ->> 'sub')` 同形），
@@ -803,10 +821,11 @@ test.describe("一期：阅读进度那一格上云／下云（①②㉛㉞）",
     await expect(shelfTitle(page, "进度这本")).toBeVisible({ timeout: 30_000 });
 
     /**
-     * 这一格**必须排在『取回』后面摆**（丙，制作人 2026-10-12 午「选丙」改的就是这个形状）：
-     * 『取回』那一发当场把这本名下我自己那五格摘掉（`BC13D` 判的就是它），所以"从云上取一本、
-     * 顺带把那本的旧进度搬下来"这一条从今天起**不存在**——云上那一格只能来自**别台后来写的**。
-     * 摆晚一步，这一条判的就还是它本意那件事：**下云那一发真把云上那一格并进本机**。
+     * 这一格**排在『取回』后面摆**，但理由换了（㊁，制作人 2026-10-12 午「我接受你的全部建议」）：
+     * 『取回』今天**一个字都不往云上写**（摘格只在删除那一刻，`BC13D` 判的就是这件事），所以摆前摆后
+     * 都不会被那一发抹掉——这里仍然排后面，是因为这条要判的是**另一台后来写的那一格能不能并进来**，
+     * `updated_at` 也跟着往后推一分钟把这个身份写死。
+     * 摆晚一步不影响它本意那件事：**下云那一发真把云上那一格并进本机**。
      * `owner_id` 要按登录者那一枚摆，否则 RLS 那一侧压根不给列（㉚）。
      */
     cloud.cloud.putData({
