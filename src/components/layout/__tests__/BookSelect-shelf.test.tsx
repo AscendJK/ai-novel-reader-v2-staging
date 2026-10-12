@@ -319,10 +319,14 @@ describe("BookSelect：删除与 join 那两步", () => {
     render(<BookSelect />);
     await screen.findByText("《洛阳旧事》");
 
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const asked = vi.spyOn(window, "confirm").mockReturnValue(true);
     fireEvent.click(screen.getByTitle("删除此书"));
     await waitFor(() => expect(deleteNovel).toHaveBeenCalledWith("n1"));
     await new Promise((r) => setTimeout(r, 20));
+
+    // ㉗-A 的实话：云上那本留着、能再取回**正文**，本机那四样带着删除章取不回来（10-12 真云两臂量过）
+    expect(String(asked.mock.calls[0][0])).toContain("云端那一本也留着");
+    expect(String(asked.mock.calls[0][0])).toContain("地图、图谱取不回来");
 
     expect(order, "记账必须发生在请求之前，否则这一发压根没送达就没人知道").toEqual(["enqueue", "leave"]);
     expect(clearPendingLeave).toHaveBeenCalledWith("n1");

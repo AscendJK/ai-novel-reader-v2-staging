@@ -844,7 +844,7 @@ export function BookSelect() {
 
   const handleDelete = useCallback(async (e: React.MouseEvent, novelId: string, title: string) => {
     e.stopPropagation();
-    if (!window.confirm(`从书架移除《${title}》？\n\n将删除你关于此书的所有数据：\n- AI 总结和分析\n- 人物关系图谱\n- 笔记\n- 阅读进度\n\n小说本身仍保留在服务器书库中。`)) return;
+    if (!window.confirm(`从书架移除《${title}》？\n\n将删除你关于此书的所有数据：\n- AI 总结和分析\n- 人物关系图谱\n- 笔记\n- 阅读进度\n\n小说本身仍保留在服务器书库中。开着云端书库的话，云端那一本也留着，之后能从「读取云端书库」再取回正文——但你在这台写的笔记、摘要、地图、图谱取不回来。`)) return;
     // leave 失败必须记账重试，否则服务器一直认为 joined，下次同步会把这本书
     // 连同云端摘要/笔记一起拉回来（删除复活）。先入队，成功后出队——原来只是
     // fire-and-forget 打个 warn，失败即永久失效
@@ -858,7 +858,10 @@ export function BookSelect() {
         console.warn("[BookSelect] leave novel failed，已加入补发队列:", err);
       });
     await deleteNovel(novelId);
-    // ㉗-A：删本机**不碰云端**——已经传上去的那本留在云上当备份，误删本机还能从云端拿回来。
+    // ㉗-A：删本机**不碰云端**——已经传上去的那本留在云上当备份，误删本机还能从云端再取回**正文**。
+    // 取回来的只有正文这一样：`deleteNovel` 给本机那四类都盖了删除章并把 `updatedAt` 刷成 now，
+    // 而两条下云腿都比"谁新"——逐条腿（笔记／摘要）与整叠腿（地图／图谱）都因此不肯覆盖回来
+    // （10-12 真云两臂量过：云上那几格自始至终活着、零墓碑，屏幕上那四样仍然是没了）。
     // 但"还没上云"的那一本要连着待传记录与停放的原文一起清掉：本机书架都没这本了，
     // 再把它推上去是错的，而那几十 MB 的缓存留着也没人再读它。
     // ⚠ 这一步成不成都**不许动摇删除本身**：这台机器的浏览器存储被拒（无痕模式／配额满）时，
