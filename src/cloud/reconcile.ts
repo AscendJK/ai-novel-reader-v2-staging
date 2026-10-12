@@ -182,7 +182,9 @@ export function retreatCloudBookText(s: CloudRetreatSummary): string {
   const held = s.asked - s.dropped;
   const retry = "，下次同步这台会再说一遍";
   if (s.status === "failed") {
-    const why = s.reason ? `（${new CloudError(s.reason, 0, "").message}）` : "";
+    // 原因那段用「，原因：」接，**不再套一层外层括号**——`offline` 那句文案自带括号
+    // （`连不上云端（网络或地址不通）`），先前后会读成 `（连不上云端（网络或地址不通））`，两层叠着（真云 31 跑读到）
+    const why = s.reason ? `，原因：${new CloudError(s.reason, 0, "").message}` : "";
     const missing = CLOUD_SHELF_KINDS
       .filter((k) => s.askedByKind[k] > s.byKind[k])
       .map((k) => ({ kind: k, n: s.askedByKind[k] - s.byKind[k] }));

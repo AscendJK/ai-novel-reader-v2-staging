@@ -220,7 +220,9 @@ describe("判据 R7B｜没落地与半红要说准，不许记成删完了（界
       status: "failed", reason: "offline", failedKind: CLOUD_PROGRESS_KIND, asked: 0, dropped: 0,
     });
     const text = retreatCloudBookText(s);
-    expect(text).toBe("云上这一本名下那些格没摘掉（连不上云端（网络或地址不通）），下次同步这台会再说一遍");
+    expect(text).toBe("云上这一本名下那些格没摘掉，原因：连不上云端（网络或地址不通），下次同步这台会再说一遍");
+    // 原因那段自带括号（`offline` 的文案就是「连不上云端（网络或地址不通）」），拼句时不许再套一层外层括号
+    expect(text, "两层括号叠着＝读起来像少了一层").not.toContain("（连不上云端（");
     for (const kind of CLOUD_SHELF_KINDS) expect(text, "没数过的格不能编出类名").not.toContain(CLOUD_SHELF_KIND_LABEL[kind]);
     expect(fake.calls, "网络不通那一趟云上那两格一格都不许少").toHaveLength(0);
     expect(cellKeys(CLOUD_NOTES_KIND)).toEqual([HASH]);

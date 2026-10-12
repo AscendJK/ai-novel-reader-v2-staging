@@ -337,3 +337,68 @@ describe("判据 T3｜补发那半句不许在同一刻的两圈里说两遍（#
     expect(JSON.parse(localStorage.getItem(PENDING_LEAVE_KEY) || "[]"), "第二圈说完了，整行从字节上消失").toEqual([]);
   });
 });
+
+/**
+ * 判据 T4｜#362b：**同一整趟里两圈重入**时，后端那半句 `leave` 也只许打一发。
+ *
+ * 与 T3 同一个病灶、同一处挂点（`syncJoinedNovels` 里补发腿那一段，`:98`），只是那一腿的账按
+ * `novelId` 记、送达判据是 `ok||404`。实测形状：临时探针在 T3 那两臂里读过 `TMP_PROBE_LEAVE_COUNT=2`
+ * （产品日志连喊两行 `[sync] 补发 leave 成功 1 本`），机制＝`clearPendingLeave` 排在每一本自己的往返回来之后。
+ *
+ * 两臂各钉一头（缺一条就退化成甲）：①重入那一形只打一发；②**先后两圈**里前一圈没送达 ⇒ 后一圈照打。
+ * ⚠ 第二臂在**改动之前就是绿的**（那时两圈本来各打一发）——它不是立红，是替"乙不是甲"站岗的那一头，
+ * 判别力由 K362b-2 那把刀给出（摘掉 `finally` 放回 ⇒ 它才红）。
+ */
+describe("判据 T4｜后端那半句的补发不许在同一刻的两圈里打两发（#362b 乙），也不许因此不再打该打的第二发", () => {
+  /** 账上欠一本（`leave` 那一半还没送达） */
+  const oweLeave = async (id: string) => {
+    const { enqueuePendingLeave } = await import("@/sync/pending-leave");
+    enqueuePendingLeave(id, ""); // 无指纹：云上那半句算"没得说"，只有后端这半句欠着
+  };
+
+  it("同一刻两圈重入、账上欠一本 ⇒ 后端那只手只打一发（今天红：两圈各打一发＝实测 TMP_PROBE_LEAVE_COUNT=2）", async () => {
+    await oweLeave("leave-reentry");
+    // 让那一发**过 15 毫秒才回**：两圈必须真重叠，否则读数会绿在微任务顺序上（同 T3）
+    apiFetch.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (init?.method === "POST" && /\/leave$/.test(url)) {
+        await new Promise((r) => { setTimeout(r, 15); });
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    });
+
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    await act(async () => {
+      await Promise.all([result.current.syncJoinedNovels(), result.current.syncJoinedNovels()]);
+    });
+
+    expect(calls(/\/leave$/, "POST"), "同一本在同一刻的两圈里各打一发＝公网多发一发（后端那半句的 #362b）").toHaveLength(1);
+    const { getPendingLeaves } = await import("@/sync/pending-leave");
+    expect(getPendingLeaves(), "打完那一发账上就该划掉（去重不许靠「这一页不再补」来掩盖没划账）").toEqual([]);
+  });
+
+  it("先后两圈（同一页、同一个 hook）：前一圈没送达 ⇒ 后一圈必须照打第二发（这条就是「乙不是甲」的那一头）", async () => {
+    await oweLeave("leave-held-then-retried");
+    let sends = 0;
+    apiFetch.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (init?.method === "POST" && /\/leave$/.test(url)) {
+        sends += 1;
+        // 第一圈服务器回 500（没送达）：账不许划，第二圈还得再说
+        return sends === 1 ? { ok: false, status: 500, json: async () => ({}) } : { ok: true, status: 200, json: async () => ({}) };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    });
+
+    // 两圈共用**同一个 hook 实例**：真页面里那两圈跑在同一页的同一个 hook 上（否则内存水位天生是新的，甲照样绿＝坑 245）
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    const { getPendingLeaves } = await import("@/sync/pending-leave");
+
+    await act(async () => { await result.current.syncJoinedNovels(); });
+    expect(sends).toBe(1);
+    expect(getPendingLeaves(), "没送达就不许划账").toEqual(["leave-held-then-retried"]);
+
+    await act(async () => { await result.current.syncJoinedNovels(); });
+    expect(sends, "前一圈没送达 ⇒ 后一圈照补；把这一臂挡掉就成了甲（每页只补一次），不是乙").toBe(2);
+    expect(getPendingLeaves()).toEqual([]);
+  });
+});

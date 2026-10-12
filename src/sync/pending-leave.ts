@@ -116,25 +116,46 @@ export function markCloudDelivered(novelIds: string[]): void {
 }
 
 /**
+ * #362b：**正在飞**的那几发（键＝`用户键|novelId`）。
+ *
+ * 一次登录里 `syncJoinedNovels` 会跑两圈（`startSync` 的 `setTimeout` 与服务器回包 `applySyncData`），
+ * 而账上那一行要等**每一本自己的往返回来**才由 `clearPendingLeave` 划掉 ⇒ 两圈都读到同一枚非空账 ⇒
+ * 同一本 `leave` 打两发（实测探针原文 `TMP_PROBE_LEAVE_COUNT=2`）。
+ *
+ * 只挡「**同时在飞**」这一形：先后两圈里前一圈没送达时账还留着，第二圈照打（把这一头也挡掉就成了
+ * "每页只补一次"那种闸）。键上带身份＝A 身份在飞的那本不许挡住 B 身份同名那本（㊀-D 那一族）。
+ * 只在内存、刷新即清 ⇒ 不违反 ㊀-B「不留任何标记」。
+ */
+const leaveInFlight = new Set<string>();
+
+/**
  * 补发积压的后端那半句（云上那半句由 `src/cloud/reconcile.ts` 的 `replayRetreats` 在同一趟里各自补）。
  * @returns 已送达服务器（可视为说完）的 novelId 列表；网络仍不通时返回空数组，账上原样留着，下一轮同步再说。
  */
 export async function flushPendingLeaves(): Promise<string[]> {
-  const pending = getPendingLeaves();
+  const scope = userKey(PENDING_LEAVE_KEY);
+  const pending = getPendingLeaves().filter((id) => !leaveInFlight.has(`${scope}|${id}`));
   if (pending.length === 0) return [];
 
+  const claimed = pending.map((id) => `${scope}|${id}`);
+  for (const k of claimed) leaveInFlight.add(k);
   const done: string[] = [];
-  for (const novelId of pending) {
-    try {
-      const resp = await apiFetch(`/api/novels/${novelId}/leave`, { method: "POST" });
-      // 404：服务器上这本书或 join 记录已不存在，目的已达成
-      if (resp.ok || resp.status === 404) {
-        clearPendingLeave(novelId);
-        done.push(novelId);
+  try {
+    for (const novelId of pending) {
+      try {
+        const resp = await apiFetch(`/api/novels/${novelId}/leave`, { method: "POST" });
+        // 404：服务器上这本书或 join 记录已不存在，目的已达成
+        if (resp.ok || resp.status === 404) {
+          clearPendingLeave(novelId);
+          done.push(novelId);
+        }
+      } catch {
+        break; // 仍然离线，剩下的下一轮再试
       }
-    } catch {
-      break; // 仍然离线，剩下的下一轮再试
     }
+  } finally {
+    // 没送达的那些**必须**放回去：账还在，先后两圈里后一圈还得再说一遍（那是判据 T4 的第二臂）
+    for (const k of claimed) leaveInFlight.delete(k);
   }
   if (done.length) console.log(`[sync] 补发 leave 成功 ${done.length} 本`);
   return done;
