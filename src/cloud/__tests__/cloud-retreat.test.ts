@@ -37,10 +37,11 @@ import {
   CLOUD_SUMMARIES_KIND,
   type CloudConfig,
   type CloudDataKind,
+  type CloudFetch,
   type CloudSession,
 } from "../client";
 import { clearCloudSession, saveCloudConfig, saveCloudSession, signInCloud } from "../auth";
-import { CLOUD_SHELF_KINDS, replayRetreats, retreatCloudBook, retreatCloudBookText } from "../reconcile";
+import { CLOUD_SHELF_KIND_LABEL, CLOUD_SHELF_KINDS, replayRetreats, retreatCloudBook, retreatCloudBookText } from "../reconcile";
 import { clearPendingLeave, enqueuePendingLeave, getPendingCloudHalves, getPendingRetreats, markCloudDelivered } from "@/sync/pending-leave";
 
 const USER = "retreat-user";
@@ -177,10 +178,74 @@ describe("判据 R7B｜没落地与半红要说准，不许记成删完了（界
     expect(s.failedKind).toBe(CLOUD_PROGRESS_KIND);
     expect(s.reason).toBe("policy_missing");
     expect(s.dropped).toBe(0);
+    expect(s.askedByKind, "五格都列到了（列那一发没红），所以每一格都欠着").toEqual({ progress: 1, notes: 1, summaries: 1, maps: 1, graphs: 1 });
     const text = retreatCloudBookText(s);
-    expect(text).toContain("进度");
+    for (const kind of CLOUD_SHELF_KINDS) expect(text, "挂着的那几类要点全").toContain(CLOUD_SHELF_KIND_LABEL[kind]);
     expect(text).toContain("策略");
     expect(text).toContain("没摘掉");
+  });
+
+  /**
+   * #355 的**半报**那一形：挂着的是笔记＋地图两格，旧话术只报"第一个红的那一格"（笔记），
+   * 地图那一格就这么被写成没事——读者照着查完笔记就以为云上干净了，而那一格会被另一台当"新增"搬回去。
+   * ⇒ 牙在 `toContain("地图 1")`：拿 `firstError` 挑类就只点得到笔记。
+   */
+  it("笔记与地图两格都挂着时两句都要点名，不许只报先红的那一格（#355 半报那一形）", async () => {
+    putCell(CLOUD_NOTES_KIND, HASH);
+    putCell(CLOUD_MAPS_KIND, HASH);
+    fake.setOptions({ dataWriteForbidden: true });
+    const s = await retreatCloudBook({ cloudFetch: fake.fetchImpl }, creds, HASH);
+    expect({ status: s.status, failedKind: s.failedKind, dropped: s.dropped }).toEqual({
+      status: "failed", failedKind: CLOUD_NOTES_KIND, dropped: 0,
+    });
+    const text = retreatCloudBookText(s);
+    expect(text).toContain("笔记 1");
+    expect(text).toContain("地图 1");
+    expect(text, "云上压根没写过东西的那一格不能算进账里").not.toContain("进度");
+    expect(text).toContain("那 2 格没摘掉");
+  });
+
+  /**
+   * 真云台架 `21-退仓那句读点.mjs` Q5 那一形的靶：网络整趟断，**列**第一发（进度）就红 ⇒ 旧话术永远说
+   * 「云上这一本名下那进度那一格没摘掉」，而那本名下挂着的是笔记＋地图，进度那一格这一趟什么都没写过。
+   * 这一形没有任何一格被数过（`askedByKind` 全 0）⇒ 新话术**一个类名都不许点**、也不许编格子总数，
+   * 但那句仍不许沉默（坑 115：光按 `asked-dropped` 挑类会挑出空集然后闭嘴）。
+   */
+  it("列都列不成（网络不通）⇒ 不点任何一类的名，只说「那些格没摘掉」，那句仍不许沉默", async () => {
+    putCell(CLOUD_NOTES_KIND, HASH);
+    putCell(CLOUD_MAPS_KIND, HASH);
+    const down: CloudFetch = async () => { throw new TypeError("fetch failed"); };
+    const s = await retreatCloudBook({ cloudFetch: down }, creds, HASH);
+    expect({ status: s.status, reason: s.reason, failedKind: s.failedKind, asked: s.asked, dropped: s.dropped }).toEqual({
+      status: "failed", reason: "offline", failedKind: CLOUD_PROGRESS_KIND, asked: 0, dropped: 0,
+    });
+    const text = retreatCloudBookText(s);
+    expect(text).toBe("云上这一本名下那些格没摘掉（连不上云端（网络或地址不通）），下次同步这台会再说一遍");
+    for (const kind of CLOUD_SHELF_KINDS) expect(text, "没数过的格不能编出类名").not.toContain(CLOUD_SHELF_KIND_LABEL[kind]);
+    expect(fake.calls, "网络不通那一趟云上那两格一格都不许少").toHaveLength(0);
+    expect(cellKeys(CLOUD_NOTES_KIND)).toEqual([HASH]);
+  });
+
+  /** 半红：摘成的一格不许藏，还挂着的那一格要点名——两句都在 */
+  it("摘掉一格、另一格被挡 ⇒ 既报挂着那一格也说清另有一格已摘掉，摘成的那个不再被点名", async () => {
+    putCell(CLOUD_NOTES_KIND, HASH);
+    putCell(CLOUD_MAPS_KIND, HASH);
+    const onlyNotesRefused: CloudFetch = async (input, init) => {
+      const method = String((init?.method ?? "GET")).toUpperCase();
+      if (method === "DELETE" && decodeURIComponent(String(input)).includes(`kind=eq.${CLOUD_NOTES_KIND}`)) {
+        return new Response(JSON.stringify({ code: "42501", message: 'new row violates row-level security policy for table "cloud_data"' }), {
+          status: 403, headers: { "content-type": "application/json" },
+        });
+      }
+      return fake.fetchImpl(input, init);
+    };
+    const s = await retreatCloudBook({ cloudFetch: onlyNotesRefused }, creds, HASH);
+    expect({ status: s.status, failedKind: s.failedKind, dropped: s.dropped, byKindNotes: s.byKind.notes, byKindMaps: s.byKind.maps }).toEqual({
+      status: "failed", failedKind: CLOUD_NOTES_KIND, dropped: 1, byKindNotes: 0, byKindMaps: 1,
+    });
+    const text = retreatCloudBookText(s);
+    expect(text).toContain("那 1 格没摘掉（笔记 1，另有 1 格已摘掉）");
+    expect(text, "真摘成的那一格不该再被算进挂着的那个").not.toContain("地图");
   });
 
   it("配置不成 ⇒ 一发都不出去，云上那格照旧（这一只手也过 `dropCloudCells` 那道闸）", async () => {

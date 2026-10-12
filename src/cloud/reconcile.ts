@@ -76,6 +76,12 @@ export interface CloudRetreatSummary {
   asked: number;
   dropped: number;
   byKind: Record<CloudShelfKind, number>;
+  /**
+   * **列到的**格数（与 `byKind`＝交回来的格数分家）：失败那句要点名"哪几格挂着"只能力争说准，
+   * 而那一发 DELETE 挂掉时 `byKind` 里全是 0，光拿它挑不出真挂着的那几类（#355）。
+   * 列那一发就红的类**不进这本账**（压根没数过，写 0 会被读成"云上没东西"）。
+   */
+  askedByKind: Record<CloudShelfKind, number>;
   failedKind?: CloudShelfKind;
   reason?: CloudErrorKind;
 }
@@ -130,7 +136,7 @@ export async function retreatCloudBook(
   creds: { cfg: CloudConfig; session: CloudSession },
   key: string,
 ): Promise<CloudRetreatSummary> {
-  const s: CloudRetreatSummary = { status: "done", key, asked: 0, dropped: 0, byKind: emptyByKind() };
+  const s: CloudRetreatSummary = { status: "done", key, asked: 0, dropped: 0, byKind: emptyByKind(), askedByKind: emptyByKind() };
   if (!key) return s;
   let firstError: { kind: CloudShelfKind; reason: CloudErrorKind } | null = null;
   for (const kind of CLOUD_SHELF_KINDS) {
@@ -142,6 +148,8 @@ export async function retreatCloudBook(
       firstError ??= { kind, reason: e instanceof CloudError ? e.kind : "server" };
       continue;
     }
+    // 列到了就记一笔（哪怕 0 格）：失败那句要点名"哪几格挂着"，靠的是这本账而不是 `firstError` 那一枚排在前面的类
+    s.askedByKind[kind] = mine.length;
     if (mine.length === 0) continue;
     try {
       const gone = await dropCloudCells(creds.cfg, creds.session, kind, [key], { cloudFetch: deps.cloudFetch });
@@ -163,16 +171,25 @@ export async function retreatCloudBook(
  * 三种落点各一句：云上本来没这一本的格 ⇒ 一个字都不喊（没发生的事不许凑字数）；摘掉了 ⇒ 报格数并按类各点一次名；
  * 没摘掉 ⇒ **不许写成"摘掉了"，也不许沉默**——那几格还挂在云上，会被任何一台读到那五类的设备当"新增"搬回去，
  * 而这一句是这台唯一一次说实话的机会（下一趟同步 `replayRetreats` 替它把话说完）。
+ *
+ * 失败那一句**点谁的名由「列到却没摘掉的那几类」决定**（`askedByKind - byKind`），不是由 `firstError` 决定（#355）：
+ * 那一枚是"循环里第一个红"，而循环从进度起手 ⇒ 网络整趟断时它永远说「进度那一格」，
+ * 真云 `21-退仓那句读点.mjs` Q5 量到的正是这一形（挂着的是笔记＋地图，进度那一格压根没写过东西）。
+ * 列那一发就红的类**不点名**（没数过，编一个类名就是假话），那时只说「那些格」，格子总数也不许编。
  */
 export function retreatCloudBookText(s: CloudRetreatSummary): string {
   const parts = CLOUD_SHELF_KINDS.filter((k) => s.byKind[k] > 0).map((k) => `${CLOUD_SHELF_KIND_LABEL[k]} ${s.byKind[k]}`);
   const held = s.asked - s.dropped;
   const retry = "，下次同步这台会再说一遍";
   if (s.status === "failed") {
-    const what = s.failedKind ? CLOUD_SHELF_KIND_LABEL[s.failedKind] : "云端";
     const why = s.reason ? `（${new CloudError(s.reason, 0, "").message}）` : "";
-    const got = s.dropped > 0 ? `摘掉 ${s.dropped} 格，另有 ${what}那一格` : `${what}那一格`;
-    return `云上这一本名下那${got}没摘掉${why}${retry}`;
+    const missing = CLOUD_SHELF_KINDS
+      .filter((k) => s.askedByKind[k] > s.byKind[k])
+      .map((k) => ({ kind: k, n: s.askedByKind[k] - s.byKind[k] }));
+    const missingTotal = missing.reduce((sum, m) => sum + m.n, 0);
+    if (missing.length === 0) return `云上这一本名下那些格没摘掉${why}${retry}`;
+    const tally = `${missing.map((m) => `${CLOUD_SHELF_KIND_LABEL[m.kind]} ${m.n}`).join("／")}${s.dropped > 0 ? `，另有 ${s.dropped} 格已摘掉` : ""}`;
+    return `云上这一本名下那 ${missingTotal} 格没摘掉（${tally}）${why}${retry}`;
   }
   if (s.asked === 0) return "";
   if (s.dropped === 0) return `云上这一本名下那 ${s.asked} 格没摘掉（云端回了成功却一格都没交回来，那一发可能压根没成）${retry}`;
