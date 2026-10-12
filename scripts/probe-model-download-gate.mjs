@@ -144,9 +144,9 @@ function tmpResidue() {
   return fs.readdirSync(cacheDir, { recursive: true, encoding: "utf8" }).map(String).filter((n) => n.includes(".tmp-"));
 }
 
-async function pull(srv, sub) {
+async function pull(srv, sub, signal) {
   const t0 = Date.now();
-  const r = await fetch(`http://127.0.0.1:${srv.port}/api/rag/model-proxy/${sub}`);
+  const r = await fetch(`http://127.0.0.1:${srv.port}/api/rag/model-proxy/${sub}`, signal ? { signal } : undefined);
   const body = Buffer.from(await r.arrayBuffer());
   return { status: r.status, body, ct: r.headers.get("content-type") || "", len: r.headers.get("content-length") || "-1", ms: Date.now() - t0 };
 }
@@ -242,6 +242,27 @@ try {
     (m4.body.toString("utf8").match(/（[^）]*）/g) || ["没有括号段"]).join(" | ").slice(0, 120));
   check("M4c 这一形没把半截文件留在缓存里", tmpResidue().length === 0 && !fs.existsSync(cacheFileOf(DRIP)),
     `残留=${tmpResidue().join(",") || "无"}`);
+  // #363 审查（D）：那一刀原来是**每只镜像各一份**（`setTimeout` 建在镜像循环里），而清单里至少
+  // 有 [配置那只, 环境那只, hf-mirror, huggingface] ⇒ 最坏 4×硬顶，而 502 那句写的是「一趟最长等 X」。
+  // 这一格钉"闸是全局的"：那道「撞上总长上限」的日志**只许出现一次**（旧的每只镜像各撞一次 ⇒ 红）。
+  const capHits = (keepB.getLogs().match(/撞上总长上限/g) || []).length;
+  check("M4e 总长硬顶是全局的（不是每只镜像各一份）：撞顶那一行只许出现一次",
+    capHits === 1, `实际 ${capHits} 次；用时=${m4.ms}ms`);
+  // #363 审查（C）：客户端中途走了（关页面／换书）后端要**当场**掐掉这一发——
+  // 旧形状没有这只手，后端会替一个没人等的响应把镜像连接与带宽占住（最长撞到硬顶）。
+  // 这一格拿真断开量：发起之后 1.2 秒 `abort()`，再看后端日志里有没有那行。
+  {
+    const ac = new AbortController();
+    const pending = pull(keepB, DRIP, ac.signal).catch(() => "aborted");
+    await new Promise((r) => { setTimeout(r, 1200); });
+    ac.abort();
+    await pending;
+    await new Promise((r) => { setTimeout(r, 800); });
+    const log = keepB.getLogs();
+    const went = /客户端走了，掐掉这一发/.test(log);
+    check("M4f 客户端中途走了 ⇒ 后端当场掐掉这一发（不许替没人等的响应占着连接）",
+      went, went ? "日志里有那行「客户端走了，掐掉这一发」" : "日志里没有那一行（旧形状就是这么漏的）");
+  }
   keepB.child.kill();
   keepB = null;
 } finally {

@@ -228,6 +228,51 @@ describe("判据 R7B｜没落地与半红要说准，不许记成删完了（界
     expect(cellKeys(CLOUD_NOTES_KIND)).toEqual([HASH]);
   });
 
+  /**
+   * 审查（10-13）抓到的那一形：**DELETE 回 2xx 却一格都没交回**（`asked>0, dropped=0`）。
+   * 旧码只在"抛错"时判 `failed` ⇒ 这一形 `status` 也是 `done` ⇒ 两个调用方据此把账划掉，
+   * 而界面那句还承诺"下次同步这台会再说一遍" ⇒ **那句话永远等不到第二次**，云上那五格留着，
+   * 下一次任何一台读云端书库都会把它们当"新增"搬回来（正是 ㊁ 要防的"删掉又复活"）。
+   * 判据钉在 `landed`（＝`asked === dropped`）这一枚上：`status` 只说"没抛错"，"说完了"要看 `landed`。
+   */
+  it("云端回 2xx 却一格没交回 ⇒ `landed=false`，补发那一趟必须把它留在账上（#363 审查）", async () => {
+    putCell(CLOUD_NOTES_KIND, HASH);
+    fake.setOptions({ dataDeleteEmpty: true });
+    const s = await retreatCloudBook({ cloudFetch: fake.fetchImpl }, creds, HASH);
+    expect({ status: s.status, asked: s.asked, dropped: s.dropped }).toEqual({ status: "done", asked: 1, dropped: 0 });
+    expect(s.landed, "没落地就不算说完：账不许划").toBe(false);
+    expect(cellKeys(CLOUD_NOTES_KIND), "云上那一格还在（这就是为什么不能划账）").toEqual([HASH]);
+
+    const out = await replayRetreats({ cloudFetch: fake.fetchImpl }, [{ novelId: "n-held", contentHash: HASH }]);
+    expect(out.delivered, "没落地不许进 delivered").toEqual([]);
+    expect(out.held.map((r) => r.novelId), "要留着下次再说").toEqual(["n-held"]);
+  });
+
+  it("正控：`asked===dropped`（真摘掉了／压根没格可摘）才叫说完", async () => {
+    putCell(CLOUD_NOTES_KIND, HASH);
+    const ok = await retreatCloudBook({ cloudFetch: fake.fetchImpl }, creds, HASH);
+    expect(ok.landed, "真摘成＝说完了").toBe(true);
+    const none = await retreatCloudBook({ cloudFetch: fake.fetchImpl }, creds, HASH);
+    expect(none.asked, "云上啥都没剩").toBe(0);
+    expect(none.landed, "没格可摘也算说完（不然每趟同步白列五发）").toBe(true);
+  });
+
+  /** 半红：摘到一格、另一格没交回 ⇒ 整本不算落地（账留着，下次把没落地的那一整套再说一遍） */
+  it("半红（摘到 1 格、另 1 格没交回）⇒ landed=false", async () => {
+    putCell(CLOUD_NOTES_KIND, HASH);
+    putCell(CLOUD_MAPS_KIND, HASH);
+    const halfDrop: CloudFetch = async (input, init) => {
+      const method = String((init?.method ?? "GET")).toUpperCase();
+      if (method === "DELETE" && decodeURIComponent(String(input)).includes(`kind=eq.${CLOUD_MAPS_KIND}`)) {
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } }); // 2xx 但 0 行
+      }
+      return fake.fetchImpl(input, init);
+    };
+    const s = await retreatCloudBook({ cloudFetch: halfDrop }, creds, HASH);
+    expect({ asked: s.asked, dropped: s.dropped }).toEqual({ asked: 2, dropped: 1 });
+    expect(s.landed, "有一格没落地就不算说完").toBe(false);
+  });
+
   /** 半红：摘成的一格不许藏，还挂着的那一格要点名——两句都在 */
   it("摘掉一格、另一格被挡 ⇒ 既报挂着那一格也说清另有一格已摘掉，摘成的那个不再被点名", async () => {
     putCell(CLOUD_NOTES_KIND, HASH);

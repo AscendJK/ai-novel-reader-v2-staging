@@ -82,6 +82,16 @@ export interface CloudRetreatSummary {
    * 列那一发就红的类**不进这本账**（压根没数过，写 0 会被读成"云上没东西"）。
    */
   askedByKind: Record<CloudShelfKind, number>;
+  /**
+   * **这一发说的话是不是全说完了**（`asked === dropped` 且这一趟没抛错）。
+   *
+   * `status` 只说"没抛错"——`"done"` 里**也**包含"DELETE 回了 2xx 却一格都没交回"那一形
+   * （`asked > 0, dropped = 0`）。两个调用方据此划账（删书那一手的 `markCloudDelivered` 与
+   * `replayRetreats` 的 `delivered`）⇒ 拿 `status` 当"说完了"，那句「下次同步这台会再说一遍」
+   * 就成了空话，而云上那几格留着会被别的设备当"新增"搬回来（#363 审查抓到并在真桩上复演过）。
+   * **要判"说完了"就读这一枚**，不要再读 `status`。
+   */
+  landed: boolean;
   failedKind?: CloudShelfKind;
   reason?: CloudErrorKind;
 }
@@ -136,7 +146,7 @@ export async function retreatCloudBook(
   creds: { cfg: CloudConfig; session: CloudSession },
   key: string,
 ): Promise<CloudRetreatSummary> {
-  const s: CloudRetreatSummary = { status: "done", key, asked: 0, dropped: 0, byKind: emptyByKind(), askedByKind: emptyByKind() };
+  const s: CloudRetreatSummary = { status: "done", key, asked: 0, dropped: 0, byKind: emptyByKind(), askedByKind: emptyByKind(), landed: true };
   if (!key) return s;
   let firstError: { kind: CloudShelfKind; reason: CloudErrorKind } | null = null;
   for (const kind of CLOUD_SHELF_KINDS) {
@@ -161,6 +171,9 @@ export async function retreatCloudBook(
       firstError ??= { kind, reason: e instanceof CloudError ? e.kind : "server" };
     }
   }
+  // 「说完了」＝要摘的那几格**全交回来了**、而且这一趟没抛错（清单那五类里有一类红了也不算说完）。
+  // 少了这一句，`status:"done"` 会把"2xx 却 0 行"也放行成说完（#363 审查那一形）。
+  s.landed = !firstError && s.asked === s.dropped;
   if (firstError) return { ...s, status: "failed", failedKind: firstError.kind, reason: firstError.reason };
   return s;
 }
@@ -220,7 +233,9 @@ export async function replayRetreats(
   for (const row of pending) {
     if (!row.contentHash) { delivered.push(row); continue; }
     const s = await retreatCloudBook(deps, gate, row.contentHash);
-    if (s.status === "done") delivered.push(row);
+    // 「说完了」看 `landed`（要摘的格全交回来了且没抛错），**不看 `status`**——`done` 里还包含
+    // "2xx 却 0 行"那一形，拿它划账会让账上那句"下次再说"永远等不到第二次（#363 审查）。
+    if (s.landed) delivered.push(row);
     else held.push(row);
   }
   return { delivered, held };

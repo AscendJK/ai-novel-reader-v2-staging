@@ -342,11 +342,13 @@ function getMirrorHosts() {
  * 症状就是「点构建 → 一直转不到 BGE 就绪」，换网络之前重试没有用（R-C1 那两回 2.6m／4.3m 才绿，
  * 说明这条判据一直贴着上限在抖）。
  *
- * 现在的形状：空闲 30 秒才掐（收到一块就重置；等不到响应头那一形也算空闲），外加 10 分钟总长硬顶
- * （挡"对端一滴一滴喂、永远不触发空闲"那种）。两个数都能用 env 改小，`probe:model` 就靠这一格
+ * 现在的形状：空闲 30 秒才掐（收到一块就重置；等不到响应头那一形也算空闲），外加 **10 分钟总长硬顶**
+ * （挡"对端一滴一滴喂、永远不触发空闲"那种，**全局**——不是每只镜像各一份；#363 审查把这条从
+ * "每镜像各一份"改成全局，502 那句才与事实相符）。两个数都能用 env 改小，`probe:model` 就靠这一格
  * 把台架跑在几秒内，而不是真等 120 秒。
  * 固有代价（两条都在 README 那条限制里写满）：一只死透的镜像现在要让位 30 秒（旧的是 120 秒，
  * 那一头其实更糟）；一趟彻底不下东西的连接最长占 10 分钟才回 502（旧的是 2 分钟 × 镜像数）。
+ * 客户端中途走了（关页面／换书）会当场掐掉这一发（`res.on("close")`），不把连接留到撞顶。
  */
 const MODEL_DOWNLOAD_IDLE_MS = Number(process.env.ANR_MODEL_DOWNLOAD_IDLE_MS) || 30_000;
 const MODEL_DOWNLOAD_MAX_MS = Number(process.env.ANR_MODEL_DOWNLOAD_MAX_MS) || 600_000;
@@ -410,7 +412,17 @@ router.get("/model-proxy/{*path}", rateLimit(10), async (req, res) => {
 
     // 依次尝试镜像源下载：磁盘缓存未命中 → 配置/环境变量 → hf-mirror → HuggingFace
     let lastError = null;
+    // #363 审查（D）：这一刀是**全局**的——先前后那只 `setTimeout` 建在循环里＝**每只镜像各一份**，
+    // 而清单至少有 4 只（配置那只／env 那只／hf-mirror／huggingface）⇒ 最坏 4×硬顶，
+    // 而 502 那句写的是「一趟最长等 X」。这里先把 deadline 算出来，每只镜像只用**剩余**那点时间。
+    const deadline = Date.now() + MODEL_DOWNLOAD_MAX_MS;
     for (const mirrorHost of getMirrorHosts()) {
+      const remainMs = deadline - Date.now();
+      if (remainMs <= 0) {
+        lastError = lastError ?? "总长上限已到";
+        console.warn(`[model-proxy] 总长上限已到（${MODEL_DOWNLOAD_MAX_MS / 1000}s），不再试下一镜像`);
+        break;
+      }
       const targetUrl = `${mirrorHost}${subPath}`;
       const dir = path.dirname(cachePath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -422,7 +434,17 @@ router.get("/model-proxy/{*path}", rateLimit(10), async (req, res) => {
       const capTimer = setTimeout(() => {
         console.warn(`[model-proxy] 撞上总长上限 ${MODEL_DOWNLOAD_MAX_MS / 1000}s，掐掉这一发: ${targetUrl}`);
         cap.abort();
-      }, MODEL_DOWNLOAD_MAX_MS);
+      }, remainMs);
+      // #363 审查（C）：客户端走了（关页面／换书／掐网）就掐掉这一发——以前没有这只手，
+      // 后端会替一个没人等的响应把镜像连接与带宽占住（最长撞到上面那道硬顶）。
+      // 与 TTS 那条腿同一个写法与同一条教训：**监听 res 不监听 req**——Node 在"请求体读完"时
+      // 就 emit req 的 close，用 req 会把每一个正常请求刚进来就当成断开。
+      const onClientGone = () => {
+        if (res.writableEnded) return;
+        console.warn(`[model-proxy] 客户端走了，掐掉这一发: ${targetUrl}`);
+        cap.abort();
+      };
+      res.on("close", onClientGone);
       let committed = true;
       try {
         // `minSize` 给 1 不给 1024：这一族里 700 字节的 config.json 与 22.9MB 的 onnx 走同一只手，
@@ -443,6 +465,7 @@ router.get("/model-proxy/{*path}", rateLimit(10), async (req, res) => {
         continue;
       } finally {
         clearTimeout(capTimer);
+        res.removeListener("close", onClientGone);
       }
 
       // 落住了才交给浏览器：客户端拿到的永远是整份（半途断流时那一发根本不会走到这一步），

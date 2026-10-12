@@ -755,7 +755,25 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
     expect(deletes(), "没有指纹就没有那句话：不许拿别的东西猜一枚 key 去打").toHaveLength(0);
     expect(enqueuePendingLeave).toHaveBeenCalledWith("local-1", "");
     expect(fake.dataRows()).toHaveLength(CLOUD_SHELF_KINDS.length);
-    expect(noticeOf(container)).toBe("");
+    // #363 审查（E）：确认弹窗承诺过「云上它名下的那五样当场摘掉」，而这一本摘不了 ⇒ 不许静默，
+    // 得当场说一句实话（旧形状断言的是 `toBe("")`，等于把"什么都不说"钉成了正确行为）
+    expect(noticeOf(container), "摘不了就要说一句实话，不许一个字都不说").not.toBe("");
+    expect(noticeOf(container)).toContain("指纹");
+  });
+
+  it("云端回 2xx 却一格没交回 ⇒ 账上那半句不许划（#363 审查：那句承诺的重试不许成为空话）", async () => {
+    for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: H, json: { items: [] } });
+    fake.setOptions({ dataDeleteEmpty: true }); // DELETE 回 2xx、交回 0 行
+    const container = await shelfWithBook({ enabled: true, hash: H });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    fireEvent.click(screen.getByTitle("删除此书"));
+    await waitFor(() => expect(deletes()).toHaveLength(CLOUD_SHELF_KINDS.length));
+
+    expect(markCloudDelivered, "没落地＝没说完，不许划账（划了那句「下次同步再说一遍」就永远不来）").not.toHaveBeenCalled();
+    await waitFor(() => expect(noticeOf(container)).toContain("没摘掉"));
+    expect(noticeOf(container)).toContain("下次同步");
+    expect(fake.dataRows(), "云上那五格还在——所以才不能划账").toHaveLength(CLOUD_SHELF_KINDS.length);
   });
 
   it("云上那一发红 ⇒「没摘掉……下次同步这台会再说一遍」必须写在屏幕上，而不许撤销本机那一下硬删", async () => {

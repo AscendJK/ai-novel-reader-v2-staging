@@ -873,7 +873,9 @@ export function BookSelect() {
         const live = await getLiveSession(cloudCfg);
         if (live.ok) {
           const retreated = await retreatCloudBook({}, { cfg: cloudCfg, session: live.session }, hash);
-          if (retreated.status === "done") markCloudDelivered([novelId]);
+          // 「说完了」的判据是 `landed`（要摘的那几格全交回来了）：`status === "done"` 里还包含
+          // "云端回 2xx 却一格没交回"那一形，拿它划账会让下面那句"下次同步这台会再说一遍"成为空话（#363 审查）。
+          if (retreated.landed) markCloudDelivered([novelId]);
           const text = retreatCloudBookText(retreated);
           if (text) setNotice(text);
         } else {
@@ -883,6 +885,11 @@ export function BookSelect() {
       } catch (err) {
         console.warn("[cloud] 退仓那一发异常（不影响本机删除）:", err);
       }
+    } else if (cloudCfg?.enabled === true) {
+      // #363 审查（E）：上面那枚确认弹窗承诺过「云上它名下的那五样当场摘掉」，而这台**算不出这一本的指纹**
+      // ⇒ 那一发打不出去（没有指纹就算不出该打哪一枚 key），也没有账可留（没有指纹就补不回来）。
+      // 这种情况不许静默：用户按弹窗的承诺以为云上清干净了，其实那五格原样留着。
+      setNotice("云上那半句没送出：这台算不出这一本的指纹，云上它名下的那几格留着了。要清得去管理页那一栏动手。");
     }
     // ㊁：本机硬删不留任何章（`deleteNovel` 一行的这一台一行不剩）。
     // 但"还没上云"的那一本要连着待传记录与停放的原文一起清掉：本机书架都没这本了，
