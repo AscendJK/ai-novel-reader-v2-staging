@@ -5,6 +5,7 @@
 import { Router } from "express";
 import path from "node:path";
 import fs from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { authNovel, requireAuth } from "../middleware/auth.js";
 import { rateLimit } from "../middleware/rateLimit.js";
@@ -331,6 +332,47 @@ function getMirrorHosts() {
   });
 }
 
+/**
+ * 模型回源的两道时间闸（#354 乙）：看的是**「多久没收到字节」**，不是「总共跑了多久」。
+ *
+ * 旧形状是每只镜像各挂 `AbortSignal.timeout(120_000)`，响应头等＋正文整段都算在这 2 分钟里，
+ * 而拿回来的字节还整只堆进内存（`Buffer.from(await response.arrayBuffer())`，没有 Range、没有续传）。
+ * 10-12 深夜在这台实测：v4 裸速 ≈182KB/s ⇒ 那只 22.9MB 的 onnx 单下要 **128.5 秒**，
+ * **已经越过那道闸**——于是每次都是产品在最后一秒自己掐死自己，换下一只镜像又从零开始，
+ * 症状就是「点构建 → 一直转不到 BGE 就绪」，换网络之前重试没有用（R-C1 那两回 2.6m／4.3m 才绿，
+ * 说明这条判据一直贴着上限在抖）。
+ *
+ * 现在的形状：空闲 30 秒才掐（收到一块就重置；等不到响应头那一形也算空闲），外加 10 分钟总长硬顶
+ * （挡"对端一滴一滴喂、永远不触发空闲"那种）。两个数都能用 env 改小，`probe:model` 就靠这一格
+ * 把台架跑在几秒内，而不是真等 120 秒。
+ * 固有代价（两条都在 README 那条限制里写满）：一只死透的镜像现在要让位 30 秒（旧的是 120 秒，
+ * 那一头其实更糟）；一趟彻底不下东西的连接最长占 10 分钟才回 502（旧的是 2 分钟 × 镜像数）。
+ */
+const MODEL_DOWNLOAD_IDLE_MS = Number(process.env.ANR_MODEL_DOWNLOAD_IDLE_MS) || 30_000;
+const MODEL_DOWNLOAD_MAX_MS = Number(process.env.ANR_MODEL_DOWNLOAD_MAX_MS) || 600_000;
+// 与 TTS 那两只大资源共用同一只手（背压、空闲看门狗、失败即删残缺文件都在那边量过）；
+// 这只下载器**不带**旧代码那句 `User-Agent: ai-novel-reader`——10-13 凌晨实测那两个站在没有 UA 时
+// 照样回 200（`hf-mirror.com/.../config.json` 2.1 秒），所以不再为它另开一条下载腿。
+const modelDownloader = createDownloader({
+  tag: "[model-proxy]",
+  headerTimeoutMs: MODEL_DOWNLOAD_IDLE_MS,
+  stallMs: MODEL_DOWNLOAD_IDLE_MS,
+});
+
+/** 交给浏览器的 Content-Type：磁盘命中与刚下完那两腿共用同一张表（以前两腿各一套，同一只文件两次响应头不一样） */
+function modelContentType(subPath) {
+  const ext = path.extname(subPath);
+  return ext === ".json" ? "application/json"
+    : ext === ".onnx" ? "application/octet-stream"
+    : ext === ".txt" || ext === ".proto" ? "text/plain"
+    : "application/octet-stream";
+}
+
+/** 502 那句里的时间数：不足一分钟就说秒（拿分钟除 3 秒的 env 会拼出「最长等 0 分钟」那种梦话） */
+function gateMs(ms) {
+  return ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} 秒` : `${Math.round(ms / 60_000)} 分钟`;
+}
+
 // GET /api/rag/model-proxy/{*path} — proxy model file from mirror
 // 白名单与缓存路径判据在 server/lib/model-paths.mjs（有用例钉着，见那边注释）
 
@@ -351,82 +393,84 @@ router.get("/model-proxy/{*path}", rateLimit(10), async (req, res) => {
     }
     if (fs.existsSync(cachePath)) {
       console.log(`[model-proxy] cache hit: ${toCachePath(subPath)}`);
-      const data = fs.readFileSync(cachePath);
-      const ext = path.extname(subPath);
-      const contentType = ext === ".json" ? "application/json"
-        : ext === ".onnx" ? "application/octet-stream"
-        : ext === ".txt" || ext === ".proto" ? "text/plain"
-        : "application/octet-stream";
-      res.setHeader("Content-Type", contentType);
-      res.setHeader("Content-Length", data.length);
+      // 从磁盘**流着交**出去，不再 readFileSync 整只进内存（那只 onnx 是 22.9MB，
+      // 几台设备同时开机就是几份；这一腿与回源那一腿同一条病，#354 乙一起收）
+      res.setHeader("Content-Type", modelContentType(subPath));
+      res.setHeader("Content-Length", String(fs.statSync(cachePath).size));
       // 不设 Access-Control-Allow-Origin：交给 index.js 的 cors() 白名单统一决定，
       // 手写 "*" 会覆盖白名单且与 credentials:true 互斥
       res.setHeader("Cache-Control", "no-cache");
-      return res.send(data);
+      try {
+        await pipeline(fs.createReadStream(cachePath), res);
+      } catch (e) {
+        console.warn(`[model-proxy] 交付中断（客户端走了；缓存那一份完好）: ${e?.message ?? e}`);
+      }
+      return;
     }
 
     // 依次尝试镜像源下载：磁盘缓存未命中 → 配置/环境变量 → hf-mirror → HuggingFace
     let lastError = null;
     for (const mirrorHost of getMirrorHosts()) {
       const targetUrl = `${mirrorHost}${subPath}`;
+      const dir = path.dirname(cachePath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      // tmp 名带随机后缀：并发下载同一文件时固定 tmp 名会交叉写
+      const tmpPath = `${cachePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const cap = new AbortController();
+      // 总长那一刀要留一行日志：502 的 `detail` 只剩"This operation was aborted"那种话，
+      // 没人看得懂是撞了顶还是被对端拖着——现场那行得说清是哪一道闸动的手
+      const capTimer = setTimeout(() => {
+        console.warn(`[model-proxy] 撞上总长上限 ${MODEL_DOWNLOAD_MAX_MS / 1000}s，掐掉这一发: ${targetUrl}`);
+        cap.abort();
+      }, MODEL_DOWNLOAD_MAX_MS);
+      let committed = true;
       try {
-        console.log(`[model-proxy] fetching: ${targetUrl}`);
-        const response = await fetch(targetUrl, {
-          headers: { "User-Agent": "ai-novel-reader" },
-          redirect: "follow",
-          signal: AbortSignal.timeout(120_000), // 2min timeout for large model downloads
-        });
-
-        if (!response.ok) {
-          lastError = `upstream ${response.status} from ${mirrorHost}`;
-          console.warn(`[model-proxy] ${mirrorHost} 返回 ${response.status}，尝试下一镜像`);
-          continue;
+        // `minSize` 给 1 不给 1024：这一族里 700 字节的 config.json 与 22.9MB 的 onnx 走同一只手，
+        // 那个体积下限是 TTS 那只 zip 的事，套到这里会当场误杀小文件
+        await modelDownloader(targetUrl, tmpPath, 1, undefined, { signal: cap.signal });
+        try {
+          fs.renameSync(tmpPath, cachePath);
+        } catch (e) {
+          // 另一发正在把 cachePath 那一份往外交时，Windows 上 rename 到被占用的目标会失败。
+          // 字节已经收全，所以这一发照常交付（从自己的 tmp 读），只是这一份没进缓存、下一发还得下一遍。
+          committed = false;
+          console.warn(`[model-proxy] 缓存落位失败（这一发照样交，下一发可能重下一遍）: ${e?.message ?? e}`);
         }
-
-        // 成功：流式返回 + 写入磁盘缓存
-        const contentType = response.headers.get("content-type") || "application/octet-stream";
-        const contentLength = response.headers.get("content-length");
-        res.setHeader("Content-Type", contentType);
-        if (contentLength) res.setHeader("Content-Length", contentLength);
-        // Access-Control-Allow-Origin 由 index.js 的 cors() 白名单负责，此处不覆盖
-        res.setHeader("Cache-Control", "no-cache");
-
-        const buffer = Buffer.from(await response.arrayBuffer());
-        res.send(buffer);
-
-        // Cache to disk with normalized path (async, don't block response)
-        // 先写临时文件再 rename 原子替换：直接写目标文件时，并发请求会在写入
-        // 中途命中 existsSync 读到半截文件；写盘中断留下的截断文件还会永久
-        // 毒化该模型的磁盘缓存（无校验、无自愈）。
-        // tmp 名带随机后缀：并发下载同一文件时固定 tmp 名仍会交叉写
-        const dir = path.dirname(cachePath);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        const tmpPath = `${cachePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        fs.writeFile(tmpPath, buffer, (err) => {
-          if (err) {
-            console.warn(`[model-proxy] cache write failed: ${err.message}`);
-            try { fs.unlinkSync(tmpPath); } catch {}
-            return;
-          }
-          try {
-            fs.renameSync(tmpPath, cachePath);
-            console.log(`[model-proxy] cached: ${toCachePath(subPath)} (${(buffer.length / 1024 / 1024).toFixed(1)} MB)`);
-          } catch (e) {
-            console.warn(`[model-proxy] cache rename failed: ${e.message}`);
-            try { fs.unlinkSync(tmpPath); } catch {}
-          }
-        });
-        return;
       } catch (e) {
-        lastError = `${mirrorHost}: ${e.message}`;
-        console.warn(`[model-proxy] ${mirrorHost} 请求失败，尝试下一镜像: ${e.message}`);
+        lastError = `${mirrorHost}: ${e?.message ?? e}`;
+        console.warn(`[model-proxy] ${mirrorHost} 这一发没成，尝试下一镜像: ${e?.message ?? e}`);
+        try { fs.unlinkSync(tmpPath); } catch { /* 下载器已经删掉了，或压根没建出来 */ }
+        continue;
+      } finally {
+        clearTimeout(capTimer);
       }
+
+      // 落住了才交给浏览器：客户端拿到的永远是整份（半途断流时那一发根本不会走到这一步），
+      // 与旧的"先 send 再异步写盘"比，少了"200 交出去而缓存里躺着半截文件"那一形
+      const servedPath = committed ? cachePath : tmpPath;
+      const size = fs.statSync(servedPath).size;
+      res.setHeader("Content-Type", modelContentType(subPath));
+      res.setHeader("Content-Length", String(size));
+      // Access-Control-Allow-Origin 由 index.js 的 cors() 白名单负责，此处不覆盖
+      res.setHeader("Cache-Control", "no-cache");
+      try {
+        await pipeline(fs.createReadStream(servedPath), res);
+        console.log(committed
+          ? `[model-proxy] cached: ${toCachePath(subPath)} (${(size / 1024 / 1024).toFixed(1)} MB)`
+          : `[model-proxy] 交付 ${(size / 1024 / 1024).toFixed(1)} MB（缓存那份没落位，下次还得下一遍）`);
+      } catch (e) {
+        console.warn(`[model-proxy] 交付中断（客户端走了；缓存那一份完好）: ${e?.message ?? e}`);
+      }
+      if (!committed) { try { fs.unlinkSync(tmpPath); } catch { /* 自己那只读流还没关 */ } }
+      return;
     }
     console.error(`[model-proxy] 所有镜像均失败: ${lastError}`);
     // 话术（#354 丙）：这句以前原样把 `fetch failed` 甩给用户看，而那三个字谁也不知道下一步做什么。
     // 原始证据不丢——挪进 `detail`，日志与管理页读它；`error` 只说"哪种不通＋再点一次会怎样"。
+    // 那两个时间数从闸门常量拼出来，不写死：乙之后闸变成"多久没收到字节"，硬编码的旧那句
+    // （"慢网下一只模型要两分钟以上"）会把人往错的方向支——现在慢本身不是理由，停手才是。
     return res.status(502).json({
-      error: "模型没下载下来：这台后端连不上那几个下载站，或连上了却下不动（慢网下一只模型要两分钟以上）。再点一次「构建」会重试；一直不通就换个网络，或在管理页面把镜像地址换成能通的站。",
+      error: `模型没下载下来：这台后端连不上那几个下载站，或连上了却下不动（${gateMs(MODEL_DOWNLOAD_IDLE_MS)}收不到字节就换下一站，一趟最长等 ${gateMs(MODEL_DOWNLOAD_MAX_MS)}）。再点一次「构建」会重试；一直不通就换个网络，或在管理页面把镜像地址换成能通的站。`,
       detail: lastError,
     });
   } catch (e) {

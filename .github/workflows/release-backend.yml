@@ -95,7 +95,7 @@ jobs:
             test-results/
           retention-days: 7
 
-      - name: Server probes (备份恢复 / 地图迁移 / 重传不删库 / 同步会话 / RAG 指纹 / 代理流式 / 后端启动)
+      - name: Server probes (备份恢复 / 地图迁移 / 重传不删库 / 同步会话 / RAG 指纹 / 代理流式 / 后端启动 / 模型回源时间闸)
         run: |
           npm run probe:backup
           npm run probe:maps
@@ -104,6 +104,7 @@ jobs:
           npm run probe:rag
           npm run probe:proxy
           npm run probe:boot
+          npm run probe:model
 
       - name: Package backend (light)
         shell: pwsh

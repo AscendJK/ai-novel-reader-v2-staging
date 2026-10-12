@@ -67,6 +67,9 @@ jobs:
       - name: Server boot probe (真实拉起后端 + HTTP 校验)
         run: npm run probe:boot
 
+      - name: 模型回源时间闸探针 (假镜像四腿：不回话/喂半截/慢慢给 32MB/一滴一滴喂；空闲闸与总长硬顶各咬一头)
+        run: npm run probe:model
+
       - name: Build
         run: npm run build
 

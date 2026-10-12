@@ -404,6 +404,7 @@ Supports **any Transformers.js-compatible ONNX embedding model** for semantic re
 - **Binary vector transfer**: Server returns Float32Array binary data directly, client loads with zero-copy, no JSON parsing needed
 - Built index downloads to browser IndexedDB cache
 - Automatically falls back to TF-IDF if embedding engine is not ready
+- **Two time gates on slow connections**: a mirror that delivers **no bytes for 30 seconds straight** is swapped for the next one (order: mirror configured on the admin page → `HF_MIRROR` env → hf-mirror.com → huggingface.co), and a download that never makes progress is given up on after **10 minutes** at most. The gate measures "how long since the last byte", not "how long the whole request has run" — so a 26 MB model trickling in on a slow line **does finish**, instead of being cut off by a fixed 2-minute cap. When it does fail, the message now says whether the sites were unreachable or reachable-but-not-delivering, with the raw evidence kept in the backend log and on the admin page; if it keeps failing, switch networks or point the mirror address at one that works
 - Settings page allows switching engines and adjusting cache limits
 - Settings page allows adjusting RAG retrieval count
 

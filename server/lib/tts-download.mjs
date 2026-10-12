@@ -6,6 +6,10 @@
  *    整条下载通道（全服务器共享同一个 promise）就卡死到进程重启；
  *  - 失败后不删残缺文件，下一次 `minSize` 校验会把半截包当成有效缓存放行。
  * 所以要能"观察到掐断与清理"，fetch / fs / 两段超时都可注入。默认值与抽出前一致。
+ *
+ * 09-27 抽出时只有 TTS 一个调用点；现在嵌入模型的镜像回源（`/api/rag/model-proxy`）也走这一只
+ * （#354 乙：那条腿上原来挂的是 120 秒**绝对**超时＋整只进内存，慢网下一发都落不了地）。
+ * 日志前缀因此跟着调用点走（`tag`），两腿的现场不能在日志里混成一格。
  */
 import defaultFs from "node:fs";
 
@@ -16,13 +20,14 @@ export function createDownloader(options = {}) {
     headerTimeoutMs = 300000,   // 响应头超时：5 分钟
     stallMs = 60000,            // 响应体空闲看门狗：60 秒没有新字节就掐
     logger = console,
+    tag = "[tts-proxy]",
   } = options;
 
   /**
    * 从 URL 下载文件（流式写入磁盘，带超时、大小校验、进度回调）
    */
   return async function downloadFile(url, destPath, minSize = 1024, onProgress, { signal } = {}) {
-    logger.log(`[tts-proxy] 下载: ${url}`);
+    logger.log(`${tag} 下载: ${url}`);
     const controller = new AbortController();
     // 响应头超时；拿到响应头后清除，改用响应体"空闲看门狗"
     const timeout = setTimeout(() => controller.abort(), headerTimeoutMs);
@@ -65,7 +70,7 @@ export function createDownloader(options = {}) {
       const armBodyWatchdog = () => {
         if (bodyWatchdog) clearTimeout(bodyWatchdog);
         bodyWatchdog = setTimeout(() => {
-          logger.error(`[tts-proxy] 下载停滞超过 ${stallMs / 1000}s，中断: ${url}`);
+          logger.error(`${tag} 下载停滞超过 ${stallMs / 1000}s，中断: ${url}`);
           controller.abort();
         }, stallMs);
       };
@@ -106,6 +111,6 @@ export function createDownloader(options = {}) {
     if (received < minSize) {
       throw new Error(`下载的文件太小 (${received} 字节)，可能不是有效文件`);
     }
-    logger.log(`[tts-proxy] 已下载: ${(received / 1024 / 1024).toFixed(1)} MB`);
+    logger.log(`${tag} 已下载: ${(received / 1024 / 1024).toFixed(1)} MB`);
   };
 }
