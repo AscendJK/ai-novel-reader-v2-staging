@@ -312,6 +312,37 @@ const objectWrites = (cloud: CloudStub) =>
 const rowWrites = (cloud: CloudStub) =>
   cloud.hits().filter((h) => h.method !== "GET" && h.path.includes("/rest/v1/"));
 const deletes = (cloud: CloudStub) => cloud.hits().filter((h) => h.method === "DELETE");
+/**
+ * 打向**池子那两份**的 DELETE（`cloud_books` 那一行＋桶里那只对象）。㊀-C 之后 App 允许对自己那几格
+ * 发 DELETE，所以"零 DELETE"这句换成了"零打向池子的 DELETE"——这一枚就是那条改窄后的靶子。
+ */
+const poolDeletes = (cloud: CloudStub) =>
+  deletes(cloud).filter((h) => h.path.includes("/rest/v1/cloud_books") || h.path.includes("/storage/v1/"));
+/**
+ * 从库里读书架那几行的**本机事实**（`id`／`title`／`contentHash`）。
+ * 按屏幕上的书名数"几本"会数错（云端名单那一枚同名标题也带书名，坑 208），
+ * 而这三格判据要的是指纹本身——那一枚只存在库里，所以读库这一层，不读界面。
+ */
+async function shelfRows(page: Page): Promise<{ id: string; title: string; contentHash: string }[]> {
+  const rows = await page.evaluate((u) => new Promise((resolve) => {
+    const req = indexedDB.open(`ai-novel-reader-${u}`);
+    // 每一条回调都要能落定：`evaluate` 只搬源码不搬闭包，接不住 err 的那一支会把 promise 挂死，
+    // 我最后只会看见自己那句"超时"（坑 205）
+    req.onerror = () => resolve([]);
+    req.onsuccess = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("novels")) { db.close(); resolve([]); return; }
+      const tx = db.transaction("novels", "readonly");
+      const all = tx.objectStore("novels").getAll();
+      all.onsuccess = () => { db.close(); resolve(all.result as Record<string, unknown>[]); };
+      all.onerror = () => { db.close(); resolve([]); };
+      tx.onerror = () => { db.close(); resolve([]); };
+    };
+  }), USER);
+  return (rows as Record<string, unknown>[]).map((r) => ({
+    id: String(r.id ?? ""), title: String(r.title ?? ""), contentHash: String(r.contentHash ?? ""),
+  }));
+}
 const pendingLine = (page: Page) => page.locator("[data-cloud-pending]");
 
 test.describe("写腿：上架不等云端（㉔-A）", () => {
@@ -412,13 +443,18 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
   });
 
   /**
-   * 2026-10-09 ㉝：这一条**原来判的是那颗「从云端删除」**（单独动作＋一次确认＋先删对象后删行）。
-   * 那一族手已经从产品代码里撤掉了——云端那一池是全家共用的，从 App 删它会把别人书架上的一本一起打掉。
-   * 判一个不存在的动作不叫判据，所以这一条改判**它不存在**：界面上只许有三类动作，
-   * 而且从登录、列目录、取回到删本机这一整条旅程，`DELETE` 一发都不许出现在假云那边。
+   * 2026-10-09 ㉝ 立的是"整条旅程一发 DELETE 都不许出去"。**㊀-C 之后这句不再成立，也不该成立**：
+   * 删掉一本书之后，云上属于我的那五类各有一格，而㊀-A 说"除了池子里那本原文，都以这台为准"，
+   * 所以那句话得由书架替这台说（BC13B 判那一发真出去、BC13C 判空书架那一趟拦住它）。
+   * 于是这一条换成钉**射程**：池子那两份（`cloud_books` 那一行＋桶里那只对象）**永远零 DELETE**（㉝／㊀-E），
+   * 因为删它会打掉别人书架上那本"以后还能取回"；界面上也**不许长出那颗手**（没有『删云端』那颗按钮）。
+   *
+   * 对照臂在同一段的 BC13B：那条真打出一发 `DELETE` 到 `cloud_data`，说明这一档的读手是活的
+   * ——不然"零 DELETE"可能只是我没数到（坑账 115／134）。
+   *
    * 红的方式：把删除手加回 `client.ts` 并在卡片上挂一颗按钮 → 下面两句同时红。
    */
-  test("BC13：App 里没有通往「删云端那一份」的入口，整条旅程一发 DELETE 都不许出去（㉝）", async ({ page }) => {
+  test("BC13：界面上没有「删云端那一份」那颗手，整条旅程对池子那两份零 DELETE（㉝／㊀-E）", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
     await openOnline(page);
     await signInCloudAndBack(page, cloud);
@@ -447,10 +483,89 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
     // 书架上那本没了 ⇒ 云端那张卡的出口又回来了，这一侧也照样不许有删除动作
     await assertNoDeleteAffordance();
 
-    expect(deletes(cloud), "㉝＋㉗-A：删本机与取回都不该让 DELETE 出门，池子里那一本删只归管理页").toHaveLength(0);
+    // ㊀-C 之后"这一趟有没有 DELETE 出门"不再是判据，**打在哪一张表**才是
+    expect(poolDeletes(cloud), "㉝／㊀-E：取回与删本机都不许碰池子那两份，那一发只归管理页").toHaveLength(0);
     await scanBtn(page).click();
     await expect(cloudTitle(page, CLOUD_TITLE)).toBeVisible();
-    expect(deletes(cloud)).toHaveLength(0);
+    expect(poolDeletes(cloud)).toHaveLength(0);
+  });
+
+  /**
+   * BC13B：㊀-C 那一发在浏览器层（**挂点判据**）。jsdom 那一档判的是这只编排手本身，
+   * 这一条判的是"点了『读取云端书库』之后那句话真上了屏幕、那一发真打在 `cloud_data` 上"。
+   *
+   * 在册那一本的格用**它自己库里记的那枚指纹**摆（不硬编码 `cb1`）：取回那条路到底把哪一枚写进本机那行，
+   * 是这一条要一起量出来的事实，不是我该猜的前提——写错的那一版会让空书架／没指纹那两道护栏误红。
+   */
+  test("BC13B：删掉的那本，云上属于我的那一格按「读取云端书库」自动摘掉，回执要说出来（㊀-C）", async ({ page }) => {
+    const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    // 本机导一本"这台要留着"的：书架不能空着，空着那一趟走的是 BC13C 那道护栏
+    await importFiles(page, [txtFile("在册的那本.txt", miniNovel("在册的那本"))]);
+    await expect(shelfTitle(page, "在册的那本")).toBeVisible();
+    // 云端那一栏的名单是组件里的 `useState`：没点『读取云端书库』就没有那张卡，`pullBtn` 压根不存在（坑 215）
+    await scanBtn(page).click();
+    await pullBtn(page).click();
+    await expect(shelfTitle(page, CLOUD_TITLE)).toBeVisible();
+
+    const rows = await shelfRows(page);
+    expect(rows.length, "书架上应该有两本（一台导的一本云上取回的）").toBe(2);
+    // 取回那一本到底记没记指纹：没记就撞在 `unhashed_shelf` 那道护栏上，这一条要红给我看，不许静默跳过
+    for (const r of rows) expect(r.contentHash, `《${r.title}》本机那行没有内容指纹 ⇒ 这一趟压根不会对账`).toBeTruthy();
+    const keepHash = rows.find((r) => r.title === "在册的那本")!.contentHash;
+    const goneHash = rows.find((r) => r.title === CLOUD_TITLE)!.contentHash;
+    expect(keepHash, "两本记了同一枚指纹：样本没分开，这一条判不出射程").not.toBe(goneHash);
+
+    cloud.cloud.putData({ kind: "notes", key: keepHash, json: { v: 1, items: [] } });
+    cloud.cloud.putData({ kind: "notes", key: goneHash, json: { v: 1, items: [] } });
+
+    // 点名删**那一本**：同名标题在「云端书库」那一栏还挂着一份（坑 208），所以只许在书架那个 grid 里找卡片
+    page.once("dialog", (d) => void d.accept());
+    await page
+      .locator(`xpath=//h2[contains(., "我的书架")]/following::div[contains(@class, "grid")][1]/div[.//h3[contains(., "《${CLOUD_TITLE}》")]]`)
+      .locator('[title="删除此书"]')
+      .click();
+    await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
+    await expect(shelfTitle(page, "在册的那本")).toBeVisible();
+
+    await scanBtn(page).click();
+    // 回执那句要上屏幕（`data-cloud-notice`）：只记在控制台等于读者看不见
+    await expect(page.locator("[data-cloud-notice]")).toContainText("云上摘掉 1 格（笔记 1）", { timeout: 20_000 });
+    const dataDeletes = deletes(cloud).filter((h) => h.path.includes("/rest/v1/cloud_data"));
+    expect(dataDeletes, "摘格那一发要真出门，且只打 `cloud_data`").toHaveLength(1);
+    expect(decodeURIComponent(dataDeletes[0].url)).toContain(`key=in.(${goneHash})`);
+    expect(poolDeletes(cloud), "同一趟里池子那两份不许被碰").toHaveLength(0);
+    // 换到"能看见那张表的那一面"重列：在册那一本的那格一个字不动（坑 81／86：别信我这一发的返回值）
+    const left = cloud.cloud.dataRows().filter((r) => r.kind === "notes").map((r) => r.key);
+    expect(left).toEqual([keepHash]);
+  });
+
+  /**
+   * BC13C：**空书架那道护栏在浏览器层的后果**（㊀-C 的固有代价，制作人要知道的那一格）。
+   * 删掉最后一本之后，这台报上去的是一份空清单，那一趟**不对账**——云上那几格留着，
+   * 而界面上那句话要说清为什么没对（不然是"以这台为准"却悄悄没动）。
+   */
+  test("BC13C：书架空了 ⇒ 这一趟不对账，那一格留着，那句话要讲清（㊀-C 的护栏）", async ({ page }) => {
+    const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await scanBtn(page).click();
+    await pullBtn(page).click();
+    await expect(shelfTitle(page, CLOUD_TITLE)).toBeVisible();
+    const rows = await shelfRows(page);
+    expect(rows.length).toBe(1);
+    const goneHash = rows[0].contentHash;
+    cloud.cloud.putData({ kind: "notes", key: goneHash, json: { v: 1, items: [] } });
+
+    page.once("dialog", (d) => void d.accept());
+    await page.getByTitle("删除此书", { exact: true }).click();
+    await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
+
+    await scanBtn(page).click();
+    await expect(page.locator("[data-cloud-notice]")).toContainText("这台书架是空的", { timeout: 20_000 });
+    expect(deletes(cloud), "空书架那一趟连一发 DELETE 都不许出门").toHaveLength(0);
+    expect(cloud.cloud.dataRows().filter((r) => r.kind === "notes").map((r) => r.key)).toEqual([goneHash]);
   });
 
   /**

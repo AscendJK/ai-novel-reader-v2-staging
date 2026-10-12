@@ -646,6 +646,62 @@ export async function listCloudData(
 }
 
 /**
+ * 删掉**自己名下**某一类的若干格（口径 ㊀-C，制作人 2026-10-12 深夜拍「比对取代送达」）。
+ *
+ * 一格＝一本一类（`cloud_data` 主键 `(owner_id,kind,key)`，按书的五类 `key` 就是那本书的字节指纹，
+ * `server/cloud-schema.sql:93-103`）⇒ 这一发正好等于"把这一本在这一类上的那一格摘掉"。
+ * 策略层本来就允许本人删自己那格（`cloud-schema.sql:128-130`），**池子那两份不在这只手的射程里**（㉝／㊀-D）。
+ *
+ * 这是整个云端层唯一会发 `DELETE` 的一只手：URL 只由 `restUrl(baseUrl, CLOUD_TABLE_DATA, …)` 拼，
+ * 静态判据（`__tests__/cloud-no-user-facing-delete.test.ts`）就按"这一族里除了这一只谁都不许有 DELETE，
+ * 且这一只不许指向 `cloud_books`／`/storage/v1`"扫。
+ *
+ * `Prefer: return=representation` 把被删的行要回来：真云上"删别人那格"回的是 `200 []`（0 行，10-09 傍晚量过），
+ * 所以 2xx 不等于删动了——落没落住由调用方数拿回来的行（坑 81／217）。
+ * @returns 云端**回出来的**那些行（= 确实被删掉的自己那几格）
+ */
+export async function dropCloudCells(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  kind: CloudDataKind,
+  keys: string[],
+  deps: WriteDeps = {},
+): Promise<CloudDataRow[]> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  if (!session?.accessToken) throw new CloudError("not_signed_in", 0, "");
+  if (keys.length === 0) return [];
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+  const deleted: CloudDataRow[] = [];
+  // 键是 64 字符的指纹，一次全塞进查询串会顶到网关上限；20 枚一组＝退仓那一趟最多两发
+  for (let i = 0; i < keys.length; i += 20) {
+    const chunk = keys.slice(i, i + 20);
+    const query = `kind=eq.${encodeURIComponent(kind)}&key=in.(${chunk.map((k) => encodeURIComponent(k)).join(",")})`;
+    let res: Response;
+    try {
+      res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_DATA, query), {
+        method: "DELETE",
+        headers: cloudHeaders(cfg, session, { Prefer: "return=representation" }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+    }
+    const text = await res.text().catch(() => "");
+    if (!res.ok) throw new CloudError(classifyDataResponse(res.status, text, true), res.status, text);
+    let rows: unknown;
+    try {
+      rows = JSON.parse(text || "[]");
+    } catch {
+      throw new CloudError("server", res.status, text);
+    }
+    if (Array.isArray(rows)) deleted.push(...(rows as CloudDataRow[]));
+  }
+  return deleted;
+}
+
+/**
  * 那张表的红要说准是**哪张表**：`classifyCloudResponse` 那几句原话引的是 `cloud_books`，
  * 拿它去报 `cloud_data` 的缺表会把人支去建书那张表。所以只在这一双手里换帽子，判定本身还是原来那套。
  */

@@ -87,6 +87,12 @@ export interface FakeCloudOptions {
   dataWriteForbidden?: boolean;
   /** 回 200 但正文是空数组＝那一行根本没落住（坑 85 那一形） */
   dataWriteEmpty?: boolean;
+  /**
+   * 摘格那一发回 `200 []` 而**行还留着**（㊀-C 判"落没落住"那条的靶子）。
+   * 真云上这一形不是编的：跨账号删那一格回的就是 `200 []`（10-09 傍晚量到），而策略半配／触发器
+   * 挡道时"2xx 但 0 行"是同一副面孔。没有这一枚旋钮，`asked > dropped` 那一句就只靠自觉（坑 175）。
+   */
+  dataDeleteEmpty?: boolean;
 }
 
 export interface FakeCloudCall {
@@ -265,16 +271,17 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
     const deniedByPolicy = (): Response =>
       json(403, { code: "42501", message: `new row violates row-level security policy for table "cloud_books"` });
 
-    // 2026-10-09 口径 ㉝：App 这一侧**一根手指都不许碰池子里的删除**，所以假云不再演"删成功了"，
-    // 而是一律明拒（原来那两支"演删除"的分支已经删掉）。为什么不干脆删掉了事、让 DELETE 掉进默认分支：
-    // 那样桩会拿"读到 200＋一堆字节"回它，谁把删除手加回来只看见一个像成功的回执，
-    // "App 里没人发 DELETE"那两条判据（e2e 的 BC13＋静态那条）就少了牙。
-    // 管理页那一档要真演删除，用的是另一只桩（`e2e/serve-admin.mjs`），不受这一条影响。
-    if (method === "DELETE") {
+    // ㉝ **改窄**（㊀-C，制作人 2026-10-12 深夜拍「比对取代送达」＋10-12 夜半「开始云批次」）：
+    // App 这一侧现在**只许**删自己名下那些小格（`cloud_data`，下面那一支真演删除）；
+    // 池子里那本原文（`cloud_books` 那一行＋桶里那只对象）还是**一律明拒**——删它会把别人书架上那本
+    // "以后还能取回"一起打掉，那一发只归管理页（管理页那一档用的是另一只桩 `e2e/serve-admin.mjs`）。
+    // 不许让它悄悄掉进默认分支：桩会拿"200＋一堆字节"回它，谁把池子那只手加回来就只看见一个像成功的回执
+    // （坑 93／115——这一条从 10-09 立那天起就是这个理由，只是射程按 ㊀ 换了）。
+    if (method === "DELETE" && !path.includes("/rest/v1/cloud_data")) {
       return json(400, {
         statusCode: "405",
         error: "MethodNotAllowed",
-        message: "假云拒绝 DELETE：云端那一池是全家共用的，删只归管理页（口径 ㉝）",
+        message: "假云拒绝 DELETE：云端那一池是全家共用的，删只归管理页（口径 ㉝／㊀-C）",
         code: "MethodNotAllowedByFake",
       });
     }
@@ -377,18 +384,39 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
       }
       const who = dataToken.sub;
       const params = new URL(url).searchParams;
-      const eqParam = (name: string): string | null => {
+      /** 这一列要哪些值：`eq.X` 与 `in.(a,b)`（㊀-C 那一发按指纹清单删自己那几格，用的就是 `in.`） */
+      const wanted = (name: string): ((v: string) => boolean) | null => {
         const raw = params.get(name);
         if (!raw) return null;
-        return /^eq\.(.+)$/i.exec(raw)?.[1] ?? raw;
+        const eqMatch = /^eq\.(.+)$/i.exec(raw);
+        if (eqMatch) return (v) => v === eqMatch[1];
+        const inMatch = /^in\.\((.*)\)$/i.exec(raw);
+        if (inMatch) {
+          const set = new Set(inMatch[1].split(",").map((s) => decodeURIComponent(s.trim().replace(/^"|"$/g, ""))));
+          return (v) => set.has(v);
+        }
+        return (v) => v === raw;
       };
-      const wantKind = eqParam("kind");
-      const wantKey = eqParam("key");
+      const wantKind = wanted("kind");
+      const wantKey = wanted("key");
       const hideDeleted = (params.get("deleted") ?? "").toLowerCase() === "is.false";
       const matches = (r: FakeDataRow) =>
-        r.owner_id === who && (!wantKind || r.kind === wantKind) && (!wantKey || r.key === wantKey) && (!hideDeleted || !r.deleted);
+        r.owner_id === who && (!wantKind || wantKind(r.kind)) && (!wantKey || wantKey(r.key)) && (!hideDeleted || !r.deleted);
 
       if (method === "GET") return json(200, data.filter(matches));
+
+      if (method === "DELETE") {
+        if (live.dataWriteForbidden) {
+          return json(403, { code: "42501", details: null, hint: null, message: 'new row violates row-level security policy for table "cloud_data"' });
+        }
+        // `matches` 里那条 `owner_id === who` 就是 delete 策略的样子：**别人那格压根不进射程**，
+        // 真要删别人的 ⇒ 回 `200 []`（0 行），与 10-09 傍晚在他真云量到的那一臂同一形状。
+        // 回Representation：把被删的行原样交回去，调用方按行数判"落没落住"（坑 81／217）。
+        const gone = data.filter(matches);
+        if (live.dataDeleteEmpty) return json(200, []); // 2xx 而 0 行、行还留着：那一发压根没落地
+        data = data.filter((r) => !matches(r));
+        return json(200, gone);
+      }
 
       if (method === "POST") {
         if (live.dataWriteForbidden) {

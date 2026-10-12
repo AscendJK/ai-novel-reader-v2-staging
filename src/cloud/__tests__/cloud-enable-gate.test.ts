@@ -35,7 +35,7 @@ const SRC = path.resolve(__dirname, "../..");
  * 期末（偏好）照同一形状再补两支：第三只门轴 `useCloudPrefsSync.ts` 里那一处 `schedulePrefsPush`，
  * 与书架那一发的 `pullCloudPrefs`。`flushPrefsPush` 与 `restoreSupersededPrefs` 不在册，理由同三期那两句。
  */
-const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress|pushNovelProgress|scheduleCellPush|pullCloudCells|scheduleStackPush|pullCloudStacks|schedulePrefsPush|pullCloudPrefs)\s*\(/;
+const OUTBOUND = /(listCloudBooks|fetchCloudObject|probeCloud|signInCloud|pushBookToCloud|flushCloudPending|scheduleProgressPush|pullCloudProgress|pushNovelProgress|scheduleCellPush|pullCloudCells|scheduleStackPush|pullCloudStacks|schedulePrefsPush|pullCloudPrefs|reconcileCloudShelf)\s*\(/;
 const GATE = /enabled\s*!==\s*true|enabled\s*===\s*true/;
 /** 闸只认**本函数的上半段**：往前找到最近的一行函数起手（`function …`／`const x = (…) =>`），在那一段里找闸 */
 const FUNC_START = /^\s*(export\s+)?(async\s+)?function\s|^\s*const\s+\w+\s*=\s*(async\s*)?\(/;
@@ -88,10 +88,14 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
     // 三期（地图／图谱整叠）再 +3 → **15**：另一扇门轴里那一处 `scheduleStackPush`，加书架那两发 `pullCloudStacks`（地图、图谱各一发）。
     // 期末（偏好）再 +2 → **17**：第三只门轴 `useCloudPrefsSync.ts` 里那一处 `schedulePrefsPush`，加书架那一发 `pullCloudPrefs`。
     // （这一层只有**一格**要取回，不像二期三期按书／按两类各一发。）
+    // 退仓 ㊀-C（云端对账）再 +1 → **18**：书架那一发的 `reconcileCloudShelf`。它是新写的出网点，
+    // 而且是这一族里**唯一会删东西**的那一个，漏闸的症状是"开关关着也往云上发 DELETE"，比多读一发贵。
+    // （`dropCloudCells` 本身不在册：它在 `src/cloud/client.ts` 里，而扫描面故意跳过 `src/cloud`——
+    //  那一层的闸由"每个编排出口自己开一道"钉，`reconcile.ts` 里那只私有 `openGate` 就是那一道的实体。）
     // 六个组件调用点**不在这 15 里**，这是设计好的：它们调的是 `scheduleCellPushGated`／`scheduleStackPushGated`，
     // 正则按名字扫不到它（名字后面跟的是 `Gated(`），那一格的闸在门轴函数体内两行处——
     // "绕过门轴自己 import 发射手"由下面那条名单钉，不是没判。
-    expect(checked).toBeGreaterThanOrEqual(17);
+    expect(checked).toBeGreaterThanOrEqual(18);
   });
 
   it("没有一处云端请求出口漏了闸", () => {
@@ -124,7 +128,7 @@ describe("四层的写腿门轴各自一只（`cell.ts`／`stack.ts`／`prefs.ts
   const hits: string[] = [];
   for (const file of walk(SRC)) {
     const text = readFileSync(file, "utf8");
-    if (/from\s+"@\/cloud\/(cell|progress|stack|prefs)"/.test(text)) hits.push(path.relative(SRC, file).replace(/\\/g, "/"));
+    if (/from\s+"@\/cloud\/(cell|progress|stack|prefs|reconcile)"/.test(text)) hits.push(path.relative(SRC, file).replace(/\\/g, "/"));
   }
 
   it("确有 import 处（命中 0 处＝这条判据是空的）", () => {
@@ -132,7 +136,7 @@ describe("四层的写腿门轴各自一只（`cell.ts`／`stack.ts`／`prefs.ts
   });
 
   /** 按**层**各点一次名：只判"名单外有没有多出来的"会漏掉另一头的失效——那一层的 import 全没了它照样绿 */
-  const importersOf = (mod: "cell" | "progress" | "stack" | "prefs") =>
+  const importersOf = (mod: "cell" | "progress" | "stack" | "prefs" | "reconcile") =>
     hits.filter((f) => readFileSync(path.join(SRC, f), "utf8").includes(`from "@/cloud/${mod}"`)).sort();
 
   it("三期那一层的 import 处逐字点名（少一只＝名单没跟上；多一只＝有人绕过门轴）", () => {
@@ -148,6 +152,12 @@ describe("四层的写腿门轴各自一只（`cell.ts`／`stack.ts`／`prefs.ts
       "components/layout/BookSelect.tsx",
       "components/settings/CloudSettings.tsx",
       "hooks/useCloudPrefsSync.ts",
+    ]);
+  });
+
+  it("㊀-C 那一层（云端对账）只有书架一只：多一只＝有人把摘格的手挂到别处去（那一发是 DELETE）", () => {
+    expect(importersOf("reconcile")).toEqual([
+      "components/layout/BookSelect.tsx",
     ]);
   });
 

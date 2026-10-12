@@ -1,15 +1,21 @@
 /**
- * 口径 ㉝（制作人 2026-10-09 拍，文档 §34）：**云端那一池原文是全家共用的**，
- * 从 App 里删它＝把别人书架上的一起打掉，所以池子的删除权只在管理页（admin）那一档；
- * App 里连「取回」以外的第二根手指都不许碰云端。
+ * 口径 ㉝（制作人 2026-10-09 拍，文档 §34）＋㊀-C（制作人 2026-10-12 深夜拍「比对取代送达」）：
+ * **云端那一池原文是全家共用的**，从 App 里删它＝把别人书架上的一起打掉，所以池子的删除权只在管理页（admin）那一档。
+ * ㊀-C 只放开了一格：App 可以摘掉**自己名下**那些按书的小格（`cloud_data`，一格＝一本一类），
+ * 因为㊀-A 说「除了池子里那本原文，都以这台为准」——那一格不属于别人，是这台自己的账。
  *
- * 为什么这一格换静态判据钉源码，而不是只写交互层用例：界面上没有入口的东西，
+ * 所以这一格的射程从「产品代码里零 DELETE」改窄成**「DELETE 只许有一发，且只许指向 `cloud_data`」**。
+ * 两条都还钉得住的原因：那一发在源码里是唯一的一处，射程由它自己拼 URL 那一行决定，
+ * 谁想把池子那两只手加回来（或者把那一发改指向 `cloud_books`／桶），这里当场红。
+ *
+ * 为什么这一格换静态判据按源码扫，而不是只写交互层用例：界面上没有入口的东西，
  * 交互层天生判不到（坑账 93）——把那颗按钮加回去之前，得先有一条会红的刀拦着，
  * 而"没有按钮"这件事只有按源码扫才扫得干净。
  *
  * ⚠ 静态判据最容易绿在"我根本没扫到东西"上，所以每条负向断言旁边都放一条**同引擎的对照臂**
  * （坑账 115）：同一个 walk 必须在 admin 那一页扫到两发 DELETE、在 `src/cloud` 扫到 POST 原语。
- * 对照臂与负向臂共用 `walk()`，一侧扫空了另一侧也扫不到，红会先落在对照臂上。
+ * ㉝ 那几条的对照臂今天多了一条**正向**的：`client.ts` 里那一发 DELETE 必须**恰好扫到一次**——
+ * 扫到 0 次说明我的正则瞎了（那下面几条"零命中"就全不算数），扫到 2 次说明有人加了第二只手。
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -44,6 +50,23 @@ const read = (needle: string) => {
 };
 const allText = productFiles.map((p) => readFileSync(p, "utf8")).join("\n");
 
+/**
+ * 按**函数边界**切出那一段源码（找到起手，一路走到顶格的那个 `}`）。
+ * 不硬顶行数：窗的大小不是语义，硬顶要么把函数尾巴切掉、要么吃进下一个函数（坑账 176）。
+ * 认不出起手就抛——"找不到那只函数"是判据自己瞎了，不许当成"产品里没那一发"绿过去（坑账 184）。
+ */
+function bodyOf(fnName: string, file = "cloud/client.ts"): string {
+  const lines = read(file).split(/\r?\n/);
+  const start = lines.findIndex((l) => new RegExp(`^(export\\s+)?(async\\s+)?function\\s+${fnName}\\b`).test(l));
+  if (start < 0) throw new Error(`${file} 里找不到 function ${fnName}——判据的靶子没了，这一条的红不算数`);
+  let end = lines.length - 1;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^\}/.test(lines[i])) { end = i; break; }
+  }
+  return lines.slice(start, end + 1).join("\n");
+}
+const deleteHitsIn = (src: string) => (src.match(/method:\s*["']DELETE["']/gi) ?? []).length;
+
 describe("App 这一侧没有任何通往「删云端那一份」的手", () => {
   it("对照臂：扫描面活着（同一个 walk 能扫到读腿、写腿与取回锚点）", () => {
     // 这一条红了 = 我扫错了地方，下面几条的"零命中"就全不算数
@@ -53,12 +76,24 @@ describe("App 这一侧没有任何通往「删云端那一份」的手", () => 
     expect(read("components/layout/BookSelect.tsx")).toContain("data-cloud-pull");
   });
 
-  it("产品代码里不许出现发往云端的 DELETE 方法", () => {
+  it("对照臂（正向）：摘自己那几格那一发 DELETE 扫得到，且 URL 只由 `CLOUD_TABLE_DATA` 拼", () => {
+    // 这一条是下面两条负向臂的**眼睛**：扫到 0 次＝函数改名了或我的正则瞎了，
+    // 那时候"别处零命中"全是假的绿（坑账 115——负向判据旁边必须有一条已知能落住的正向臂）。
+    const body = bodyOf("dropCloudCells");
+    expect(deleteHitsIn(body), "㊀-C 放开的就是这一发，它得在").toBe(1);
+    expect(body).toContain("CLOUD_TABLE_DATA");
+    const urls = [...body.matchAll(/restUrl\([^)]*\)/g)].map((m) => m[0]).join("\n");
+    expect(urls, "这一发的 URL 只许指向 `cloud_data`").not.toMatch(/cloud_books|CLOUD_TABLE_BOOKS|storage/i);
+  });
+
+  it("产品代码里的 DELETE 只许有那一发：`client.ts` 之外零只，`client.ts` 之内也只一次", () => {
     const offenders = productFiles
       .filter((p) => rel(p).startsWith("cloud/"))
       .filter((p) => /method:\s*["']DELETE["']/i.test(readFileSync(p, "utf8")))
       .map(rel);
-    expect(offenders, "㉝：池子里那一本删只归管理页（admin），App 里不许有这一发").toEqual([]);
+    expect(offenders.filter((f) => f !== "cloud/client.ts"), "㉝／㊀-C：池子里那一本删只归管理页（admin），App 这一侧除了摘自己名下那几格不许有第二只手").toEqual([]);
+    expect(offenders, "那一只手必须扫得到（扫不到＝我扫错了地方）").toContain("cloud/client.ts");
+    expect(deleteHitsIn(read("cloud/client.ts")), "同一只文件里也不许长出第二发——射程是按 URL 钉的，多一发就多一个可能指错的地方").toBe(1);
   });
 
   it("`deleteCloud*` 这一族名字在整个产品代码里一次都不许出现", () => {

@@ -49,6 +49,7 @@ import { progressPushText, progressPullText, pullCloudProgress, pushNovelProgres
 import { cellPullText, pullCloudCells } from "@/cloud/cell";
 import { pullCloudStacks, stackPullText } from "@/cloud/stack";
 import { prefsPullText, pullCloudPrefs } from "@/cloud/prefs";
+import { reconcileCloudShelf, reconcileCloudShelfText } from "@/cloud/reconcile";
 import { sha256Hex } from "@/cloud/content-hash";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import type { NovelMeta } from "@/parsers/types";
@@ -537,6 +538,15 @@ export function BookSelect() {
       }
       // 一句不剩地并上：这一栏只有 20 秒，说三句会盖掉前一句，所以真没动什么时一个字都不说
       if (receipt.length) setCloudNotice(receipt.join("；"));
+      // ㊀-C 云端对账（口径 ㊀，制作人 2026-10-12 深夜拍「比对取代送达」）：这台书架外那几本，
+      // 云上属于我的那五类各摘掉。排在五发取回**后面**是设计好的——那一几发要先按原样把
+      // 「这台没有那本书」（`orphan`）喊出来，这一发才动手摘；顺序反过来那一句就永远看不见。
+      // 同一条规矩：红了不许把目录那一发盖掉（`reconcileCloudShelfText` 自己会返回空串）。
+      // 也排在上面那句**之后**：这一发要往云上列五趟、再按不在册的格发摘除，
+      // 云上慢的时候该把已经发生的那几句先送到屏幕上，别让读者点了按钮干等一秒。
+      const shelf = await reconcileCloudShelf({}, { cfg: cloudCfg, session: live.session });
+      const shelfText = reconcileCloudShelfText(shelf);
+      if (shelfText) setCloudNotice((prev) => (prev ? `${prev}；${shelfText}` : shelfText));
       setCloudScanned(true);
     } catch (e) {
       const kind = e instanceof CloudError ? e.kind : "server";

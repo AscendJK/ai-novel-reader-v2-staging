@@ -33,8 +33,7 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
    * ⇒ 换设备第一次自动搬书那条形会静默失效（坑 180：换键口径之后要列出"谁在什么时候读它"）。
    */
   const bootLocalUsersRef = useRef<Set<string> | null>(null);
-  if (!bootLocalUsersRef.current) bootLocalUsersRef.current = new Set(getLocalUsers());
-  const bootLocalUsers = bootLocalUsersRef.current;
+  if (bootLocalUsersRef.current == null) bootLocalUsersRef.current = new Set(getLocalUsers());
   const addNovel = useNovelStore((s) => s.addNovel);
   const setSummaries = useSummaryStore((s) => s.setSummaries);
   const syncStarted = useRef(false);
@@ -212,7 +211,7 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       // **甲**（制作人拍「只要甲」）：这台设备**第一次**登这个账号那一趟仍按服务器名单整架自动搬下来，
       //   此后不再自动——换设备第一次不必一本本点，第二次起书架是这台自己决定的。
       // **护栏**：空书架不对账——刚被浏览器清过库的那一趟不许替这台做"全都不要了"的决定。
-      const firstLoginOnThisDevice = !bootLocalUsers.has(username);
+      const firstLoginOnThisDevice = !bootLocalUsersRef.current?.has(username);
       const reconcileMembership = !firstLoginOnThisDevice && localNovels.length > 0;
       // 「在架」有两种长相：本机有同 id 的行，或本机某行与它同一枚字节指纹（认亲那条腿负责把前者并成后者）
       const shelfHashes = new Set(localNovels.map((n) => n.contentHash).filter((h): h is string => !!h));
