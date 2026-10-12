@@ -333,6 +333,10 @@ describe("BookSelect：删除与 join 那两步", () => {
     expect(String(asked.mock.calls[0][0])).toContain("那五样（进度／笔记／摘要／地图／图谱）当场摘掉");
     expect(String(asked.mock.calls[0][0]), "㊁：那一句是替整个账号说的，不是只说这一台").toContain("替你这个账号");
     expect(String(asked.mock.calls[0][0])).toContain("回不来");
+    // 批次 11（话术跟上 ㊁ 的实测形状）：那句还得说清**射程到哪几台**——同一账号别台推上云的那几格一起摘，
+    // 而那几台本机的副本不动、只是那本不再自动搬回去。少这一句，读者会以为"摘的只有这台看得见的那五格"。
+    expect(String(asked.mock.calls[0][0])).toContain("这一句是账号级的");
+    expect(String(asked.mock.calls[0][0])).toContain("不会再自动搬回那些设备");
 
     expect(order, "记账必须发生在请求之前，否则这一发压根没送达就没人知道").toEqual(["enqueue", "leave"]);
     // ㊁ 那本账一行两位：这一本没记内容指纹（旧版那一扇门导的形状）⇒ 云上那半句**不许编一个 key 去打**，
