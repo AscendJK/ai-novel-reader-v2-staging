@@ -10,6 +10,7 @@ import cors from "cors";
 import path from "node:path";
 import fs from "node:fs";
 import https from "node:https";
+import dns from "node:dns";
 import { fileURLToPath } from "node:url";
 import { checkpointWAL, createBackup, cleanupDeletedRecords, getBackupConfig, isRestoringBackup } from "./database.js";
 import { novelsRouter, ragRouter, syncRouter, proxyRouter, versionRouter } from "./routes/index.js";
@@ -27,6 +28,18 @@ const app = express();
 process.on("unhandledRejection", (reason) => {
   console.error("[server] unhandledRejection:", reason);
 });
+
+// ── DNS：先 v4 再 v6（#354 甲）───────────────────────────────
+// 2026-10-12 深夜真后端那一档量到的：这台机器对 hf-mirror.com／huggingface.co 的 IPv6 路线是黑的，
+// 而 node 默认按对方给的顺序（verbatim）取地址 ⇒ `fetch` 回 `TypeError: fetch failed`，cause
+// `UND_ERR_CONNECT_TIMEOUT`，**10.57 秒整**才死；同一时刻 `curl -4` 0.52 秒连上回 302，
+// 带 `--dns-result-order=ipv4first` 的 node 打得通。症状是"点构建 → 模型永远下不来"，
+// 而且这台换网络之前重试没用。
+// 固有代价：只有 AAAA、没有 A 记录的站点连不上（这台机器与它够得着的局域网都是 v4，
+// 那两个下载站两族都有记录；真撞上再按机器需要处理，不在产品里留开关）。
+// 顺带把 `routes/proxy.js` 那道 SSRF 复查对齐了：它 `dns.promises.lookup(family: 0)` 拿到的是
+// "这次解析的第一个地址"，两边同序才不会-check-一个、连-另一个（那条已知限制原文在 proxy.js:126）。
+dns.setDefaultResultOrder("ipv4first");
 
 // ── CORS: restrict to specific origins ──
 // 判据在 server/lib/cors-policy.mjs（有用例钉着：局域网放过、公网来源不放过）

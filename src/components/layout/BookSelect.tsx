@@ -394,7 +394,7 @@ export function BookSelect() {
         // 真后端上量到的触发路径：/api/rag/model-proxy 挂着 rateLimit(10)/分钟（rag.js:337），
         // 而浏览器开机为预取就会打它两次，几台设备同时开着时用户那次取模型会被掐成 429。
         // 交给下面既有的 catch → failBuild，卡片变成「BGE 失败」并带上原因。
-        throw new Error("嵌入模型没能从服务器下载完成（服务器可能限流或网络中断），稍后再点一次构建");
+        throw new Error("嵌入模型没能从服务器下载完成（后端连不上那几个下载站，或下得太慢被这道时间闸掐了；也可能刚才被限流）——稍后再点一次构建");
       }
 
       // 使用新的 build store

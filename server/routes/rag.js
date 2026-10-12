@@ -423,7 +423,12 @@ router.get("/model-proxy/{*path}", rateLimit(10), async (req, res) => {
       }
     }
     console.error(`[model-proxy] 所有镜像均失败: ${lastError}`);
-    return res.status(502).json({ error: `所有镜像均失败: ${lastError}` });
+    // 话术（#354 丙）：这句以前原样把 `fetch failed` 甩给用户看，而那三个字谁也不知道下一步做什么。
+    // 原始证据不丢——挪进 `detail`，日志与管理页读它；`error` 只说"哪种不通＋再点一次会怎样"。
+    return res.status(502).json({
+      error: "模型没下载下来：这台后端连不上那几个下载站，或连上了却下不动（慢网下一只模型要两分钟以上）。再点一次「构建」会重试；一直不通就换个网络，或在管理页面把镜像地址换成能通的站。",
+      detail: lastError,
+    });
   } catch (e) {
     console.error("[model-proxy] error:", e);
     res.status(500).json({ error: "代理请求失败" });
