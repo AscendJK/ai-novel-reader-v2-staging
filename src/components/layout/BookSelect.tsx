@@ -49,7 +49,7 @@ import { progressPushText, progressPullText, pullCloudProgress, pushNovelProgres
 import { cellPullText, pullCloudCells } from "@/cloud/cell";
 import { pullCloudStacks, stackPullText } from "@/cloud/stack";
 import { prefsPullText, pullCloudPrefs } from "@/cloud/prefs";
-import { reconcileCloudShelf, reconcileCloudShelfText } from "@/cloud/reconcile";
+import { purgeCloudBookCells, purgeCloudBookCellsText, reconcileCloudShelf, reconcileCloudShelfText } from "@/cloud/reconcile";
 import { sha256Hex } from "@/cloud/content-hash";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import type { NovelMeta } from "@/parsers/types";
@@ -612,7 +612,15 @@ export function BookSelect() {
         };
         return [meta, ...prev.filter((n) => n.id !== meta.id)];
       });
-      setCloudNotice(`已从云端导入《${novel.title}》：${novel.chapterCount} 章`);
+      // 丙（制作人 2026-10-12 中午「选丙」）：『取回』恰好把这本**放回书架**，㊀-C 那只按书架对账的手从此不再碰它，
+      // 于是真云 18-退仓取回臂量到的那一形就成立了——删过的那本取回正文后再点一次「读取云端书库」，
+      // 笔记／摘要／地图／图谱**全跟着回来，还是当「新增」落进本机**（另一台一个字没动也回来，文档 §17 乙形）。
+      // 这一发按**那一枚指纹**摘、不问书架，所以『取回』与『云上那本我不要了』这两句不再互相打架。
+      // 它自己**不抛**（五类各走各的，红了收进 summary），所以不许把上面那句"已导入 N 章"盖掉；
+      // 真没摘掉时 `purgeCloudBookCellsText` 自己会喊"没摘掉——下次读取它们还会跟着正文回来"。
+      const purged = await purgeCloudBookCells({}, { cfg: cloudCfg, session: live.session }, row.content_hash);
+      const purgedText = purgeCloudBookCellsText(purged);
+      setCloudNotice(`已从云端导入《${novel.title}》：${novel.chapterCount} 章${purgedText ? `；${purgedText}` : ""}`);
     } catch (e) {
       setCloudError(CLOUD_ERROR_TEXT[e instanceof CloudError ? e.kind : "server"]);
     } finally {
@@ -844,7 +852,7 @@ export function BookSelect() {
 
   const handleDelete = useCallback(async (e: React.MouseEvent, novelId: string, title: string) => {
     e.stopPropagation();
-    if (!window.confirm(`从书架移除《${title}》？\n\n将删除你关于此书的所有数据：\n- AI 总结和分析\n- 人物关系图谱\n- 笔记\n- 阅读进度\n\n小说本身仍保留在服务器书库中。开着云端书库的话，云端那一本也留着，之后能从「读取云端书库」再取回正文——但你在这台写的笔记、摘要、地图、图谱取不回来。`)) return;
+    if (!window.confirm(`从书架移除《${title}》？\n\n将删除你关于此书的所有数据：\n- AI 总结和分析\n- 人物关系图谱\n- 笔记\n- 阅读进度\n\n小说本身仍保留在服务器书库中。开着云端书库时，云上那本原文也留着，之后能从「读取云端书库」把正文取回来——但取回的那一刻，这本在云上属于你的那五样（进度／笔记／摘要／地图／图谱）会一起摘掉、回不来（除非另一台机器还留着它们，之后又往云上推一次）。`)) return;
     // leave 失败必须记账重试，否则服务器一直认为 joined，下次同步会把这本书
     // 连同云端摘要/笔记一起拉回来（删除复活）。先入队，成功后出队——原来只是
     // fire-and-forget 打个 warn，失败即永久失效
@@ -858,10 +866,13 @@ export function BookSelect() {
         console.warn("[BookSelect] leave novel failed，已加入补发队列:", err);
       });
     await deleteNovel(novelId);
-    // ㉗-A：删本机**不碰云端**——已经传上去的那本留在云上当备份，误删本机还能从云端再取回**正文**。
-    // 取回来的只有正文这一样：`deleteNovel` 给本机那四类都盖了删除章并把 `updatedAt` 刷成 now，
-    // 而两条下云腿都比"谁新"——逐条腿（笔记／摘要）与整叠腿（地图／图谱）都因此不肯覆盖回来
-    // （10-12 真云两臂量过：云上那几格自始至终活着、零墓碑，屏幕上那四样仍然是没了）。
+    // ㉗-A 换成 ㊀（制作人 10-12 深夜「比对取代送达」）：删本机**不往云上写一个字**，也不留删除章——
+    // `deleteNovel` 是硬删，这台一行不剩（㊀-A）。云上那几格由**比对**收：下一次「读取云端书库」里
+    // `reconcileCloudShelf` 把「这台书架外那几本」里我自己名下那五类各摘掉一格。
+    // 丙（制作人 10-12 午「选丙」）补的是那一格缝：『取回』恰好把这本**放回书架**，对账从此不碰它，
+    // 于是那一发自己按那一枚指纹把五格当场了结（`purgeCloudBookCells`）。真云 18-退仓取回臂量到的旧形状是
+    // 「删掉 → 取回正文 → 下一次读取把笔记／地图／图谱当**新增**整叠搬回来，另一台没动过也搬」——
+    // 上面那句确认框写的就是这一条代价（取了回＝拿到一本干净的正文），话术与判据同源，别改回来。
     // 但"还没上云"的那一本要连着待传记录与停放的原文一起清掉：本机书架都没这本了，
     // 再把它推上去是错的，而那几十 MB 的缓存留着也没人再读它。
     // ⚠ 这一步成不成都**不许动摇删除本身**：这台机器的浏览器存储被拒（无痕模式／配额满）时，

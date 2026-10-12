@@ -569,6 +569,67 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走云上
   });
 
   /**
+   * BC13D：丙（制作人 2026-10-12 中午「选丙」）——**点『取回』那一发当场把这本名下我名那五格摘掉**。
+   *
+   * 为什么浏览器层要单独一条：真云 18-退仓取回臂量到的那一形是**删了又活**（文档 §17 乙形）——
+   * ㊀-C 那只手按「这台书架上还有哪几本」对账，而『取回』恰好把那本放回书架，从此对账不碰它，
+   * 于是下一次「读取云端书库」把笔记／摘要／地图／图谱**当「新增」整叠搬回本机**，另一台一个字没动也搬。
+   * BC13B 判的是「没取回」那条路（对账摘得动），这一条判的是「取了回」那条路（摘格的手必须跟着那一发出去），
+   * 两条合起来才是「删了就是删了」，缺这一条那一句就只看两台谁手快。
+   *
+   * 三个锚各自钉住一件事：
+   * - **第 4 步那趟扫描必须一发 `DELETE` 都不出**（空书架那道护栏）⇒ 后面那五格是『取回』那一发摘的，
+   *   不是对账顺手摘的（不然这一条判的是我自己的桩，不是产品，坑 115 反用）；
+   * - 摘完之后云上那一枚指纹**一行不剩**，而「别的书」那一格与 `preferences` 那一格照旧在（射程）；
+   * - **第 7 步是正控**：往云上再摆一格、扫一次，那句「云端笔记：新增 1 条」必须喊出来——
+   *   读腿活着，前面那句"没落回来"才算数（坑 134／214）。
+   */
+  test("BC13D：点『取回』→ 云上这一本名下那五格当场摘掉；再摆一格照样落得回来（丙）", async ({ page }) => {
+    const cloud = await stubCloud(page, { books: [CLOUD_BOOK] });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await scanBtn(page).click();
+    await pullBtn(page).click();
+    await expect(shelfTitle(page, CLOUD_TITLE)).toBeVisible();
+
+    // 摘格打的键＝这台**真记下来**的那枚指纹（同 BC13B 不硬编码 `cb1`）；没落住这一条要红给我看
+    const rows = await shelfRows(page);
+    const hash = rows.find((r) => r.title === CLOUD_TITLE)!.contentHash;
+    expect(hash, "取回那一本没把云端指纹落到本机行上 ⇒ 摘格那一发压根打不中").toBeTruthy();
+
+    page.once("dialog", (d) => void d.accept());
+    await page.getByTitle("删除此书", { exact: true }).click();
+    await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
+
+    const KINDS = ["progress", "notes", "summaries", "maps", "graphs"] as const;
+    for (const kind of KINDS) cloud.cloud.putData({ kind, key: hash, json: { v: 1, items: [] } });
+    cloud.cloud.putData({ kind: "notes", key: "别的书", json: { v: 1, items: [] } });
+    cloud.cloud.putData({ kind: "preferences", key: "global", json: { v: 1 } });
+
+    // 第 4 步：书架此刻是空的 ⇒ 这一趟**不对账**，那五格必须还全在（靶留到『取回』那一发手里）
+    await scanBtn(page).click();
+    await expect(page.locator("[data-cloud-notice]")).toContainText("这台书架是空的", { timeout: 20_000 });
+    expect(deletes(cloud), "对账那一趟不许替『取回』把活干了，否则这一条判的是桩不是产品").toHaveLength(0);
+    expect(cloud.cloud.dataRows().filter((r) => r.key === hash)).toHaveLength(KINDS.length);
+
+    await pullBtn(page).click();
+    await expect(page.locator("[data-cloud-notice]")).toContainText("摘掉 5 格", { timeout: 20_000 });
+    await expect(shelfTitle(page, CLOUD_TITLE)).toBeVisible();
+    const dataDeletes = deletes(cloud).filter((h) => h.path.includes("/rest/v1/cloud_data"));
+    expect(dataDeletes, "五类各一发，且只打 `cloud_data`").toHaveLength(KINDS.length);
+    expect(dataDeletes.every((h) => decodeURIComponent(h.url).includes(`key=in.(${hash})`))).toBe(true);
+    expect(cloud.cloud.dataRows().filter((r) => r.key === hash), "摘完要一行不剩").toEqual([]);
+    expect(cloud.cloud.dataRows().some((r) => r.key === "别的书"), "点名摘这一本，不许把另一本也带走").toBe(true);
+    expect(cloud.cloud.dataRows().some((r) => r.kind === "preferences"), "口味那一格不属于任何一本书").toBe(true);
+    expect(poolDeletes(cloud), "池子那两份（`cloud_books`＋桶）不许被碰").toHaveLength(0);
+
+    // 正控：读腿活着——再摆一格（＝另一台刚写的），下一次扫描要真把它当"新增"落回来
+    cloud.cloud.putData({ kind: "notes", key: hash, json: { v: 1, items: [{ id: "n-1", content: "另一台刚写的那条笔记", createdAt: 1, updatedAt: 1 }] } });
+    await scanBtn(page).click();
+    await expect(page.locator("[data-cloud-notice]")).toContainText("云端笔记：新增 1 条", { timeout: 20_000 });
+  });
+
+  /**
    * ㉚㉜：这一段列的是**全家共用的一池**，所以每本要标出是谁传上来的。
    * 认的是云端盖章的 `owner_id`（假云按登录者的 `sub` 盖，与真表的 `DEFAULT (auth.jwt() ->> 'sub')` 同形），
    * **不是**书名——这一档比 jsdom 那条多判的正是"那把 `sub` 是真从 JWT 里解出来的"。
@@ -733,14 +794,6 @@ test.describe("一期：阅读进度那一格上云／下云（①②㉛㉞）",
     const cloud = await stubCloud(page, {
       books: [fakeBook({ content_hash: P_HASH, title: "进度这本", file_name: "进度这本.txt", body: P_BODY })],
     });
-    // 假云上先摆一格"读到第 3 章"：`owner_id` 要按登录者那一枚摆，否则 RLS 那一侧压根不给列（㉚）
-    cloud.cloud.putData({
-      owner_id: CLOUD_ACCOUNT_SUB,
-      kind: "progress",
-      key: P_HASH,
-      json: { chapterIndex: 2 },
-      updated_at: new Date(Date.now() + 60_000).toISOString(),
-    });
     await openOnline(page);
     await signInCloudAndBack(page, cloud);
 
@@ -748,6 +801,21 @@ test.describe("一期：阅读进度那一格上云／下云（①②㉛㉞）",
     await scanBtn(page).click();
     await pullBtn(page, P_HASH).click();
     await expect(shelfTitle(page, "进度这本")).toBeVisible({ timeout: 30_000 });
+
+    /**
+     * 这一格**必须排在『取回』后面摆**（丙，制作人 2026-10-12 午「选丙」改的就是这个形状）：
+     * 『取回』那一发当场把这本名下我自己那五格摘掉（`BC13D` 判的就是它），所以"从云上取一本、
+     * 顺带把那本的旧进度搬下来"这一条从今天起**不存在**——云上那一格只能来自**别台后来写的**。
+     * 摆晚一步，这一条判的就还是它本意那件事：**下云那一发真把云上那一格并进本机**。
+     * `owner_id` 要按登录者那一枚摆，否则 RLS 那一侧压根不给列（㉚）。
+     */
+    cloud.cloud.putData({
+      owner_id: CLOUD_ACCOUNT_SUB,
+      kind: "progress",
+      key: P_HASH,
+      json: { chapterIndex: 2 },
+      updated_at: new Date(Date.now() + 60_000).toISOString(),
+    });
 
     // 第二次「重新读取」才轮得到进度：这一发要真的把云上那一格并进本机
     await scanBtn(page).click();

@@ -324,9 +324,12 @@ describe("BookSelect：删除与 join 那两步", () => {
     await waitFor(() => expect(deleteNovel).toHaveBeenCalledWith("n1"));
     await new Promise((r) => setTimeout(r, 20));
 
-    // ㉗-A 的实话：云上那本留着、能再取回**正文**，本机那四样带着删除章取不回来（10-12 真云两臂量过）
-    expect(String(asked.mock.calls[0][0])).toContain("云端那一本也留着");
-    expect(String(asked.mock.calls[0][0])).toContain("地图、图谱取不回来");
+    // 丙（制作人 10-12 午「选丙」）之后那句确认框的实话：原文留着、正文能取回来，而**取回那一刻**
+    // 这本名下云上那五样一起摘掉、回不来。（旧那句「笔记、摘要、地图、图谱取不回来」讲的是"删除章挡住下云"
+    // 那一套机制，㊀-A 改成本机硬删之后已经没有删除章了——留着那句就是假话。）
+    expect(String(asked.mock.calls[0][0])).toContain("把正文取回来");
+    expect(String(asked.mock.calls[0][0])).toContain("那五样（进度／笔记／摘要／地图／图谱）会一起摘掉");
+    expect(String(asked.mock.calls[0][0])).toContain("回不来");
 
     expect(order, "记账必须发生在请求之前，否则这一发压根没送达就没人知道").toEqual(["enqueue", "leave"]);
     expect(clearPendingLeave).toHaveBeenCalledWith("n1");

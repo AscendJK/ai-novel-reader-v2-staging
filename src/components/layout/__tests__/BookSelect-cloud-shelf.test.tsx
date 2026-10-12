@@ -28,7 +28,8 @@ import { useBuildStore } from "@/stores/build-store";
 import { loadAllNovelMeta, setNovelContentHash } from "@/db/repositories";
 import { createFakeCloud, fakeBook, FAKE_ACCOUNT, type FakeCloud } from "@/cloud/fake-cloud";
 import { clearProgressSchedule } from "@/cloud/progress";
-import { CLOUD_ERROR_TEXT } from "@/cloud/client";
+import { CLOUD_ERROR_TEXT, CLOUD_NOTES_KIND, CLOUD_PREFERENCES_KIND, CLOUD_PREFS_KEY } from "@/cloud/client";
+import { CLOUD_SHELF_KINDS } from "@/cloud/reconcile";
 import type { NovelMeta } from "@/parsers/types";
 
 const USER = "unit-cloud-shelf-user";
@@ -573,6 +574,121 @@ describe("取回按内容哈希并入（㉜ 第 3 步）", () => {
     await screen.findByText(/已从云端导入《起风了》：2 章/);
 
     expect(setNovelContentHash).toHaveBeenCalledWith("n8", "h1");
+  });
+});
+
+/**
+ * 丙（制作人 2026-10-12 中午「选丙」）：**点『取回』当场把这一本名下云上那五格摘掉**。
+ *
+ * 为什么挂在这一发上：㊀-C 那只手按「这台书架上还有哪几本」对账，而『取回』恰好把那本**放回书架**，
+ * 从此对账不碰它。真云 18-退仓取回臂量到的就是这一形（文档 §17 乙形）：
+ * **删掉 → 点『取回』把正文搬回来 → 再点一次「读取云端书库」⇒ 笔记／摘要／地图／图谱全跟着回来，
+ * 当「新增」落进本机，另一台一个字没动也回来。** 这一簇判的就是"那句『我不要这本』不再被一次『取回』洗掉"。
+ *
+ * 五条各自的牙（缺一条就少一格自觉）：
+ * ①摘的**射程**：只摘我自己名下、只有这一枚指纹，`preferences` 那一格与别人的那格一个字不动（㊀-D）；
+ * ②云上本来没格 ⇒ **一句都不许多写**（不许把"没东西可摘"写成"摘掉了 0 格"）；
+ * ③那一发红 ⇒ 已导入那句**不许被盖掉**，同时必须喊「没摘掉——下次读取它们还会跟着正文回来」，
+ *   这是唯一的预告机会，沉默等于骗他以为干净了；
+ * ④⑤**只有真取回成功才摘**：按哈希认出已有、`parseFile` 没把书交回来那两臂，一发 DELETE 都不许出去。
+ */
+describe("『取回』当场摘掉云上那五格（丙）", () => {
+  const OTHER_SUB = "22222222-2222-2222-2222-222222222222";
+  const deletes = () => fake.calls.filter((c) => c.method === "DELETE");
+  const mine = () => fake.dataRows().filter((r) => r.owner_id === FAKE_ACCOUNT.sub);
+  const noticeOf = (c: HTMLElement) => c.querySelector("[data-cloud-notice]")?.textContent ?? "";
+
+  /** 摆好"云上这一本名下五格齐全，外加一格别人的、一格口味"，并把书架扫出来 */
+  async function renderWithCloudCells() {
+    for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: "h1", json: { items: [] } });
+    fake.putData({ kind: CLOUD_NOTES_KIND, key: "别的书", json: { items: [] } });
+    fake.putData({ kind: CLOUD_NOTES_KIND, key: "h1", json: { items: [] }, owner_id: OTHER_SUB });
+    fake.putData({ kind: CLOUD_PREFERENCES_KIND, key: CLOUD_PREFS_KEY, json: { v: 1 } });
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([]);
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
+    await mintSession();
+    fake.setBooks([fakeBook({ content_hash: "h1", title: "起风了", body: BODY })]);
+    parser.parseFile.mockResolvedValue(shelfNovel({ id: "n8", title: "起风了", fileName: "起风了.txt" }));
+    const { container } = render(<BookSelect />);
+    await settle(2);
+    fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
+    await screen.findByText("《起风了》");
+    // 起跑前的账要钉死：`db.novels.toArray()` 在这档恒回 `[]`，所以 `scanCloud` 末尾那次对账走的是
+    // `empty_shelf` 那道护栏——它要是把这两格摘了，下面的绿就全是我的桩给的（坑 115 反用：先证明靶还在）
+    expect(mine().filter((r) => r.key === "h1"), "扫描那一趟不许先把靶摘掉").toHaveLength(CLOUD_SHELF_KINDS.length);
+    return container;
+  }
+
+  it("点『取回』→ 正文入库那一句后面跟着「摘掉 5 格」，云上我名下这一枚指纹一行不剩", async () => {
+    const container = await renderWithCloudCells();
+    fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
+
+    await screen.findByText(/摘掉 5 格/);
+    expect(noticeOf(container)).toContain("已从云端导入《起风了》：2 章");
+    expect(mine().filter((r) => r.key === "h1"), "五类各一格，摘完要一行不剩").toEqual([]);
+    expect(fake.dataRows().some((r) => r.kind === CLOUD_NOTES_KIND && r.owner_id === OTHER_SUB), "㊀-D：别人名下那一格不许被带走").toBe(true);
+    expect(fake.dataRows().some((r) => r.kind === CLOUD_PREFERENCES_KIND), "口味那一格不属于任何一本书").toBe(true);
+    expect(fake.dataRows().some((r) => r.key === "别的书"), "点名摘这一本，不许把另一本也带走").toBe(true);
+    expect(deletes()).toHaveLength(CLOUD_SHELF_KINDS.length);
+    expect(deletes().every((c) => c.path.includes("/rest/v1/cloud_data"))).toBe(true);
+    expect(deletes().every((c) => c.hasSession), "摘格那一发没有会话就不该打得出去").toBe(true);
+  });
+
+  it("云上这一本名下压根没格 ⇒ 回执只有导入那一句（不许写「摘掉 0 格」）", async () => {
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
+    await mintSession();
+    fake.setBooks([fakeBook({ content_hash: "h1", title: "起风了", body: BODY })]);
+    parser.parseFile.mockResolvedValue(shelfNovel({ id: "n8", title: "起风了", fileName: "起风了.txt" }));
+    const { container } = render(<BookSelect />);
+    await settle(2);
+    fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
+    await screen.findByText("《起风了》");
+    fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
+
+    await screen.findByText("已从云端导入《起风了》：2 章");
+    expect(noticeOf(container)).toBe("已从云端导入《起风了》：2 章");
+    expect(deletes(), "没东西可摘时一发都不许出去").toHaveLength(0);
+  });
+
+  it("摘那一发红 ⇒「已导入 2 章」不许被盖掉，且要喊出「没摘掉……还会跟着正文回来」", async () => {
+    const container = await renderWithCloudCells();
+    fake.setOptions({ dataWriteForbidden: true });
+    fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
+
+    await screen.findByText(/没摘掉/);
+    const notice = noticeOf(container);
+    expect(notice).toContain("已从云端导入《起风了》：2 章");
+    expect(notice).toContain("还会跟着正文回来");
+    expect(container.querySelector("[data-cloud-error]"), "摘格红了不许变成整页错误").toBeNull();
+    expect(mine().filter((r) => r.key === "h1"), "那一发红就该一行都没少（回执与云上要能对上）").toHaveLength(CLOUD_SHELF_KINDS.length);
+  });
+
+  it("按哈希认出本机已有那本 ⇒ 不下载，也一发摘格都不出去（在册的一本不该被摘）", async () => {
+    for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: "h1", json: { items: [] } });
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
+    await mintSession();
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([
+      shelfNovel({ id: "n7", title: "本机这一本", fileName: "本机这一本.txt", contentHash: "h1" } as NovelMeta),
+    ]);
+    fake.setBooks([fakeBook({ content_hash: "h1", title: "起风了", body: BODY })]);
+    const { container } = render(<BookSelect />);
+    await settle(2);
+    fireEvent.click(container.querySelector("#cloud-scan") as HTMLButtonElement);
+    await screen.findByText(/已在书架/);
+
+    expect(container.querySelector('[data-cloud-pull="h1"]')).toBeNull();
+    expect(deletes()).toHaveLength(0);
+    expect(mine().filter((r) => r.key === "h1")).toHaveLength(CLOUD_SHELF_KINDS.length);
+  });
+
+  it("`parseFile` 没把书交回来 ⇒ 那一本没进书架，摘格那一发也不许跟着出去", async () => {
+    const container = await renderWithCloudCells();
+    parser.parseFile.mockResolvedValue(null);
+    fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
+
+    await screen.findByText(/这本没进书架/);
+    expect(deletes()).toHaveLength(0);
+    expect(mine().filter((r) => r.key === "h1")).toHaveLength(CLOUD_SHELF_KINDS.length);
   });
 });
 

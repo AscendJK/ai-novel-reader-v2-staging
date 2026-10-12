@@ -36,7 +36,7 @@ import {
   type CloudSession,
 } from "../client";
 import { clearCloudSession, saveCloudConfig, saveCloudSession, signInCloud } from "../auth";
-import { CLOUD_SHELF_KINDS, reconcileCloudShelf, reconcileCloudShelfText } from "../reconcile";
+import { CLOUD_SHELF_KINDS, purgeCloudBookCells, purgeCloudBookCellsText, reconcileCloudShelf, reconcileCloudShelfText } from "../reconcile";
 
 const USER = "reconcile-user";
 const NOW = Date.parse("2026-10-12T10:00:00.000Z");
@@ -278,5 +278,96 @@ describe("判据 R8｜这只手自己的形状（静态那一族判不了的两�
     const s = await reconcileCloudShelf({ cloudFetch: fake.fetchImpl });
     expect(s.asked).toBe(0);
     expect(deleteCalls()).toHaveLength(0);
+  });
+});
+
+/**
+ * 判据 R9｜**丙**：点『取回』把那本正文放回这台的那一刻，把这一本在云上属于我的那五格一起摘掉
+ * （制作人 2026-10-12 午「选丙」）。
+ *
+ * 为什么比对那一趟不够、要单独补这一只手：`reconcileCloudShelf` 只在"这本**不在**这台书架上"时摘它，
+ * 而『取回』干的正是把它放回书架。两趟真云实测（`docs/书架退仓设计.md` §17）量到的形状是
+ * 「删掉 → 点『取回』拿到正文 → 下一次『读取云端书库』把笔记／地图／图谱整格当**新增**搬回来」，
+ * 连另一台**没动过**的那叠也一样回来。㊀-A 说除池子里那本原文都以这台为准，而这台已经把它删过一回了，
+ * 所以那五格要在这本回到架上之前了结，而不是留一条"看你先点哪一下"的缝。
+ *
+ * 牙的重心全在射程上（与 R7 同一条）：只 `cloud_data` 里我自己名下、`key`＝这本的字节指纹那五格。
+ *
+ * 刀账（2026-10-12 午，`%TEMP%\anr-cloud-probe\20-丙刀账.mjs`，六把各跑一次、每把都验过还原逐字节相同，
+ * 基线与收尾都是 61 条全绿）：摘掉『取回』里那一发 → **红 3**；列的时候不按指纹筛＋删的时候按列回来的所有
+ * key 删 → **红 2**；云上没格也照样发 DELETE → **红 1**；列那一发漏 `includeDeleted` → **红 1**；
+ * 把"2xx 而 0 行"那句写成成功 → **红 1**；那一发红却一声不吭 → **红 2**。
+ * ⚠ **有一把没红**：把 `preferences` 加进这一只手扫的那一圈 ⇒ 61 条全绿。原因不是判据写错了，是
+ * 那一格的 `key` 是固定字面 `global`，而这一只手按**那一枚指纹**打，压根打不到它——所以本档那两句
+ * "口味那一格不许被带走"在这一只手上是**恒真**（按坑账 178 点名：它不是牙，是形状说明）。
+ * preferences 真正的牙在对账那一只手（R7 第 2 条：按书架对账时 `global` 不在册，漏了那道排除就把整套口味摘掉）。
+ */
+describe("判据 R9｜丙：取回那一发之后把这本那五格摘掉，射程与 ㊀-C 同宽", () => {
+  it("五类各摘一格（恰好五发 DELETE，全打 `cloud_data`），别的 key 与 `preferences` 那一格一个字不动", async () => {
+    for (const kind of CLOUD_SHELF_KINDS) {
+      putCell(kind, HASH_ON);
+      putCell(kind, HASH_OFF);
+    }
+    putCell(CLOUD_PREFERENCES_KIND, CLOUD_PREFS_KEY);
+    const s = await purgeCloudBookCells({ cloudFetch: fake.fetchImpl }, { cfg, session }, HASH_ON);
+    expect({ status: s.status, dropped: s.dropped }).toEqual({ status: "done", dropped: 5 });
+    for (const kind of CLOUD_SHELF_KINDS) expect(cellKeys(kind), `${kind} 那一类没摘干净`).not.toContain(HASH_ON);
+    expect(cellKeys(CLOUD_NOTES_KIND), "点名摘这一本，不许把另一本也带走").toEqual([HASH_OFF]);
+    expect(cellKeys(CLOUD_PREFERENCES_KIND), "口味那一格不属于任何一本书").toEqual([CLOUD_PREFS_KEY]);
+    expect(deleteCalls()).toHaveLength(5);
+    expect(deleteCalls().every((c) => c.path.includes("/rest/v1/cloud_data"))).toBe(true);
+    expect(purgeCloudBookCellsText(s)).toContain("摘掉 5 格");
+  });
+
+  it("别人名下同一枚 key 那一格照旧在（㊀-D：那一发的射程由主键圈住，账只数自己交回来的）", async () => {
+    putCell(CLOUD_NOTES_KIND, HASH_ON);
+    putCell(CLOUD_NOTES_KIND, HASH_ON, OTHER_SUB);
+    const s = await purgeCloudBookCells({ cloudFetch: fake.fetchImpl }, { cfg, session }, HASH_ON);
+    expect(s.dropped, "云端只交回我自己那一格").toBe(1);
+    expect(cellKeys(CLOUD_NOTES_KIND, OTHER_SUB)).toEqual([HASH_ON]);
+  });
+
+  it("这一本在云上压根没格 ⇒ 一句话都不喊；正控：有格时那句要非空（坑 115）", async () => {
+    const none = await purgeCloudBookCells({ cloudFetch: fake.fetchImpl }, { cfg, session }, HASH_ON);
+    expect({ dropped: none.dropped, 那句: purgeCloudBookCellsText(none) }).toEqual({ dropped: 0, 那句: "" });
+    putCell(CLOUD_MAPS_KIND, HASH_ON);
+    const one = await purgeCloudBookCells({ cloudFetch: fake.fetchImpl }, { cfg, session }, HASH_ON);
+    expect(one.dropped).toBe(1);
+    expect(purgeCloudBookCellsText(one), "上面那条的「空」要有这一条撑着").toContain("摘掉 1 格");
+  });
+
+  it("那一格是墓碑（㉝③ 那批日子里写的软删）⇒ 一起摘，不许留下一格永远打不中的孤儿", async () => {
+    // `dropCloudCells` 那一发的查询串里没有 `deleted=is.false`（`client.ts:679`），所以摘得动；
+    // 但**列**那一发漏了 `includeDeleted` 就压根看不见它 ⇒ `asked=0` ⇒ 那一发压根不发（刀 KP7 红在这一句）
+    fake.putData({ kind: CLOUD_NOTES_KIND, key: HASH_ON, json: { items: [] }, deleted: true });
+    const s = await purgeCloudBookCells({ cloudFetch: fake.fetchImpl }, { cfg, session }, HASH_ON);
+    expect(s.dropped, "墓碑也是这台不要这本的一格").toBe(1);
+    expect(fake.dataRows().filter((r) => r.key === HASH_ON), "摘完要一行不剩").toEqual([]);
+  });
+
+  it("云端回 200 而 0 行 ⇒ 不许写成「已摘」，界面那句要喊「没摘掉」（坑 81／217）", async () => {
+    for (const kind of CLOUD_SHELF_KINDS) putCell(kind, HASH_ON);
+    fake.setOptions({ dataDeleteEmpty: true });
+    const s = await purgeCloudBookCells({ cloudFetch: fake.fetchImpl }, { cfg, session }, HASH_ON);
+    expect(s.dropped).toBe(0);
+    expect(fake.dataRows(), "一行都没少").toHaveLength(5);
+    expect(purgeCloudBookCellsText(s)).toContain("没摘掉");
+  });
+
+  it("那一发红了一半 ⇒ 点名是哪一类，而已经摘掉的那几格不许藏（五类各走各的）", async () => {
+    for (const kind of CLOUD_SHELF_KINDS) putCell(kind, HASH_ON);
+    fake.setOptions({ dataWriteForbidden: true });
+    const s = await purgeCloudBookCells({ cloudFetch: fake.fetchImpl }, { cfg, session }, HASH_ON);
+    expect(s.status).toBe("failed");
+    expect(s.failedKind).toBe(CLOUD_PROGRESS_KIND);
+    expect(purgeCloudBookCellsText(s)).toContain("没摘掉");
+  });
+
+  it("配置不成 ⇒ 一发都不出去，云上那格照旧（这一只手自己也要过 `dropCloudCells` 那道闸）", async () => {
+    putCell(CLOUD_NOTES_KIND, HASH_ON);
+    const s = await purgeCloudBookCells({ cloudFetch: fake.fetchImpl }, { cfg: { ...cfg, publishableKey: "" }, session }, HASH_ON);
+    expect(s.status).toBe("failed");
+    expect(deleteCalls()).toHaveLength(0);
+    expect(cellKeys(CLOUD_NOTES_KIND)).toEqual([HASH_ON]);
   });
 });
