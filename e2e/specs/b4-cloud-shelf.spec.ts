@@ -1843,6 +1843,39 @@ async function openOnlineWithCard(page: Page, card: () => unknown[]): Promise<Ba
   return backend;
 }
 
+/**
+ * 与 `openOnlineWithCard` 同一套在线台架，唯一差别是**不预置身份**：书架之前要真点一次登录。
+ *
+ * 为什么非得起手无身份：`openOnline` 那两只用 `addInitScript` 把 `sync-username` 直接写进
+ * localStorage，于是开机那一趟在页面加载时就跑完了（那时云端必然还没配），测试里再去点登录
+ * 就永远只能当"第二趟"。甲那两个只在**真登录链**上才有的把手——①同一页会话里
+ * `handleLogin` 那一圈＋`startSync` 延迟那一圈，两圈只许出一组；②换一个后端身份不许沿用
+ * 上一位的云端配置与会话（`src/cloud/auth.ts:35` 的 `cloudScopedKey`）——只能从这里走得到。
+ *
+ * 桩照 D 组那一份真登录的形状来（`specs/d-settings.spec.ts` 的 `beforeEach`）：不桩
+ * `POST /api/sync/register` 就卡在登录门上。`GET /api/sync/**` 回的对象里没有 `online`
+ * ⇒ 不弹「踢掉其他设备」；书单给空数组 ⇒ `localNovelCount && serverNovelCount` 那格里
+ * 服务器一侧是 0 ⇒ 也不弹「合并／覆盖／改名」那个 `window.prompt`。
+ */
+async function openOnlineBare(page: Page): Promise<Backend> {
+  const backend = await stubBackend(page, {
+    ...idleTtsStatus,
+    "GET /api/novels": { body: [] },
+    "GET /api/novels/**": { body: [] },
+    "GET /api/rag/statuses/all": { body: {} },
+    "POST /api/novels": { body: { novelId: P_HASH } },
+    "POST /api/novels/**": { body: { ok: true } },
+    "POST /api/sync/register": {
+      body: { isNew: false, clientId: "e2e-client", token: "e2e-token", activeCount: 1, data: null },
+    },
+    "GET /api/sync/**": { body: { ok: true, data: null } },
+    "POST /api/sync/**": { body: { ok: true } },
+  });
+  await openApp(page);
+  await expect(sel.loginGate(page)).toBeVisible({ timeout: 20_000 });
+  return backend;
+}
+
 test.describe("㊁ 批次 10：卡上那一本没点任何东西就带着那五格落到这台", () => {
   /**
    * BC34 判的是**数据自己来了**：全程没点过『读取云端书库』，那本的正文与云上那一格进度都落进了这台。
@@ -1973,5 +2006,117 @@ test.describe("㊁ 批次 10：卡上那一本没点任何东西就带着那五�
 
     expect(cloud.objectHits(), "还是不许去云上取原文：这一趟只动那五格").toHaveLength(0);
     expect(dataHits(cloud).filter((h) => h.method !== "GET"), "甲那五发全是读腿：一本书都没搬的那一趟不许往云上写一个字").toHaveLength(0);
+  });
+
+  /**
+   * BC36＝**甲那五发的"组数"与"归谁"**在真登录 UI 上（补测 D＋E，制作人 2026-10-12「按顺序补测」）。
+   *
+   * BC34／BC35 判的是"某一趟有没有把那格带进来"，用的是**存在性**判据（`> 0`）。甲的两条固有形状
+   * 那里判不到，因为它们要的观测量是**次数**与**身份**：
+   * ①**一次登录＝两圈开机那一趟**（`handleLogin` 里那一圈＋`startSync` 延迟那一圈），预算写的是
+   *    "每个身份每一页一次" ⇒ 云上最多只能出**一组**五发。少了水位就变两组十发，那是甲那条代价
+   *    翻倍；多了别的手（比如给定时器那圈也挂上）也一样红。jsdom 那一档（T3C 第二条）判的是同一件事，
+   *    但它 mock 的是 `loadCloudConfig`；这里走的是真设置屏 → 真 `sharedDB` → 真按用户名分键的那把钥匙。
+   * ②**换一个后端身份 ⇒ 上一位的云端配置与会话一概不跟**（㊀-D 那条跨用户红线在本机的对应面）。
+   *    这一条只有真 UI 能证：`cloud-config:<sync-username>` 与 `cloud-auth:<sync-username>` 都在
+   *    `sharedDB.settings` 里活着，后端的『退出登录』**不清云端会话**（`clearCloudSession` 不在
+   *    `Header.tsx:47` 那条退出链上）⇒ 要是配置键写成全局的，新身份那一趟会拿着上一位的 token 出门，
+   *    症状就是"换了个用户名，却读到了别人的云上那五格"。
+   *
+   * 三处台架取舍：
+   * ― 书单给**空数组**：`movedDown` 恒为 0，于是那一组五发唯一的出处就是甲那颗开机标记，
+   *    不会被"真搬下了正文"那一条例外混掉计数（BC34 判的是那条例外，这里刻意避开）。
+   * ― 每段负向断言前面都先立一只**证人**（后端那一圈列书单的次数）：新身份那两圈若压根没跑，
+   *    下面那句"云上零增长"就是假绿（坑 137 那一族：判据要站在能出错的那一侧）。
+   * ― ⑤ 刻意用"再登一次"而不是"刷一次"取那一组：开机那一趟落在页面挂载时，五发会撞
+   *    `AbortSignal.timeout`（坑 232，BC34／BC35 为此各刷了三趟）；登录后面那一趟是点出来的，
+   *    页面已经热了，计数只可能来自产品，不可能来自工具的运气。
+   */
+  test("BC36：真登录链上一趟只出一组五发；换一个后端身份不许沿用上一位的云端", async ({ page }) => {
+    // 这条要 8 次页面加载（四次登录各一次 goto ＋三次退出各一次 reload）＋两次设置屏往返。
+    // 本机量到一次 `signIn` 4~7 秒、冷启那一发 13 秒，耗时随并发线性恶化
+    // （归因与同族先例见 `specs/d-settings.spec.ts` 的 D3）⇒ 预算按 boot 的**个数**给。
+    test.setTimeout(240_000);
+    const USER2 = "e2e-cloud-user-2";
+    const POS_KEY = `novel-reader-positions:${USER}`;
+    const PULL_KINDS = ["progress", "notes", "summaries", "maps", "graphs"] as const;
+    const cloud = await stubCloud(page, { books: [] });
+    cloud.cloud.putData({
+      owner_id: CLOUD_ACCOUNT_SUB, kind: "progress", key: P_HASH, json: { chapterIndex: 2 },
+      updated_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const backend = await openOnlineBare(page);
+
+    /** 甲那一趟的五发各列一类；拿最长的那一类当"这是第几组"读 */
+    const 每类几发 = () => PULL_KINDS.map((k) => kindGets(cloud, k).length);
+    const 出了几组 = () => Math.max(...每类几发());
+    /** 后端那一圈每跑一次就列一次书单（`useSyncOrchestration.ts:102`）——甲那五发的证人 */
+    const 书单发了几回 = () => backend.count("GET", "/api/novels");
+    /**
+     * 等这一页会话里那两圈跑完：先让**证人**到（后端那一圈每跑一次列一次书单，一次登录里
+     * 登录前查重 1 ＋两圈各 1 ⇒ 至少 3 发），再给四秒余量——云上那一发排在书单回来之后，
+     * 证人到了那一发可能还在路上；负向断言（"计数没涨"）必须站在这两者之后。
+     */
+    const 等两圈跑完 = async (from: number) => {
+      await expect
+        .poll(() => 书单发了几回() - from, { timeout: 40_000, message: "登录后那两圈开机同步没跑完＝证人倒了，下面的计数不算数" })
+        .toBeGreaterThanOrEqual(3);
+      await page.waitForTimeout(4_000);
+    };
+
+    // ── ① 只登录后端、这台压根没配过云端 ⇒ 五发一发都不该出去（README 那句限定的就是这一形）
+    const 书单零 = 书单发了几回();
+    await signIn(page, USER);
+    await 等两圈跑完(书单零);
+    expect(dataHits(cloud), "没配云端却列了 `cloud_data`＝拿空配置出了门").toHaveLength(0);
+
+    // ── ② 在设置里配好云端＋登录那一刻也不该自己拉：甲的水位只挂在开机／登录那一趟上
+    await signInCloudAndBack(page, cloud);
+    expect(出了几组(), "配好云端那一手不该顺手拉那五格（那是『读取云端书库』与开机那一趟的手）").toBe(0);
+
+    // ── ③ 退出后**再登同一个身份**：这一页会话里那两圈只许出一组
+    const 书单甲 = 书单发了几回();
+    await signOut(page);
+    await signIn(page, USER);
+    await expect
+      .poll(() => 出了几组(), { timeout: 40_000, message: "登录那一趟没把甲那五发带出去＝标记压根没挂在登录链上" })
+      .toBe(1);
+    await expect
+      .poll(() => 每类几发().every((n) => n === 1), { timeout: 20_000, message: "五格该各出一发：缺一格＝那一发压根不在射程里" })
+      .toBe(true);
+    await 等两圈跑完(书单甲);
+    expect(
+      出了几组(),
+      "两圈跑完只剩一组＝水位活着；出到两组就是十发，甲那条代价在这台翻倍",
+    ).toBe(1);
+    expect(
+      await page.evaluate((k) => localStorage.getItem(k), POS_KEY),
+      "本机书架没有这本 ⇒ 云上那一格只能算孤儿，一个字都不许写进本机进度",
+    ).toBeNull();
+
+    // ── ④ 换一个后端身份：它那两圈照跑，但云上零增长（不许拿上一位的配置与会话出门）
+    const 组数乙 = 出了几组();
+    const 书单乙 = 书单发了几回();
+    await signOut(page);
+    await signIn(page, USER2);
+    await 等两圈跑完(书单乙);
+    expect(出了几组(), "新身份沿用了上一位的云端配置／会话＝跨用户串号（㊀-D）").toBe(组数乙);
+
+    // ── ⑤ 给新身份自己配上云端，再登一次 ⇒ 它自己那一趟出它自己那一组（④不是"这台坏了"，是"还没配"）
+    await signInCloudAndBack(page, cloud);
+    const 书单丙 = 书单发了几回();
+    await signOut(page);
+    await signIn(page, USER2);
+    await expect
+      .poll(() => 出了几组(), { timeout: 40_000, message: "新身份配好云端后那一趟仍不出门＝水位或那把按用户名分的键认死了上一位" })
+      .toBe(组数乙 + 1);
+    await 等两圈跑完(书单丙);
+    expect(出了几组(), "同一页会话里新身份也只许一组").toBe(组数乙 + 1);
+
+    expect(cloud.objectHits(), "全程只动那五格：池子里的原文一页都不许从云上取").toHaveLength(0);
+    expect(
+      dataHits(cloud).filter((h) => h.method !== "GET"),
+      "甲那五发全是读腿：四次登录／开机那一趟里一个字都不该写上云",
+    ).toHaveLength(0);
   });
 });

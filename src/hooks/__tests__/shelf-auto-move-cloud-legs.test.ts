@@ -292,7 +292,16 @@ describe("判据 T3C｜甲：开机那一趟只要云端登录着就拉一次（
     expect(legCalls(), "后端那一整条已经断了：这一趟先把正文与书架对齐，那五发留给下一趟开机").toBe(0);
   });
 
-  it("挂点名单逐字点名：带甲标记的只有开机／登录那五处，`applySyncData` 那一处必须不带", () => {
+  it("这台根本没有后端身份（从没登录过后端）⇒ 连开机那一趟都没有，五发一发不出去", async () => {
+    localStorage.removeItem("sync-username");
+
+    await run(true);
+
+    expect(legCalls(), "甲那一发挂在后端那一趟上：`syncJoinedNovels` 开头就没有后端身份 ⇒ 整趟不存在，那五格仍归书架那颗『读取云端书库』（README 中英那句限定的就是这一条）").toBe(0);
+    expect(apiFetch, "也不该拿 `username=undefined` 去列后端那份名单").not.toHaveBeenCalled();
+  });
+
+  it("挂点名单逐字点名：带甲标记的只有开机／登录那六处，`applySyncData` 那一处必须不带", () => {
     const src = readFileSync(path.resolve(__dirname, "../useSyncOrchestration.ts"), "utf8");
     const 带标记 = src.match(/syncJoinedNovels\(\{ bootTrip: true \}\)/g) ?? [];
     const 不带 = src.match(/syncJoinedNovels\(\)/g) ?? [];
