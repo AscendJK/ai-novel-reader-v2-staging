@@ -357,15 +357,20 @@ describe("判据 P-S5｜并发分叉要看得见、要有出口，而自己的�
   });
 
   it("云上那套就是这台自己上一次推的 ⇒ 一个字都不喊（否则每次取回都喊一句假话）", async () => {
-    await seedLocal({ [THEME]: "dark" }, NOW_A);
+    // 这一臂要的是"设备那把戳可信"。`㉛` 那把钟是拿**这一行自己的两把戳**对表的（差过一天就当设备那把不可信，改拿云端盖的那把，
+    // `src/cloud/progress.ts:184`），而假云的 `arrived_at` 走真实"现在" ⇒ 这两把戳必须钉在同一个钟上：
+    // 写死日期会随墙钟漂——10-11 那两组常数在起跑十分钟后就还活着、第二天早上同一刻起就翻成 `clock:"arrived"` 而 `kept` 归 0（10-12 实测到的红）。
+    const ownA = Date.now() - 2 * 3_600_000;
+    const ownB = ownA + 3_600_000;
+    await seedLocal({ [THEME]: "dark" }, ownA);
     expect(await pushPrefs({ cloudFetch: fake.fetchImpl })).toEqual({ status: "pushed" });
     // 这台又改了两下、那一发还在 8 秒防抖里：钟与内容都比云上那格新 ⇒ kept，而云上那格是**自己的旧版本**
-    await seedLocal({ [THEME]: "light", [FONT]: "20" }, NOW_B);
+    await seedLocal({ [THEME]: "light", [FONT]: "20" }, ownB);
     const s = await pullCloudPrefs({ cloudFetch: fake.fetchImpl });
     expect(s.kept, "正向对照：现场压根没走到 kept，下面那条「不喊」就是空的（坑 115）").toBe(1);
     expect(prefsForkText(), "把自己上一次推的那一套喊成另一台挑的＝假话").toBe("");
     const anchor = JSON.parse(String(localStorage.getItem(prefStorageKey(KNOWN)))) as { sig: string; updatedAt: number };
-    expect(anchor.updatedAt, "那一枚锚记的是内容＋时刻两样：只比内容会把「我这台又改了还没推」当成对面").toBe(NOW_A);
+    expect(anchor.updatedAt, "那一枚锚记的是内容＋时刻两样：只比内容会把「我这台又改了还没推」当成对面").toBe(ownA);
     expect(anchor.sig.length, "签名是内容本身拼出来的（不是常量哈希，长得很）").toBeGreaterThan(40);
     expect(localStorage.getItem(prefStorageKey(FORK))).toBeNull();
     expect(localStorage.getItem(prefStorageKey(SUPERSEDED))).toBeNull();
