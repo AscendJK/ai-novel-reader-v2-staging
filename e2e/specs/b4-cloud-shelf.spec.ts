@@ -1906,4 +1906,72 @@ test.describe("㊁ 批次 10：卡上那一本没点任何东西就带着那五�
     expect(cloud.objectHits(), "自动搬只走后端那条腿：池子里的原文一页都不许从云上取").toHaveLength(0);
     expect(dataHits(cloud).filter((h) => h.method !== "GET"), "读那一趟不该往云上写任何东西").toHaveLength(0);
   });
+
+  /**
+   * BC35＝**甲**（制作人 2026-10-12「选方案甲自动同步」）在真页面上的那一格。
+   *
+   * BC34 判的是"真搬下来过正文 ⇒ 跟着拉"——那一形里 `movedDown` 自己就是理由，旧口径也过得去。
+   * 甲把触发条件放宽成"开机／登录那一趟也拉一次"，补的正是 BC34 覆盖不到的那条：**架上全有、这一趟一本都没搬**
+   * （＝"先登录后端、之后才开云端"的那台设备；登录门是 `fixed inset-0`，云端设置在后端登录之前点不到）。
+   * 所以第二趟刻意做成"什么都没搬"的一趟：那一趟里唯一能让本机位置换掉的把手，就是甲那五发。
+   *
+   * 它同时是甲那条**固有代价**的现场（他认过）：**云上较新的那一份会悄悄换掉这台没点过的东西**——
+   * 这台从头到尾没读过那本、没按过任何键，屏幕上那句"已读至第 3 章"是云上那格自己盖上来的。
+   * 预算＝每个身份每一页一次（`cloudPullDoneFor` 只在内存里）⇒ 刷一次＝放一趟新的开机那一趟，与产品自己那条出路一致。
+   */
+  test("BC35：架上全有、那一趟一本都没搬 ⇒ 开机那一趟仍把云上那格换进来（甲：零点击，云上那份自己盖上来）", async ({ page }) => {
+    test.setTimeout(180_000);
+    const POS_KEY = `novel-reader-positions:${USER}`;
+    const cloud = await stubCloud(page, { books: [] });
+    await openOnlineWithCard(page, () => ([{
+      id: P_HASH, title: MOVE_TITLE, author: "", fileName: `${MOVE_TITLE}.txt`, fileFormat: "txt",
+      totalChars: P_BODY.length, chapterCount: 3, contentHash: P_HASH, createdAt: 1, updatedAt: 1, joined: true,
+    }]));
+    await signInCloudAndBack(page, cloud);
+    cloud.cloud.putData({
+      owner_id: CLOUD_ACCOUNT_SUB, kind: "progress", key: P_HASH, json: { chapterIndex: 0 },
+      updated_at: new Date(Date.now() + 30_000).toISOString(),
+    });
+
+    /** 本机读到第几章——读产品自己写下的那一把键，不读界面（界面那一片是 IDB 快照，要重拍才动） */
+    const 本机读到 = () => page.evaluate(([k, id]: string[]) => {
+      const raw = localStorage.getItem(k);
+      if (!raw) return -1;
+      try {
+        return (JSON.parse(raw) as Record<string, { chapterIndex?: number }>)[id]?.chapterIndex ?? -1;
+      } catch {
+        return -1;
+      }
+    }, [POS_KEY, P_HASH] as string[]);
+
+    // 第一趟：这一趟**真搬下了正文**（架上原本没有）⇒ 那五格跟着搬书那一圈跑，本机落到云上那格说的"第一章"
+    let 第一趟 = -1;
+    for (let 趟 = 0; 趟 < 3 && 第一趟 !== 0; 趟 += 1) {
+      await page.reload();
+      await expect(sel.folderImportButton(page)).toBeVisible({ timeout: 30_000 });
+      第一趟 = await 本机读到();
+    }
+    expect(第一趟, "三趟开机同步都没把云上那格并进来＝那一发压根没挂在同步那一趟上").toBe(0);
+
+    // 第二趟：那本**已经在架上**、章节完整 ⇒ `shouldDownloadNovel` 假、`movedDown` 是空的。
+    // 这一形里旧口径一发都不出去；只有甲那"开机那一趟也拉一次"才会把刚换上去的那格带进来。
+    cloud.cloud.putData({
+      owner_id: CLOUD_ACCOUNT_SUB, kind: "progress", key: P_HASH, json: { chapterIndex: 2 },
+      updated_at: new Date(Date.now() + 300_000).toISOString(),
+    });
+    let 第二趟 = 0;
+    for (let 趟 = 0; 趟 < 3 && 第二趟 !== 2; 趟 += 1) {
+      await page.reload();
+      await expect(sel.folderImportButton(page)).toBeVisible({ timeout: 30_000 });
+      第二趟 = await 本机读到();
+    }
+    expect(第二趟, "架上全有那一趟没把云上那格换进来＝甲那发（开机就拉）压根没挂上").toBe(2);
+
+    // 屏幕上那句跟着换：这台一个字都没读过这本，"已读至第 3 章"是云上那格自己盖上来的（＝甲那条固有代价的现场）
+    await expect(shelfTitle(page, MOVE_TITLE)).toBeVisible({ timeout: 30_000 });
+    await expect(shelfMainText(page)).toContainText("已读至第 3 章", { timeout: 20_000 });
+
+    expect(cloud.objectHits(), "还是不许去云上取原文：这一趟只动那五格").toHaveLength(0);
+    expect(dataHits(cloud).filter((h) => h.method !== "GET"), "甲那五发全是读腿：一本书都没搬的那一趟不许往云上写一个字").toHaveLength(0);
+  });
 });

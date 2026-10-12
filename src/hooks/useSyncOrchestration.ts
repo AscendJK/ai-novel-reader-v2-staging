@@ -46,6 +46,12 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
   const syncStarted = useRef(false);
   const kickedRef = useRef(false);
   /**
+   * 甲（制作人 2026-10-12「选方案甲自动同步」）那五格的**预算水位**：这个用户名在**这一页**已经拉过就没有。
+   * 只在内存里，刷新即清、不落任何存储 ⇒ 不违反 ㊀-B「不留任何标记」（它记的是"这一页这一位还没拉过"，
+   * 不是"这台曾经拉过什么"）。没有它＝登录那一趟与紧随其后的 `startSync` 各打五发＝十发，那不是甲批的量。
+   */
+  const cloudPullDoneFor = useRef<string | null>(null);
+  /**
    * 服务器明确拒绝时的原因，交给登录界面那行红字（`UsernameLogin.tsx` 的 `error` prop）。
    * 放在这里而不是 AppLayout 自己 setState：知道"为什么被拒"的是本文件的登录流程，而红字
    * 只在登录界面还挂着的时候有用——另一条退出路径（回滚到上一个身份）会立刻关掉登录门，
@@ -67,7 +73,12 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
     window.location.reload();
   }, []);
 
-  const syncJoinedNovels = useCallback(async () => {
+  /**
+   * 后端那一整趟：补发待办 → 列账号书单 → 认亲 → 照 `joined` 名单把本机缺的正文搬下来。
+   * `bootTrip`＝这一趟是**开机／登录那一趟**（`startSync` 与 `handleLogin` 里那几处），不是定时器／服务器推送那一趟。
+   * 只有带这个标记的那一趟才允许在"一本都没搬"时去拉云上那五格（甲；预算见 `cloudPullDoneFor`）。
+   */
+  const syncJoinedNovels = useCallback(async (opts?: { bootTrip?: boolean }) => {
     try {
       const username = localStorage.getItem("sync-username");
       if (!username) return;
@@ -293,22 +304,31 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       // 进度／笔记／摘要／地图／图谱全空，那五样还要读者再点一次『读取云端书库』才落进来。
       // 顺带钉住他认过的固有代价②：**卡＝并集 ⇒ 一台导入／取回的书会出现在这个账号的所有设备上**，
       // 连带那一本名下的五格也一起搬到这台——这是"新设备自动搬"的另一面，不是这一改的副作用。
-      // 三条取舍：①只在**真搬下来过**时才拉（一本都没搬就五发公网是白打，那五格仍归书架那颗按钮）；
+      // 三条取舍：①**触发条件（制作人 2026-10-12「选方案甲自动同步」）**＝`这一趟真搬下来过正文` **或** `这一趟是开机／登录那一趟、
+      //   而这个身份在**这一页**还没拉过`。甲补的是那一条形：登录门是 `fixed inset-0`，云端设置在后端登录**之前**点不到
+      //   ⇒ "先登录后端、之后才开云端"的那台新设备，架上那本在旧口径下永远不会自己补齐那五格（要读者点一次『读取云端书库』）。
+      //   他认下的固有代价＝**每趟开机多五发公网 GET（全读、零写）**＋**云上较新那份会悄悄换掉这台没点过的东西**（地图／图谱是整叠换）。
+      //   预算因此钉死＝每个身份每一页一次（`cloudPullDoneFor` 只在内存里，刷新即清＝不违反 ㊀-B「不留任何标记」）；
+      //   定时器／服务器推送那一趟**不带 `bootTrip`**：甲批的是每趟开机五发，不是每趟同步五发。
       // ②`preferences` 那一格**不在这里**——它不属于任何一本书、换它要另过一道"谁的口味更新"的判断，
       //   放在自动搬里等于开机就悄悄盖掉这台读者的界面（判据在期末那一档）；
       // ③五格各走各的（`allSettled`）：第一发红不许把后面四格一起带走，更不许打断后端那一整条同步；
       // ④红了**不在这一趟补第二发**——下一次开机／下一次同步再试（冷 boot 那五发会撞 `AbortSignal.timeout`，
       //   浏览器层 BC34 量的就是"下一趟真能补上"；在这里自旋＝把读者的开机变成一场赌局）。
+      // 后端那一整条断掉（列书单不 ok、库没绑上）时这一发跟着一起不跑：那一趟连"本机有哪几本"都没对齐，
+      // 五发留给下一趟开机（判据 T3C 最后一条把它钉成规矩，不是顺手的结果）。
       // 还有一格要说清的**限制**（不是这一改带来的）：书架那一片是 IndexedDB 的快照
       // （`BookSelect.tsx:99` 的 `savedNovels` 只在挂载与换身份时重读），同步途中搬下来的那本要下一次刷新才上屏。
       // 真新设备第一次登录后端碰不到它（那一趟跑在书架挂载之前），`broadcast.send` 又天生只通知别的标签页
       // ⇒ 在本机开着的时候插一次局部重绘要动跨标签页那套语义，这一批不做，记在文档 §19。
-      if (movedDown.length > 0) {
+      const 拉那五格 = movedDown.length > 0 || (opts?.bootTrip === true && cloudPullDoneFor.current !== username);
+      if (拉那五格) {
         try {
           const cloudCfg = await loadCloudConfig();
           if (cloudCfg.enabled === true) {
             const live = await getLiveSession(cloudCfg);
             if (live.ok) {
+              cloudPullDoneFor.current = username;
               const creds = { cfg: cloudCfg, session: live.session };
               const settled = await Promise.allSettled([
                 pullCloudProgress({}, creds),
@@ -318,9 +338,10 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
                 pullCloudStacks("graphs", {}, creds),
               ]);
               settled.forEach((r, i) => {
-                if (r.status === "rejected") console.warn(`[cloud] 自动搬之后拉「${CLOUD_PULL_KINDS[i]}」这一发红（不影响其余四格，也不影响后端同步）:`, r.reason);
+                if (r.status === "rejected") console.warn(`[cloud] 这一趟拉「${CLOUD_PULL_KINDS[i]}」那一发红（不影响其余四格，也不影响后端同步）:`, r.reason);
               });
-              console.log(`[cloud] 自动搬完 ${movedDown.length} 本 ⇒ 紧跟着那五格：${CLOUD_PULL_KINDS.map((k, i) => `${k}=${settled[i].status === "fulfilled" ? pullApplied(settled[i].value) : "红"}`).join("/")}`);
+              const 起因 = movedDown.length > 0 ? `自动搬完 ${movedDown.length} 本` : "开机／登录那一趟（甲：这一页还没为这个身份拉过）";
+              console.log(`[cloud] ${起因} ⇒ 那五格：${CLOUD_PULL_KINDS.map((k, i) => `${k}=${settled[i].status === "fulfilled" ? pullApplied(settled[i].value) : "红"}`).join("/")}`);
             }
           }
         } catch (e) { console.warn("[cloud] 自动搬之后那五格取回异常（不打断后端同步）:", e); }
@@ -508,8 +529,8 @@ const applySyncData = useCallback(async (data: SyncData) => {
     prepareSync();
     syncClient.setTimerSyncGate(false);
     setTimeout(() => {
-      syncClient.syncOnce({ force: true }).then(() => syncJoinedNovels()).catch(() => {
-        syncJoinedNovels();
+      syncClient.syncOnce({ force: true }).then(() => syncJoinedNovels({ bootTrip: true })).catch(() => {
+        syncJoinedNovels({ bootTrip: true });
       });
       cleanupDeletedRecords().catch(() => {});
     }, 0);
@@ -633,7 +654,7 @@ const applySyncData = useCallback(async (data: SyncData) => {
             useSummaryStore.getState().setSummaries([]);
             try {
               await syncClient.syncOnce({ force: true });
-              await syncJoinedNovels();
+              await syncJoinedNovels({ bootTrip: true });
               serverSynced = true;
             } catch { /* syncOnce 内部已处理错误 */ }
           } else if (choice === "3") {
@@ -646,7 +667,7 @@ const applySyncData = useCallback(async (data: SyncData) => {
                   const regResult = await syncClient.login(trimmedName, "create");
                   if (regResult.success) {
                     await syncClient.syncOnce({ force: true });
-                    await syncJoinedNovels();
+                    await syncJoinedNovels({ bootTrip: true });
                     serverSynced = true;
                   }
                 } catch { /* server unreachable */ }
@@ -657,14 +678,14 @@ const applySyncData = useCallback(async (data: SyncData) => {
           } else {
             try {
               await syncClient.syncOnce({ force: true });
-              await syncJoinedNovels();
+              await syncJoinedNovels({ bootTrip: true });
               serverSynced = true;
             } catch { /* syncOnce 内部已处理错误 */ }
           }
         } else {
           try {
             await syncClient.syncOnce({ force: true });
-            await syncJoinedNovels();
+            await syncJoinedNovels({ bootTrip: true });
             serverSynced = true;
           } catch { /* syncOnce 内部已处理错误 */ }
         }

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "fake-indexeddb/auto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 
@@ -87,9 +89,20 @@ function serve(novels: Array<Record<string, unknown>>) {
   });
 }
 
-async function run() {
+async function run(bootTrip?: boolean) {
   const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
-  await act(async () => { await result.current.syncJoinedNovels(); });
+  await act(async () => { await result.current.syncJoinedNovels(bootTrip ? { bootTrip: true } : undefined); });
+}
+
+/** 同一个 hook 实例里连打两趟（甲那一格的预算要按"这一页这一个身份"数，跨调用才看得出来） */
+async function runTwo(第一趟: { boot?: boolean; novels: Array<Record<string, unknown>> }, 第二趟: { boot?: boolean; novels: Array<Record<string, unknown>> }) {
+  const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+  serve(第一趟.novels);
+  await act(async () => { await result.current.syncJoinedNovels(第一趟.boot ? { bootTrip: true } : undefined); });
+  const 第一趟腿数 = legCalls();
+  serve(第二趟.novels);
+  await act(async () => { await result.current.syncJoinedNovels(第二趟.boot ? { bootTrip: true } : undefined); });
+  return { 第一趟腿数, 总腿数: legCalls() };
 }
 
 /** 本机书架上有这本（书名行＋一章） */
@@ -148,13 +161,13 @@ describe("判据 T3｜自动搬完正文 ⇒ 紧跟着把那五格拉下来（�
     for (const s of seen) expect(s.正文在库里, `${s.腿} 那一发跑在正文落库**之前** ⇒ 本机还没这本，那一发只会数 orphan`).toBe(true);
   });
 
-  it("这一趟一本都没搬（架上全有）⇒ 那五格一发都不拉（平时开机不白多五发公网）", async () => {
+  it("不带开机标记的那一趟（定时器／服务器推送）＋架上全有一本没搬 ⇒ 那五格一发都不拉", async () => {
     await seedLocalOnShelf("have-1");
     serve([srv("have-1")]);
 
     await run();
 
-    expect(legCalls(), "没有新搬下来的书就不该拉格——那五发在书架那一颗『读取云端书库』里已经归读者自己按").toBe(0);
+    expect(legCalls(), "甲批的是**每趟开机**五发，不是每趟同步五发：推送那一趟没有新正文落库就不许白打公网").toBe(0);
   });
 
   it("章节完整、只是自愈重下的那一本也算搬 ⇒ 照样拉一次", async () => {
@@ -208,5 +221,83 @@ describe("判据 T3B｜这一发不许打断后端那一整条同步，也不许
     await run();
 
     expect(legCalls(), "本机一本都没搬 ⇒ 拿'云上可能有我的格'当理由去列五趟是白打公网").toBe(0);
+  });
+});
+
+/**
+ * 判据 T3C｜**甲**（制作人 2026-10-12「选方案甲自动同步」）：开机／登录那一趟**只要云端登录着就拉一次**，
+ * 不再要求"这一趟真搬下来过正文"。补的是那一条形：登录门是 `fixed inset-0`，云端设置在后端登录之前点不到
+ * ⇒ "先登录后端、之后才配云端"的那台新设备，架上那本永远不会自己补齐那五格（旧口径下要读者自己点一次『读取云端书库』）。
+ * 他认下的固有代价＝每趟开机多五发公网 GET（全读零写）＋**云上较新那份会悄悄换掉这台没点过的东西**（地图／图谱整叠换）。
+ * 预算因此钉死＝**每个身份每一页一次**（两趟开机＝十发不是甲批的量），而"真搬下过正文"那一趟永远要拉（顺序判据在上面）。
+ */
+describe("判据 T3C｜甲：开机那一趟只要云端登录着就拉一次（预算＝每个身份每一页一发）", () => {
+  it("开机那一趟＋架上全有一本没搬 ⇒ 那五格照样各拉一次（旧口径在这一形里是哑的）", async () => {
+    await seedLocalOnShelf("have-1");
+
+    await run(true);
+
+    expect(PROGRESS).toHaveBeenCalledTimes(1);
+    expect(CELLS.mock.calls.map((c) => c[0])).toEqual(["notes", "summaries"]);
+    expect(STACKS.mock.calls.map((c) => c[0])).toEqual(["maps", "graphs"]);
+    expect(PREFS, "口味那一格还是不在这一发里（甲扩的是触发条件，不是射程）").not.toHaveBeenCalled();
+  });
+
+  it("同一个身份连打两趟开机 ⇒ 只拉五发，不拉十发", async () => {
+    const r = await runTwo({ boot: true, novels: [srv("boot-1")] }, { boot: true, novels: [srv("boot-1")] });
+
+    expect(r.第一趟腿数, "第一趟就该拉").toBe(5);
+    expect(r.总腿数, "第二趟一本都没搬又已经为这个身份拉过 ⇒ 不许再白打五发公网").toBe(5);
+  });
+
+  it("换个身份再来一趟开机 ⇒ 那五格再拉一次（水位按身份记，不按页面记）", async () => {
+    await seedLocalOnShelf("have-1");
+    serve([srv("have-1")]);
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+    expect(legCalls()).toBe(5);
+
+    localStorage.setItem("sync-username", "auto-move-user-B");
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+
+    expect(legCalls(), "这一位在本页还没拉过：上一位的账不许替这一位关掉那一发").toBe(10);
+  });
+
+  it("真搬下正文的那一趟永远拉 ⇒ 开机预算不许把它压掉（顺序判据归 T3）", async () => {
+    await seedLocalOnShelf("have-1");
+    serve([srv("have-1")]);
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+    expect(legCalls(), "第一趟：架上全有、一本没搬，靠开机那一发拉").toBe(5);
+
+    serve([srv("have-1"), srv("mv-late")]);
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+
+    expect(legCalls(), "第二趟真搬下一本新书 ⇒ 那五格必须跟着这一趟走，哪怕水位已经置过").toBe(10);
+  });
+
+  it("开机那一趟但云总开关关着 ⇒ 一发都不出去（甲改的是触发条件，不是那道闸）", async () => {
+    cloudStub.cfg = { ...cloudStub.cfg, enabled: false };
+
+    await run(true);
+
+    expect(legCalls()).toBe(0);
+  });
+
+  it("开机那一趟后端没连上（列书单 500）⇒ 这一趟不拉，等下一趟开机", async () => {
+    apiFetch.mockImplementation(async () => ({ ok: false, status: 500, json: async () => [] }));
+
+    await run(true);
+
+    expect(legCalls(), "后端那一整条已经断了：这一趟先把正文与书架对齐，那五发留给下一趟开机").toBe(0);
+  });
+
+  it("挂点名单逐字点名：带甲标记的只有开机／登录那五处，`applySyncData` 那一处必须不带", () => {
+    const src = readFileSync(path.resolve(__dirname, "../useSyncOrchestration.ts"), "utf8");
+    const 带标记 = src.match(/syncJoinedNovels\(\{ bootTrip: true \}\)/g) ?? [];
+    const 不带 = src.match(/syncJoinedNovels\(\)/g) ?? [];
+
+    expect(带标记.length, "开机／登录那一趟＝`startSync` 两处（成功／失败都收尾）＋登录里那四条分支，共六处；少一处＝那条链没接上甲").toBe(6);
+    expect(不带.length, "只剩 `applySyncData` 那一处不带：定时器／推送那一趟拉五发不是甲批的预算（这一处要是也带上，每趟同步都多五发公网）").toBe(1);
   });
 });
