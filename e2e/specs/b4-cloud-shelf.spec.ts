@@ -1798,3 +1798,112 @@ test.describe("期末：阅读口味整包换与一键换回在真页面上（�
     expect((back.json as { updatedAt: number }).updatedAt, "带着旧时刻推回去，下一轮对面一比又把自己那份当最新的换掉").toBeGreaterThanOrEqual(t0);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ㊁ 批次 10：新设备自动搬整架（制作人 2026-10-12 午「第二格」）。
+//
+// jsdom 那一档（`shelf-auto-move-cloud-legs.test.ts` 判据 T3／T3B）判的是"钩子在那趟同步里
+// 会拉那五格、而且排在正文落库之后"。这一条判的是**读者看得见的那一格**：卡片自己改口
+// 「已读至第 3 章」，全程没点过『读取云端书库』——那是这一批的产品承诺，只有真页面能证。
+//
+// 顺序是这一条的本体，不是实现细节：三条下云腿都拿"本机书架有没有这本"起手，本机还没这本时
+// 只数一枚 `orphan` 一个字不写 ⇒ 先拉格后搬书 ＝ 云上那一格永远并不进来，症状正好是
+// "书搬来了却像从没读过"。所以那一格**排在第二趟之前摆好**（第一趟云上还没有它，也不该有）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+const MOVE_TITLE = "自动搬那本";
+/** 后端那一行的章节（派生 id 形状 `<书指纹>-chN`，与 `server/routes/novels.js` 下发那一份同形） */
+const MOVE_CHAPTERS = [0, 1, 2].map((i) => ({
+  id: `${P_HASH}-ch${i + 1}`, novelId: P_HASH, index: i,
+  title: `第${["一", "二", "三"][i]}章`, content: `${MOVE_TITLE}的第${i + 1}章正文。`,
+  startOffset: 0, endOffset: 12,
+}));
+
+/**
+ * 与 `openOnline` 同一套在线台架，只差一件事：**服务器什么时候把那本报告成 joined 由测试握着**。
+ * 这一档要的是"这台第一次听说卡上有这本"的那一趟同步，而不是页面一打开就搬完（那时云端还没登录）。
+ */
+async function openOnlineWithCard(page: Page, card: () => unknown[]): Promise<Backend> {
+  const backend = await stubBackend(page, {
+    ...idleTtsStatus,
+    "GET /api/novels": () => ({ body: card() }),
+    "GET /api/novels/**": { body: MOVE_CHAPTERS },
+    "GET /api/rag/statuses/all": { body: {} },
+    "POST /api/novels": { body: { novelId: P_HASH } },
+    "POST /api/novels/**": { body: { ok: true } },
+    "POST /api/sync/**": { body: { ok: true } },
+    "GET /api/sync/**": { body: { ok: true, data: null } },
+  });
+  await page.addInitScript((u) => {
+    localStorage.setItem("sync-username", u);
+    localStorage.setItem("sync-token", "e2e-token");
+  }, USER);
+  await openApp(page);
+  await expect(sel.folderImportButton(page)).toBeVisible({ timeout: 20_000 });
+  return backend;
+}
+
+test.describe("㊁ 批次 10：卡上那一本没点任何东西就带着那五格落到这台", () => {
+  /**
+   * BC34 判的是**数据自己来了**：全程没点过『读取云端书库』，那本的正文与云上那一格进度都落进了这台。
+   *
+   * 两处台架取舍要说清，别让它们看起来像产品在放水：
+   * ①**上屏要再刷一次**——书架那一片是 IndexedDB 的快照（`BookSelect.tsx:99` 的 `savedNovels` 只在挂载
+   *    与换身份时重读），同步途中落进来的东西不会自己重拍。真新设备第一次登录后端没有这一格，
+   *    因为那一趟跑在书架挂载**之前**；这一档为了"云端先登录"（登录门是 `fixed inset-0`，登录前点不到设置）
+   *    只能让搬书那一趟落在书架已挂载之后。记成已知限制（文档 §19），不改产品：在本机开着的时候
+   *    插一次局部重绘＝动跨标签页那套广播语义（`broadcast.send` 天生只通知**别的**标签页）。
+   * ②**那五发在冷 boot 上会超时**（假云也躲不过 Vite 编译窗：`listCloudData` 带着 `AbortSignal.timeout`，
+   *    量到过一次 `status:"failed", reason:"offline"`）。产品本来就有的出路是"下一次开机再试"，
+   *    台架跟着走同一条路（最多三趟），不在测试里替它按那颗按钮。
+   */
+  test("BC34：第二次同步 ⇒ 正文自动落库＋云上那格进度自动并入，全程零点击（读腿跟着搬书那一圈跑）", async ({ page }) => {
+    test.setTimeout(180_000);
+    const POS_KEY = `novel-reader-positions:${USER}`;
+    const cloud = await stubCloud(page, { books: [] });
+    let joined = false;
+    await openOnlineWithCard(page, () => (joined
+      ? [{ id: P_HASH, title: MOVE_TITLE, author: "", fileName: `${MOVE_TITLE}.txt`, fileFormat: "txt",
+        totalChars: P_BODY.length, chapterCount: 3, contentHash: P_HASH, createdAt: 1, updatedAt: 1, joined: true }]
+      : []));
+    await signInCloudAndBack(page, cloud);
+    cloud.cloud.putData({
+      owner_id: CLOUD_ACCOUNT_SUB, kind: "progress", key: P_HASH, json: { chapterIndex: 2 },
+      updated_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    // 第一趟：卡上还没有这本 ⇒ 架上不该有它（顺带钉住"自动搬不许去云上取原文"：池子里压根没这本书）
+    await expect(shelfTitle(page, MOVE_TITLE)).toHaveCount(0);
+
+    /** 云上那一格有没有真并进本机——读产品自己写下的那一把键，不读界面（界面那一格要等重拍快照） */
+    const 进度已并入 = () => page.evaluate(([k, id]: string[]) => {
+      const raw = localStorage.getItem(k);
+      if (!raw) return false;
+      try {
+        return (JSON.parse(raw) as Record<string, { chapterIndex?: number }>)[id]?.chapterIndex === 2;
+      } catch {
+        return false;
+      }
+    }, [POS_KEY, P_HASH] as string[]);
+
+    joined = true;
+    let 搬到 = false;
+    for (let 趟 = 0; 趟 < 3 && !搬到; 趟 += 1) {
+      await page.reload();
+      await expect(sel.folderImportButton(page)).toBeVisible({ timeout: 30_000 });
+      搬到 = await 进度已并入();
+    }
+    expect(搬到, "三趟开机同步都没把那格并进来＝那一发压根没挂在同步那一趟上").toBe(true);
+
+    // 再刷一次＝书架重拍快照：那本与那一格都在本机库里，所以上屏不需要任何一次『读取云端书库』
+    await page.reload();
+    await expect(sel.folderImportButton(page)).toBeVisible({ timeout: 30_000 });
+    await expect(shelfTitle(page, MOVE_TITLE)).toBeVisible({ timeout: 30_000 });
+    await expect(shelfMainText(page)).toContainText("已读至第 3 章", { timeout: 20_000 });
+
+    const progressLists = dataHits(cloud).filter((h) => h.method === "GET" && h.url.includes("kind=eq.progress"));
+    expect(progressLists.length, "那一趟要真去列过 progress 那一类，否则上面那句是界面自己在猜").toBeGreaterThan(0);
+    expect(cloud.objectHits(), "自动搬只走后端那条腿：池子里的原文一页都不许从云上取").toHaveLength(0);
+    expect(dataHits(cloud).filter((h) => h.method !== "GET"), "读那一趟不该往云上写任何东西").toHaveLength(0);
+  });
+});

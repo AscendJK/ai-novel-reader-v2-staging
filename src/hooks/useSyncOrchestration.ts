@@ -11,6 +11,10 @@ import { shouldDownloadNovel, shouldDeleteLocalNovel, rekeyNovelOwnedRows } from
 import { syncClient } from "@/sync/sync-client";
 import { flushPendingLeaves, getPendingCloudHalves, markCloudDelivered } from "@/sync/pending-leave";
 import { replayRetreats } from "@/cloud/reconcile";
+import { getLiveSession, loadCloudConfig } from "@/cloud/auth";
+import { pullCloudProgress } from "@/cloud/progress";
+import { pullCloudCells } from "@/cloud/cell";
+import { pullCloudStacks } from "@/cloud/stack";
 import { gatherChanges, applyServerData } from "@/sync/sync-bridge";
 import type { SyncData } from "@/sync/types";
 import { apiFetch, getEffectiveServerUrl } from "@/lib/api-client";
@@ -25,6 +29,15 @@ import { addLocalUser, removeLocalUser, getLocalUsers, renameUserScopedSettings 
 interface SyncOrchestrationOptions {
   onSyncReady: () => void;
   setLocalUsers: (users: string[]) => void;
+}
+
+/** 自动搬完正文之后紧跟着拉的那五格（顺序＝下面 `Promise.allSettled` 那一串，只用来把日志对上名字） */
+const CLOUD_PULL_KINDS = ["progress", "notes", "summaries", "maps", "graphs"] as const;
+
+/** 那一格并进来多少条：进度／笔记／摘要报 `applied`，地图／图谱整叠换报 `added`＋`replaced`。只进控制台日志 */
+function pullApplied(v: unknown): number {
+  const s = v as { applied?: number; added?: number; replaced?: number };
+  return s.applied ?? (s.added ?? 0) + (s.replaced ?? 0);
 }
 
 export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchestrationOptions) {
@@ -219,6 +232,8 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       // ㊀ 里"甲"那道一次性的闸与"空书架不对账"那道护栏都随之消失——不再比对，就没有可比对错的两样东西）。
       // 「在架」有两种长相：本机有同 id 的行，或本机某行与它同一枚字节指纹（认亲那条腿负责把前者并成后者）
       const shelfHashes = new Set(localNovels.map((n) => n.contentHash).filter((h): h is string => !!h));
+      /** 这一趟真往本机落了正文的书（新搬的＋自愈重下的）。下面那五格的取回只跟着它跑，一本都没搬就一发都不出 */
+      const movedDown: string[] = [];
 
       for (const sn of list) {
         if (!sn.joined) continue;
@@ -268,6 +283,47 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
           }
         });
         addNovel({ ...sn, contentHash: sn.contentHash ?? undefined, chapters, chapterCount: chapters.length, fileFormat: sn.fileFormat as "txt" | "epub" });
+        movedDown.push(sn.id);
+      }
+
+      // **㊁ 批次 10（制作人 2026-10-12 午「第二格：新设备自动搬整架」）：搬完正文当场把那五格也拉下来。**
+      // 三条下云腿全都拿"本机书架上有没有这本"起手（`cell.ts:320`／`stack.ts:224`／`progress.ts:219`
+      // 先按 `db.novels` 建"指纹→本机 id"表），本机还没这本时它们只数一枚 `orphan`、一个字不写
+      // ⇒ 这一发必须排在上面那一圈**之后**，否则"自动搬整架"搬回来的是一本**空书**：正文在，
+      // 进度／笔记／摘要／地图／图谱全空，那五样还要读者再点一次『读取云端书库』才落进来。
+      // 顺带钉住他认过的固有代价②：**卡＝并集 ⇒ 一台导入／取回的书会出现在这个账号的所有设备上**，
+      // 连带那一本名下的五格也一起搬到这台——这是"新设备自动搬"的另一面，不是这一改的副作用。
+      // 三条取舍：①只在**真搬下来过**时才拉（一本都没搬就五发公网是白打，那五格仍归书架那颗按钮）；
+      // ②`preferences` 那一格**不在这里**——它不属于任何一本书、换它要另过一道"谁的口味更新"的判断，
+      //   放在自动搬里等于开机就悄悄盖掉这台读者的界面（判据在期末那一档）；
+      // ③五格各走各的（`allSettled`）：第一发红不许把后面四格一起带走，更不许打断后端那一整条同步；
+      // ④红了**不在这一趟补第二发**——下一次开机／下一次同步再试（冷 boot 那五发会撞 `AbortSignal.timeout`，
+      //   浏览器层 BC34 量的就是"下一趟真能补上"；在这里自旋＝把读者的开机变成一场赌局）。
+      // 还有一格要说清的**限制**（不是这一改带来的）：书架那一片是 IndexedDB 的快照
+      // （`BookSelect.tsx:99` 的 `savedNovels` 只在挂载与换身份时重读），同步途中搬下来的那本要下一次刷新才上屏。
+      // 真新设备第一次登录后端碰不到它（那一趟跑在书架挂载之前），`broadcast.send` 又天生只通知别的标签页
+      // ⇒ 在本机开着的时候插一次局部重绘要动跨标签页那套语义，这一批不做，记在文档 §19。
+      if (movedDown.length > 0) {
+        try {
+          const cloudCfg = await loadCloudConfig();
+          if (cloudCfg.enabled === true) {
+            const live = await getLiveSession(cloudCfg);
+            if (live.ok) {
+              const creds = { cfg: cloudCfg, session: live.session };
+              const settled = await Promise.allSettled([
+                pullCloudProgress({}, creds),
+                pullCloudCells("notes", {}, creds),
+                pullCloudCells("summaries", {}, creds),
+                pullCloudStacks("maps", {}, creds),
+                pullCloudStacks("graphs", {}, creds),
+              ]);
+              settled.forEach((r, i) => {
+                if (r.status === "rejected") console.warn(`[cloud] 自动搬之后拉「${CLOUD_PULL_KINDS[i]}」这一发红（不影响其余四格，也不影响后端同步）:`, r.reason);
+              });
+              console.log(`[cloud] 自动搬完 ${movedDown.length} 本 ⇒ 紧跟着那五格：${CLOUD_PULL_KINDS.map((k, i) => `${k}=${settled[i].status === "fulfilled" ? pullApplied(settled[i].value) : "红"}`).join("/")}`);
+            }
+          }
+        } catch (e) { console.warn("[cloud] 自动搬之后那五格取回异常（不打断后端同步）:", e); }
       }
     } catch (e) { console.error("syncJoinedNovels:", e); }
   }, [addNovel]);

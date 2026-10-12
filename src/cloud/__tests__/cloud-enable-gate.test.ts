@@ -101,6 +101,11 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
     // 这一跑**实扫 18 处**，两界都是量回来的：地板 18 绿，抬到 19 当场红（`expected 18 to be greater than or equal to 19`）
     // ⇒ `retreatCloudBook` 那一支真在册（不在册就回 17，18 那一界绿不了）。地板跟着出口升降，
     // 悄悄不判才是允许的反面；那两支的旧读数留在 §18 的刀账里）。
+    // ㊁ 批次 10（新设备自动搬整架）再 **+5 → 23**：`useSyncOrchestration.ts` 的同步那一趟里、搬完正文之后那五发
+    // `pullCloudProgress` ×1 ＋ `pullCloudCells`("notes"/"summaries") ×2 ＋ `pullCloudStacks`("maps"/"graphs") ×2。
+    // 这一跑**实扫 23 处**（地板 18 那时已经绿着跑到 23，所以 18 不再跟着出口＝地板落后于事实，抬到实测值）：
+    // 界 23 绿，抬到 24 当场红（同一根句式的读数）。**这一支漏闸的症状比读腿贵一档**：
+    // 它挂在**每次同步**上，开关关着也会变成每趟开机五发公网。
     // ⚠ 这一条**抓不到"摘掉 `handleCloudImport` 顶上那道闸"**（刀 KP4a 实测：摘掉之后 7 条全绿）。
     // 原因在上面那句"往上看最近的函数起手"：`handleCloudImport` 的起手是 `const x = useCallback(async (…) =>`，
     // `FUNC_START` 认不出那种形状 ⇒ 窗一路够到上面 `scanCloud` 第 488 行那句 `enabled !== true`，白借了别人的闸。
@@ -114,7 +119,7 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
     // 六个组件调用点**不在这 18 里**，这是设计好的：它们调的是 `scheduleCellPushGated`／`scheduleStackPushGated`，
     // 正则按名字扫不到它（名字后面跟的是 `Gated(`），那一格的闸在门轴函数体内两行处——
     // "绕过门轴自己 import 发射手"由下面那条名单钉，不是没判。
-    expect(checked).toBeGreaterThanOrEqual(18);
+    expect(checked).toBeGreaterThanOrEqual(23);
   });
 
   it("没有一处云端请求出口漏了闸", () => {
@@ -160,10 +165,15 @@ describe("四层的写腿门轴各自一只（`cell.ts`／`stack.ts`／`prefs.ts
     hits.filter((f) => readFileSync(path.join(SRC, f), "utf8").includes(`from "@/cloud/${mod}"`)).sort();
 
   it("三期那一层的 import 处逐字点名（少一只＝名单没跟上；多一只＝有人绕过门轴）", () => {
+    // 第四只是 ㊁ 批次 10 的挂点：`useSyncOrchestration.ts` 里那一发 `pullCloudStacks`——
+    // **只读的腿**（地图／图谱整叠取回），不是写腿发射手。它挂在同步那一趟"搬完正文之后"，
+    // 因为三条下云腿都拿"本机书架有没有这本"起手，本机还没这本时只数 `orphan` 一个字不写
+    // ⇒ 不跟着搬书那一圈跑，「新设备自动搬」搬回来的就是一本空书。牙在 `shelf-auto-move-cloud-legs`（T3）。
     expect(importersOf("stack")).toEqual([
       "components/layout/BookSelect.tsx",
       "components/summary/shared/CloudStackNotice.tsx",
       "hooks/useCloudCellSync.ts",
+      "hooks/useSyncOrchestration.ts",
     ]);
   });
 
