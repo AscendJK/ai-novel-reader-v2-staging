@@ -268,3 +268,72 @@ describe("判据 T2｜云上那半句的补发挂点：同步这一趟真去说�
     expect(await getUserDB().novels.get("plain-1"), "顺带：这一趟照常按名单把这本搬下来").toBeTruthy();
   });
 });
+
+/**
+ * 判据 T3｜#362 乙：**同一整趟里两圈重入**时，云上那半句只许说一遍。
+ *
+ * 为什么会有两圈（真云台架量出来的形状，不是构造出来的）：一次登录里 `syncJoinedNovels` 会被 call 两回
+ * ——`useSyncOrchestration.ts:531-533`（`startSync` 的 `setTimeout`，带 `bootTrip`）与 `:373`
+ * （服务器回包 `applySyncData` 那一圈）。账上那一行要等整趟网络往返回来才由 `markCloudDelivered` 划掉，
+ * 而这一档把 `replayRetreats` 打成"过一会儿才回"，两圈就必然都读到同一枚非空账 ⇒ 各发一遍
+ * （真云上数到的就是两发逐字相同的 `DELETE cloud_data`）。
+ *
+ * **两臂各钉一头，缺一条就退化成甲**：
+ * - 重入那一形（同时在飞）不许说第二遍 ⇒ 这是 #362 的病；
+ * - **先后两圈**（前一圈报了"没说完"）必须照说第二遍 ⇒ 这一条是甲（"每身份每页只补一次"）会红的那一头，
+ *   留着它就是替"乙不是甲"这件事站岗。
+ */
+describe("判据 T3｜补发那半句不许在同一刻的两圈里说两遍（#362 乙），也不许因此不再说该说的第二遍", () => {
+  /** 让云端那一发**过 15 毫秒才回**：两圈必须真重叠，否则读数会绿在微任务顺序上 */
+  const slowReplay = (out: { delivered: Array<{ novelId: string; contentHash: string }>; held: Array<{ novelId: string; contentHash: string }> }) =>
+    replayRetreats.mockImplementation(async () => {
+      await new Promise((r) => { setTimeout(r, 15); });
+      return out;
+    });
+
+  /** 同一刻起两圈（不 await 第一圈）＝真页面里 `startSync` 那一圈与服务器回包那一圈撞在一起 */
+  async function runTwice() {
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    await act(async () => {
+      await Promise.all([result.current.syncJoinedNovels(), result.current.syncJoinedNovels()]);
+    });
+  }
+
+  it("同一刻两圈重入、账上欠一本 ⇒ 云端那只手只被 call 一遍（今天红：两圈各发一遍＝云上两发逐字相同的 DELETE）", async () => {
+    const { enqueuePendingLeave } = await import("@/sync/pending-leave");
+    const H = "a".repeat(64);
+    enqueuePendingLeave("reentry-half", H);
+    slowReplay({ delivered: [{ novelId: "reentry-half", contentHash: H }], held: [] });
+    serve([]);
+
+    await runTwice();
+
+    expect(replayRetreats, "同一本在同一刻的两圈里各说一遍＝云上多一发逐字相同的 DELETE（#362 实测那一趟多 1 发）").toHaveBeenCalledTimes(1);
+    expect(JSON.parse(localStorage.getItem(PENDING_LEAVE_KEY) || "[]"),
+      "说完那一本必须从账上消失（去重不许靠「这一页不再补」来掩盖没划账）").toEqual([]);
+  });
+
+  it("先后两圈（同一页、同一个 hook）：前一圈报了「没说完」⇒ 后一圈必须照说第二遍（这条就是「乙不是甲」的那一头）", async () => {
+    const { enqueuePendingLeave, getPendingRetreats } = await import("@/sync/pending-leave");
+    const H = "b".repeat(64);
+    enqueuePendingLeave("held-then-retried", H);
+    serve([]);
+
+    // 两圈必须共用**同一个 hook 实例**：真页面里 `startSync` 那一圈与服务器回包那一圈就在同一页的同一个
+    // `useSyncOrchestration` 上。各自 `renderHook` 一次＝内存那格水位天生是新的，甲那种"说过就不再补"
+    // 的记法照样绿（我这把刀第一版就是这么假绿的，坑 245）。
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+
+    // 第一圈：云上红，报"没说通"，账上那行必须留着
+    replayRetreats.mockResolvedValueOnce({ delivered: [], held: [{ novelId: "held-then-retried", contentHash: H }] });
+    await act(async () => { await result.current.syncJoinedNovels(); });
+    expect(replayRetreats).toHaveBeenCalledTimes(1);
+    expect(getPendingRetreats().map((r) => r.novelId), "没说完就不许划账").toEqual(["held-then-retried"]);
+
+    // 第二圈：账还在、同一页 ⇒ 这句话还得再说一遍（甲会把这一臂挡成"每页只补一次"而红在这里）
+    replayRetreats.mockResolvedValueOnce({ delivered: [{ novelId: "held-then-retried", contentHash: H }], held: [] });
+    await act(async () => { await result.current.syncJoinedNovels(); });
+    expect(replayRetreats, "前一圈没说完 ⇒ 后一圈照补；这一臂挡掉就变成甲，不是乙").toHaveBeenCalledTimes(2);
+    expect(JSON.parse(localStorage.getItem(PENDING_LEAVE_KEY) || "[]"), "第二圈说完了，整行从字节上消失").toEqual([]);
+  });
+});

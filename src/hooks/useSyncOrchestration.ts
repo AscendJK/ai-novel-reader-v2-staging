@@ -52,6 +52,16 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
    */
   const cloudPullDoneFor = useRef<string | null>(null);
   /**
+   * #362 乙：**正在补说**的那几本（键＝`身份|书`）。一次登录里 `syncJoinedNovels` 会跑两圈
+   * （`startSync` 的 `setTimeout` 与服务器回包 `applySyncData`），而账上那一行要等整趟网络往返回来
+   * 才由 `markCloudDelivered` 划掉 ⇒ 两圈都读到同一枚非空账 ⇒ 云上那一本名下那些格被摘两遍
+   * （真云台架数到的就是两发逐字相同的 `DELETE cloud_data`）。
+   * 只挡「同时在飞」那一形：**先后两圈照补**（前一圈报了没说完，后一圈还得说），所以它不是"每页一次"那种闸
+   * ——那一种（甲）会把合法的第二回一起削掉。判据 T3 那两臂一臂钉这个、一臂钉那个。
+   * 与 `cloudPullDoneFor` 同样只在内存：刷新即清＝不违反 ㊀-B「不留任何标记」。
+   */
+  const cloudReplayInFlight = useRef<Set<string>>(new Set());
+  /**
    * 服务器明确拒绝时的原因，交给登录界面那行红字（`UsernameLogin.tsx` 的 `error` prop）。
    * 放在这里而不是 AppLayout 自己 setState：知道"为什么被拒"的是本文件的登录流程，而红字
    * 只在登录界面还挂着的时候有用——另一条退出路径（回滚到上一个身份）会立刻关掉登录门，
@@ -91,12 +101,17 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       // 排在拉服务器列表**前面**是设计好的：下面那一圈"照账号名单搬书"要按 `joined` 起手，
       // 刚摘掉的那几格不许被同一趟再当新增搬回来。这只手不抛、闸在它自己那层（`openCloudGate`），
       // 但这一趟不许因为云上没连上就打断后端那一整条同步。
-      const cloudHalves = getPendingCloudHalves();
+      const cloudHalves = getPendingCloudHalves().filter((r) => !cloudReplayInFlight.current.has(`${username}|${r.novelId}`));
       if (cloudHalves.length > 0) {
+        for (const r of cloudHalves) cloudReplayInFlight.current.add(`${username}|${r.novelId}`);
         try {
           const replayed = await replayRetreats({}, cloudHalves);
           if (replayed.delivered.length > 0) markCloudDelivered(replayed.delivered.map((r) => r.novelId));
         } catch (e) { console.warn("[cloud] 退仓云上那半句补发异常（不打断后端同步）:", e); }
+        finally {
+          // 没说成的那些行**必须**从这一格放回去：账还在，先后两圈里后一圈还得再说一遍（那是判据 T3 的第二臂）
+          for (const r of cloudHalves) cloudReplayInFlight.current.delete(`${username}|${r.novelId}`);
+        }
       }
 
       const resp = await apiFetch(`/api/novels?username=${encodeURIComponent(username)}`);
