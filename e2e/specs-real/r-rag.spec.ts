@@ -113,24 +113,41 @@ async function dimFromDB(page: Page, novelId: string): Promise<number | undefine
 }
 
 /**
- * 等 `/api/rag/model-proxy` 的限流窗过去（`rag.js:337` 的 `rateLimit(10)`，按 IP、一分钟）。
+ * 等 `/api/rag/model-proxy` 放行（`rag.js:385` 的 `rateLimit(10)`，按 IP、一分钟）。
  *
  * 为什么这一档必须等：浏览器一开机就为预取打这只接口两次，于是一串用例跑下来，
  * 用户（这里就是 R-C1）那一次真取模型会撞上 429 —— 而修复前那次的表现是"点了构建
  * 什么也没发生"（判据见主套 F7）。这一档不桩任何接口，所以只能等真闸门开。
  * 探的是 `config.json`（几百字节），不会替判据把 22.9MB 的权重提前下下来。
+ *
+ * 为什么失败消息要端出**探到的状态码分布＋后端原话**（10-13 夜学的）：这一版以前把消息写死成
+ * "一直接着 429，限流窗没过去"，可这条预探只区分得了"200 / 不是 200"。真出事那天镜像站是
+ * **TCP 连不上**（`rag.js:499` 回 502），那句却把人的下一步支去"等限流窗"。
+ * 规则：**消息里只允许出现这条判据自己量到的东西**，根因由后端那句原话（产品自己拼的实话）带出来。
  */
+const HEADROOM_WAIT_MS = 150_000;
+const HEADROOM_EVERY_MS = 5_000;
+
 async function waitForProxyHeadroom(page: Page): Promise<void> {
   const probe = `${ORIGIN}/api/rag/model-proxy/${ENGINE}/resolve/main/config.json`;
-  await expect
-    .poll(
-      async () => {
-        const r = await page.request.get(probe);
-        return r.status();
-      },
-      { timeout: 150_000, intervals: [5_000], message: "model-proxy 一直接着 429，限流窗没过去" },
-    )
-    .toBe(200);
+  const seen = new Map<number, number>();
+  let lastNote: string | undefined;
+  const deadline = Date.now() + HEADROOM_WAIT_MS;
+  for (;;) {
+    const r = await page.request.get(probe);
+    const status = r.status();
+    seen.set(status, (seen.get(status) ?? 0) + 1);
+    if (status === 200) return;
+    const body = (await r.json().catch(() => null)) as { error?: unknown } | null;
+    lastNote = typeof body?.error === "string" ? body.error : "（回包里没有 error 这句话）";
+    if (Date.now() >= deadline) break;
+    await new Promise((wake) => setTimeout(wake, HEADROOM_EVERY_MS));
+  }
+  const dist = [...seen].map(([code, n]) => `${code}×${n}`).join("，");
+  throw new Error(
+    `model-proxy 预探 ${HEADROOM_WAIT_MS / 1000} 秒内没拿到 200：探到 ${dist}。` +
+      `后端最后那句原话：${lastNote ?? "（没读到非 200 的回包）"}`,
+  );
 }
 
 test.describe.serial("真后端：模型真下载、索引真建、问一句真搜得回来", () => {
