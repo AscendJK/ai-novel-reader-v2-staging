@@ -38,7 +38,8 @@ export class SyncClient {
   private pushFloor = 0;
   // 本轮积压中"已推送"的记录 id：收集用 aboveOrEqual（为了不跳过同时间戳的
   // 未推记录），必须靠这个集合排除已推的那些；积压清空/重登时重置
-  private pushedIds = new Set<string>();
+  /** 本批已推记录 → 推上去那一版的时间戳（R3-4：排除要按版本，只按 id 会让批间隙的编辑永久丢） */
+  private pushedVersions = new Map<string, number>();
   // 因服务端孤儿拒收而暂停提交水位的连续轮数（见 settleAfterPush）
   private orphanRounds = 0;
   /** 连续几轮"服务端下发的东西没落住"（见 `APPLY_HOLD_ROUNDS`） */
@@ -46,7 +47,7 @@ export class SyncClient {
   private static readonly MAX_ORPHAN_ROUNDS = 3;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  private gatherChanges: ((lastSyncTime: number, excludeIds?: ReadonlySet<string>) => Promise<GatherResult>) | null = null;
+  private gatherChanges: ((lastSyncTime: number, excludeVersions?: ReadonlyMap<string, number>) => Promise<GatherResult>) | null = null;
   private applyData: ChangeCallback | null = null;
   private isAiRunning: () => boolean = () => false;
   private onKicked: ((username: string) => void) | null = null;
@@ -197,7 +198,7 @@ export class SyncClient {
   }
 
   start(opts: {
-    gatherChanges: (lastSyncTime: number, excludeIds?: ReadonlySet<string>) => Promise<GatherResult>;
+    gatherChanges: (lastSyncTime: number, excludeVersions?: ReadonlyMap<string, number>) => Promise<GatherResult>;
     applyData: ChangeCallback;
     isAiRunning: () => boolean;
     onKicked: (username: string) => void;
@@ -305,7 +306,7 @@ export class SyncClient {
       const gatherStartedAt = Date.now();
       // 收集起点 = max(持久化水位, 积压游标)：积压分批推送时从上一批之后继续
       const gatherFloor = Math.max(this.lastSyncTime, this.pushFloor);
-      const gathered = await this.gatherChanges(gatherFloor, this.pushedIds);
+      const gathered = await this.gatherChanges(gatherFloor, this.pushedVersions);
       const changes = gathered.data;
       const batchMaxUpdatedAt = gathered.maxUpdatedAt;
       const batchHasMore = gathered.hasMore;
@@ -548,7 +549,7 @@ export class SyncClient {
       // 游标，可能落在本批某些已推记录的时间戳之下，那些记录下一轮会被重新
       // 收集——不登记就会每轮重复推同一批
       for (const key of ["summaries", "notes", "maps", "graphs"] as const) {
-        for (const row of changes[key] ?? []) this.pushedIds.add(row.id);
+        for (const row of changes[key] ?? []) this.pushedVersions.set(row.id, row.updatedAt);
       }
       if (batchMaxUpdatedAt > this.pushFloor) this.pushFloor = batchMaxUpdatedAt;
       console.log("[sync] more data to sync, scheduling next batch...");
@@ -581,7 +582,7 @@ export class SyncClient {
   /** 重置积压游标与已推 id 集合（登录/登出/被踢/积压清空时） */
   private resetPushCursor() {
     this.pushFloor = 0;
-    this.pushedIds = new Set();
+    this.pushedVersions = new Map();
   }
 
   /**

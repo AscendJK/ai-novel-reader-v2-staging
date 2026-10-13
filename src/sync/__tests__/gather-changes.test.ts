@@ -16,15 +16,15 @@ const USER = "cursor-tester";
 const BATCH = 50;
 
 /** sync-client.ts 推进游标的方式：pushFloor = 上一批返回的保守游标，
- *  并把上一批推过的全部 id 加入排除集（见 settleAfterPush） */
-function pushedIdsOf(gathered: GatherResult): Set<string> {
+ *  并把上一批推过的记录连同**当时那一版的时间戳**加入排除集（见 settleAfterPush）。
+ *  带版本是必需的（R3-4）：只按 id 排除的话，批次间隙被编辑过的那条，新版本会被
+ *  连同旧版本一起排除、随后水位一跃而过 ⇒ 永久推不上后端。 */
+function pushedVersionsOf(gathered: GatherResult): Map<string, number> {
   const d = gathered.data;
-  return new Set<string>([
-    ...(d.summaries ?? []),
-    ...(d.notes ?? []),
-    ...(d.maps ?? []),
-    ...(d.graphs ?? []),
-  ].map((row) => row.id));
+  return new Map<string, number>(
+    [...(d.summaries ?? []), ...(d.notes ?? []), ...(d.maps ?? []), ...(d.graphs ?? [])]
+      .map((row) => [row.id, row.updatedAt] as [string, number]),
+  );
 }
 
 async function seed(
@@ -69,7 +69,7 @@ describe("gatherChanges 分批游标不变量", () => {
     expect(first.data.summaries).toHaveLength(BATCH);
     expect(first.hasMore).toBe(true);
 
-    const second = await gatherChanges(first.maxUpdatedAt, pushedIdsOf(first));
+    const second = await gatherChanges(first.maxUpdatedAt, pushedVersionsOf(first));
     const ids = (second.data.summaries as { id: string }[]).map((s) => s.id);
     // 第 51 条摘要必须还能被收集到
     expect(ids).toContain("summaries-50");
@@ -81,13 +81,13 @@ describe("gatherChanges 分批游标不变量", () => {
 
     const seen = new Set<string>();
     let floor = 0;
-    let exclude: ReadonlySet<string> | undefined;
+    let exclude: ReadonlyMap<string, number> | undefined;
     for (let round = 0; round < 12; round++) {
       const g = await gatherChanges(floor, exclude);
       for (const s of g.data.summaries as { id: string }[]) seen.add(s.id);
       for (const s of g.data.notes as { id: string }[]) seen.add(s.id);
       if (!g.hasMore) break;
-      exclude = pushedIdsOf(g);
+      exclude = pushedVersionsOf(g);
       floor = g.maxUpdatedAt;
     }
     expect(seen.size).toBe(123); // 120 摘要 + 3 笔记，一条都不能少
@@ -98,7 +98,7 @@ describe("gatherChanges 分批游标不变量", () => {
 
     const first = await gatherChanges(0);
     expect(first.data.summaries).toHaveLength(BATCH);
-    const second = await gatherChanges(first.maxUpdatedAt, pushedIdsOf(first));
+    const second = await gatherChanges(first.maxUpdatedAt, pushedVersionsOf(first));
     expect((second.data.summaries as unknown[]).length).toBe(10);
     expect(second.hasMore).toBe(false);
   });
@@ -119,5 +119,38 @@ describe("gatherChanges 分批游标不变量", () => {
     const g = await gatherChanges(0);
     const ids = (g.data.notes as { id: string }[]).map((n) => n.id);
     expect(ids).toContain("note-deleted");
+  });
+
+  /**
+   * R3-4（第三轮对抗式复审，P1）：排除集原先只按 **id**，于是"批次间隙被编辑过的那条"
+   * 会连同它的新版本一起被排除；随后积压清空、水位一跃而过（`settleAfterPush` 用
+   * `gatherStartedAt` 当水位），那一版**永久推不上后端**，两侧都只看到成功。
+   */
+  it("批次间隙被编辑过的那条，下一批必须仍然收到（排除要按版本，不许只按 id）", async () => {
+    await seed({ summaries: seq(3, 1000) });
+    const first = await gatherChanges(0);
+    const edited = (first.data.summaries ?? [])[0] as { id: string; updatedAt: number };
+    const exclude = pushedVersionsOf(first);
+
+    // 推完之后（批与批之间）用户改了其中一条：时间戳变大，内容也变了
+    const newer = first.maxUpdatedAt + 500;
+    await getUserDB().summaries.put({ ...edited, content: "改过的正文", updatedAt: newer } as never);
+
+    const second = await gatherChanges(first.maxUpdatedAt, exclude);
+    const hit = (second.data.summaries ?? []).find((r) => r.id === edited.id) as
+      | { content: string; updatedAt: number }
+      | undefined;
+    expect(hit, "编辑过的那条被按 id 排除了：它的新版本永久推不上后端").toBeTruthy();
+    expect(hit!.content).toBe("改过的正文");
+  });
+
+  it("对照臂：没被改过的那条，下一批不许被重复推上去", async () => {
+    await seed({ summaries: seq(3, 1000) });
+    const first = await gatherChanges(0);
+    const untouched = (first.data.summaries ?? [])[1] as { id: string };
+
+    const second = await gatherChanges(first.maxUpdatedAt, pushedVersionsOf(first));
+    const ids = (second.data.summaries ?? []).map((r) => r.id);
+    expect(ids, "没改过的那条被重复收集了（排除集没生效）").not.toContain(untouched.id);
   });
 });

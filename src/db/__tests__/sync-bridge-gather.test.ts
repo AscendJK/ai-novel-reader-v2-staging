@@ -79,7 +79,8 @@ describe("gatherChanges 用真实索引收集四张表", () => {
   it("平局边界：游标停在某个时间戳时，同时间戳里没推过的记录还要能被取到", async () => {
     const udb = getUserDB();
     await udb.summaries.bulkPut([summary("a", 10), summary("b", 10), summary("c", 20)] as never[]);
-    const r = await gatherChanges(10, new Set(["a", "b"]));
+    // 排除集按**版本**给（R3-4）：a/b 推上去的就是 10 那一版，所以下一批只剩 c
+    const r = await gatherChanges(10, new Map([["a", 10], ["b", 10]]));
     expect(r.data.summaries!.map((s) => s.id)).toEqual(["c"]);
   });
 });

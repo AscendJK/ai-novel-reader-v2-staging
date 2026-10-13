@@ -28,7 +28,9 @@ export interface GatherResult {
 /** Gather user data for sync push (no novels/chapters — those are server-side) */
 export async function gatherChanges(
   lastSyncTime: number,
-  excludeIds?: ReadonlySet<string>
+  /** 已推记录 → **当时推上去的那一版时间戳**。按版本比，不按 id 比（R3-4）：
+   *  只按 id 的话，批次间隙被编辑过的那条会连新版本一起被排除，水位再一跃而过就永久丢。 */
+  excludeVersions?: ReadonlyMap<string, number>
 ): Promise<GatherResult> {
   const udb = getUserDB();
 
@@ -46,7 +48,7 @@ export async function gatherChanges(
     const q: Collection<T, string> = lastSyncTime > 0
       ? table.where("updatedAt").aboveOrEqual(lastSyncTime)
       : table.orderBy("updatedAt");
-    const filtered = excludeIds ? q.and((r) => !excludeIds.has(r.id)) : q;
+    const filtered = excludeVersions ? q.and((r) => excludeVersions.get(r.id) !== r.updatedAt) : q;
     return filtered.limit(BATCH_SIZE + 1).toArray();
   };
 
