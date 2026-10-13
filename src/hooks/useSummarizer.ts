@@ -19,6 +19,7 @@ import { APIError } from "@/api/error-handler";
 import { getTokenBudget, requireUsableInput, resolveOutputReserve, estimateTokens } from "@/api/token-manager";
 import { sampleChapterTitles, askWithThinkingFallback } from "@/agents/utils";
 import { buildIndex, retrieveRelevantWithDetails } from "@/rag/index";
+import { invalidateQaContext, qaContextCache } from "@/rag/qa-context-cache";
 import { useRAGStore } from "@/stores/rag-store";
 import { syncClient } from "@/sync/sync-client";
 import { addDebugEntry } from "@/lib/debug-store";
@@ -63,15 +64,6 @@ function keywordOverlap(a: string, b: string): number {
   for (const t of setA) { if (setB.has(t)) overlap++; }
   return overlap / Math.min(setA.size, setB.size);
 }
-
-/**
- * 追问用的 RAG 上下文缓存，按 novelId 存在模块层。
- *
- * 它原先挂在 hook 实例上，而实例跟着面板生灭 —— 折叠再展开就换了一份空缓存，同一
- * 话题的追问要重新检索一次（重新编码、重新花钱）。任务的命既然已经不在组件手里，
- * 这块缓存也没有理由再跟着组件走。
- */
-const qaRagCache = new Map<string, { question: string; text: string; followUps: number }>();
 
 /** 任务的错误写进那本书的台账：面板可能整只不在场，等它回来时错误条还在 */
 function failTask(novelId: string, message: string) {
@@ -700,14 +692,14 @@ ${combinedText}${omittedChapters > 0 ? `\n\n注意：请求范围内的后 ${omi
           // Use cached RAG context for follow-up questions, refresh if topic changes
           let relevantText: string;
           const QA_CACHE_MAX_FOLLOWUPS = 3;
-          const cached = qaRagCache.get(novel.id);
+          const cached = qaContextCache.get(novel.id);
           const isSameTopic = cached && keywordOverlap(cached.question, question) > 0.5;
           if (cached && cached.followUps < QA_CACHE_MAX_FOLLOWUPS && isSameTopic) {
             relevantText = cached.text;
             cached.followUps++;
           } else {
             relevantText = await getRelevantText(ctx, question);
-            qaRagCache.set(novel.id, { question, text: relevantText, followUps: 0 });
+            qaContextCache.set(novel.id, { question, text: relevantText, followUps: 0 });
           }
 
           // 历史从最新往回装，最多 12 轮，且不超过预算的 30%
@@ -796,7 +788,7 @@ ${chapterSample.text}
     [novelId, currentNovel, checkProvider, getActiveProvider, getRelevantText, handleError]
   );
 
-  const clearQaCache = useCallback(() => { qaRagCache.delete(novelId); }, [novelId]);
+  const clearQaCache = useCallback(() => { invalidateQaContext(novelId); }, [novelId]);
   const clearError = useCallback(() => { useAiTaskStore.getState().clearNovelError(novelId); }, [novelId]);
   /** 「停止」：取消这本书的在飞任务，并让它后面排着的活儿不再开始 */
   const stopTasks = useCallback(() => { cancelNovelTasks(novelId); }, [novelId]);

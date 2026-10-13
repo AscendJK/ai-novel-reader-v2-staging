@@ -8,6 +8,7 @@ import { loadChapters } from "@/db/repositories";
 import { useRAGStore } from "@/stores/rag-store";
 import { updateRagCacheSize, updateAccessTime, onCacheEviction, enforceIndexedDBQuota } from "./rag-cache-utils";
 import { normalizeChunks } from "./chunk-utils";
+import { invalidateQaContext } from "./qa-context-cache";
 import { withQuotaRetry } from "@/lib/quota-guard";
 
 export { updateRagCacheSize } from "./rag-cache-utils";
@@ -264,6 +265,10 @@ export function getEmbeddingMeta(novelId: string, engine: string) {
 export { getEmbeddingMeta as getBGEMeta };
 
 export async function clearCache(novelId?: string, engine?: string) {
+  // 清掉检索材料的那一只手，必须把"追问装配好的那段检索正文"一起清掉（R3-15）：那叠文字是
+  // 从即将作废的索引里捞出来的，留着它，同话题的下一问就会引用到旧切法／旧内容的章节段。
+  // 三个分支（单引擎／整本／全站）都在这一句里覆盖：给了 novelId 只清那一本，没给就是全站清。
+  invalidateQaContext(novelId);
   const store = useRAGStore.getState();
   if (novelId && engine) {
     // Clear specific novel+engine
