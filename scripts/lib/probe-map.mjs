@@ -23,7 +23,11 @@ export const PROBE_FOR = {
   "server/admin.js": ["probe:boot"],
   "server/sync-handler.js": ["probe:maps", "probe:sync"],
   "server/routes/index.js": ["probe:boot"],
-  "server/routes/novels.js": ["probe:boot"],
+  // `probe:boot` 是 2026-09-23 手工变异量到的（"novels 列表回 500 → 那两个判据红"），
+  // 但那支探针后来重写成 72 条进程内判据、那两条臂没了——10-13 重算地板时这一格报
+  // **★ 无保护（跑了 72 条、一条都不红）**。真正咬得住它的是 `probe:reupload`：
+  // R-72（同 id 二次上传删库）那一族打的就是这一只里的上传路由。
+  "server/routes/novels.js": ["probe:boot", "probe:reupload"],
   "server/routes/version.js": ["probe:boot"],
   "server/middleware/index.js": ["probe:boot"],
   // 2026-09-26：`probe:boot` 现在**直接 import** 这一只并在进程内驱动假 req/res（27 条判据，
