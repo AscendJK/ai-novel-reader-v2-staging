@@ -198,11 +198,23 @@ export function cancelNovelTasks(novelId: string) {
  * 作废全部 AI 活儿：退出登录与切换用户时调用。
  *
  * 除了 abort，还要把台账整个清掉 —— 否则一个不响应 abort 的 body 会让
- * `getAiRunning()` 永久为真，而同步链拿它当门控。任务自己落库时按发起者锚定，
- * 所以迟到的那一发不会写进下一位用户的库（见 repositories 的 username 参数）。
+ * `getAiRunning()` 永久为真，而同步链拿它当门控。
+ *
+ * **abort 不是"保证不落库"**（第二轮代码审查 R2-6 更正）：abort 要在 body 的下一个检查点
+ * 才生效，而 `agents/runTask.ts` 在 `result.success` 时**不看 signal** 就 `await onSuccess(result)`
+ * ——换用户那一刻正在写的那一笔照落，落进下一位用户的库（`getUserDB()` 读的是当前绑定）。
+ * 挡这一下的地方**不在本模块**，在发起者那一侧：`useSummarizer.ts` 的 `ownerStillHere`
+ * 在每次写库前比一次"发起时的登录名还在不在"。（这里原先把话说反了，还指向一个不存在的
+ * `repositories` 的 `username` 参数——`save*` 一只都不收发起者。）
  */
 export function cancelAllAiTasks() {
-  for (const entry of entries.values()) entry.controller?.abort();
+  for (const entry of entries.values()) {
+    if (entry.controller) entry.controller.abort();
+    // 排队中那些从来没有 controller（要到自己进槽位才建）⇒ 只能在这里 settle 掉。
+    // 不 settle 的话 `await runAiTask(...)` 永远落不下来（`cancelTask` 的 queued 支
+    // 是 settle(null) 的，两处口径要一致——R2-7）。
+    else entry.settle(null);
+  }
   entries.clear();
   waitingByNovel.clear();
   runningByNovel.clear();

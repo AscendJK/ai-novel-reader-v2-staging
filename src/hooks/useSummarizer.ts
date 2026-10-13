@@ -23,6 +23,7 @@ import { useRAGStore } from "@/stores/rag-store";
 import { syncClient } from "@/sync/sync-client";
 import { addDebugEntry } from "@/lib/debug-store";
 import { ragLog } from "@/lib/logger";
+import { getCurrentUsername } from "@/lib/user-utils";
 import { uuid } from "@/parsers/utils";
 
 export interface GraphData {
@@ -97,6 +98,29 @@ function taskHooks(ctx: AiTaskContext): TaskStatusHooks {
     onDone: () => undefined,
     onPush: () => { void syncClient.pushNow(); },
   };
+}
+
+/**
+ * 结果自落库前核一次「发起这笔任务的人还在不在」（第二轮代码审查 R2-6）。
+ *
+ * 队列那一层的注释过去写着「任务自己落库时按发起者锚定…（见 repositories 的 username 参数）」——
+ * **那个参数不存在**：repositories 里的 `save*` 一只都不收发起者。真正存在的锚定只有本文件把
+ * `novelId` 用闭包捕获（`saveChapterSummary` 上面那段注释），治的是**另一个病**：任务跑着时
+ * 用户切了**小说**，结果不该写进新书。
+ *
+ * 换**用户**这条路是空的：`getUserDB()` 读的是**当前**绑定的那个库，而 `runAiTask` 的 abort
+ * 只在下一次检查点生效——`agents/runTask.ts` 在 `result.success` 时**不看 signal** 就
+ * `await onSuccess(result)`，于是换用户那一刻正在写的那一笔照落，落进下一位用户的库；
+ * `gatherChanges` 收表只看 `updatedAt` 水位，这条孤儿随后会被当新用户的改动**推上服务器**
+ * （书架上按 `novelId` 筛，所以他连"多了东西"都看不见）。
+ *
+ * 所以：发起时记下登录名，写库前比一次，对不上就一个字都不写。
+ */
+function ownerStillHere(owner: string | null): boolean {
+  const now = getCurrentUsername();
+  if (now === owner) return true;
+  console.warn(`[ai] 这笔任务的发起人是 ${owner ?? "（未登录）"}，此刻是 ${now ?? "（未登录）"}：结果不落库（不把上一位用户的结果写进下一位的库）`);
+  return false;
 }
 
 export function useSummarizer() {
@@ -272,13 +296,18 @@ export function useSummarizer() {
     onSuccess?: (result: AgentResult) => Promise<void>;
     returnData?: boolean;
   }): Promise<unknown> => {
+    // 发起这一刻的身份（见 `ownerStillHere` 的文件注释）
+    const owner = getCurrentUsername();
     return runAiTask({ novelId, name: options.taskName, type: options.taskType }, async (ctx) =>
       runAgentTaskPure(taskHooks(ctx), {
         taskName: options.taskName,
         agent: options.agent,
         context: await options.makeContext(ctx),
         errorMessage: options.errorMessage,
-        onSuccess: options.onSuccess,
+        // 自落库这一下是唯一会写库的地方：包一层身份核对，换过人就不写
+        onSuccess: options.onSuccess
+          ? async (result) => { if (ownerStillHere(owner)) await options.onSuccess!(result); }
+          : undefined,
         returnData: options.returnData,
       })
     );
@@ -315,6 +344,8 @@ export function useSummarizer() {
     if (!novel || !checkProvider()) return;
     const { skipExisting = true } = options || {};
 
+    // 发起这一刻的身份（见 `ownerStillHere`）：这一路每章自己落库，不走 `onSuccess`
+    const owner = getCurrentUsername();
     await runAiTask({ novelId, name: "批量总结所有章节", type: TaskType.CHAPTER }, async (ctx) => {
       const { signal, status, progress: report } = ctx;
       const chapters = novel.chapters;
@@ -351,6 +382,8 @@ export function useSummarizer() {
             signal, onStatus: status, preloadedNovel: fullNovel,
           });
           if (signal.aborted) break;
+          // 中途换了用户：这一章往后都不许落库（已在飞的那一笔由 `ownerStillHere` 挡）
+          if (!ownerStillHere(owner)) break;
           if (result.success) {
             status("正在保存结果...");
             await saveChapterSummary(novel.id, chaptersToSummarize[i].id, result);
@@ -426,6 +459,8 @@ export function useSummarizer() {
   // --- Character graph only (no text analysis) ---
   const runGraphTask = useCallback(async (taskName: string): Promise<GraphData | null> => {
     if (!novelId || !checkProvider()) return null;
+    // 发起这一刻的身份（见 `ownerStillHere`）：这一路不走 `onSuccess`，落库在这只手后面自己写
+    const owner = getCurrentUsername();
     const result = await runAgent({
       taskName,
       taskType: TaskType.GRAPH,
@@ -439,7 +474,9 @@ export function useSummarizer() {
       return null;
     }
     const graphData = result?.graphData || null;
-    // 落库在任务里做：发起它的那只面板可能已经折叠了，等不到 `onSuccess` 那一步
+    // 落库在任务里做：发起它的那只面板可能已经折叠了，等不到 `onSuccess` 那一步。
+    // 换过人（见 `ownerStillHere`）就一个字都不写——这一路不走 `onSuccess`，得自己核。
+    if (graphData && !ownerStillHere(owner)) return null;
     if (graphData) {
       await saveGraph(novelId, graphData);
       // 落库在任务里做，上云也挂在这一头：发起的那只面板可能早就折叠了（批次 3 那条规矩）
@@ -480,6 +517,8 @@ export function useSummarizer() {
 
   // --- Map generation ---
   const runMapTask = useCallback(async (taskName: string, presetNovelId: string): Promise<MapData | null> => {
+    // 发起这一刻的身份（见 `ownerStillHere`）：这一路也不走 `onSuccess`
+    const owner = getCurrentUsername();
     const result = await runAgent({
       taskName,
       taskType: TaskType.MAP,
@@ -490,6 +529,7 @@ export function useSummarizer() {
     });
     if (result && typeof result === "object" && "mapData" in result) {
       const mapData = (result as { mapData: MapData }).mapData;
+      if (!ownerStillHere(owner)) return null;
       // 落库在任务里做，不等发起的组件还在不在场
       await saveMap(presetNovelId, mapData);
       void scheduleStackPushGated(presetNovelId, "maps");

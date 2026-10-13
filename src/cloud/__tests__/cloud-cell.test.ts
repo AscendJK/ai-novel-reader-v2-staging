@@ -206,9 +206,12 @@ describe("判据 C2｜那一行长什么样：key 认指纹、条目只带索引
 });
 
 describe("判据 C3｜下云逐条比两把戳：赢家落进本机，云上那条不许丢（㉛／㉜）", () => {
-  /** 云上摆一整叠（走假云的 `putData`，绕开发射），落地判据只看本机库里那一行 */
+  /**
+   * 云上摆一整叠（走假云的 `putData`，绕开发射），落地判据只看本机库里那一行。
+   * `v: 1` 与 `pushNovelCell` 真发出去的那一发一致（R2-3 之后读的一侧认这一枚，缺了当"不是我们写的"）。
+   */
   async function seedCloudNotes(items: Record<string, unknown>[], arrivedAt: string, updatedAt: string) {
-    fake.putData({ kind: "notes", key: HASH, json: { items }, updated_at: updatedAt, arrived_at: arrivedAt });
+    fake.putData({ kind: "notes", key: HASH, json: { v: 1, items }, updated_at: updatedAt, arrived_at: arrivedAt });
   }
 
   it("本机没有那条 → 落进来，`chapterId` 由索引换回本机那一章，且**不刷新设备戳**", async () => {
@@ -498,8 +501,9 @@ describe("判据 C6｜先核章名，对不上再按章名唯一命中（口径�
       })),
     } as never);
   }
+  // `v: 1` 同 `pushNovelCell` 真发出去的那一发（R2-3 之后读的一侧认这一枚）
   const putCell = (kind: CloudCellKind, items: Record<string, unknown>[]) =>
-    fake.putData({ kind, key: HASH, json: { items }, updated_at: iso(NOW - 1000), arrived_at: ARRIVED_OK });
+    fake.putData({ kind, key: HASH, json: { v: 1, items }, updated_at: iso(NOW - 1000), arrived_at: ARRIVED_OK });
   /** 云上那条笔记：`chapterIndex` 是**那台**的索引，`chapterTitle` 是那一章在那台叫什么 */
   const item = (over: Record<string, unknown>) => ({
     id: "c1", chapterIndex: 1, chapterTitle: "第一章", content: "云端那条",
@@ -593,5 +597,44 @@ describe("判据 C6｜先核章名，对不上再按章名唯一命中（口径�
     const s = await pullCloudCells("summaries", { cloudFetch: fake.fetchImpl, now: NOW });
     expect(cellPullText("summaries", s)).toContain("在「全书分析」底下能读到");
     expect(s.unmapped).toBe(1);
+  });
+});
+
+/**
+ * 判据 C6｜坏载荷与不认识的 `v` 都不许动本机（第二轮代码审查 R2-3）。
+ *
+ * 文件头第 2 句写着「`v` 是给以后改形状留的钩子：读的时候不认识的值一律当'这格不是我们写的'」，
+ * 而三期那一层真做了（`stack.ts` 的 `stackOf`：`raw.v !== 1 → null` ＋ `updatedAt` 必须正整数）。
+ * `cell.ts` 的 `itemsOf` 原先**不看 `v`**，也只用一句类型断言（`i is CellItem`，不做任何转换）
+ * 把条目收下——于是「只有 id、没有 updatedAt / content」的那一条会在合并循环里
+ * `undefined <= local.updatedAt` 落成 false ⇒ 走进覆盖支，把本机那条的正文与时刻写成 `undefined`。
+ *
+ * 可达性如实记：只有**第三方写入**（未来版本换形状 / 管理页 / 手工 REST）造得出这种条目——
+ * 我们自己这一侧 `toItem()` 一定写数值 `updatedAt`。所以这是"第三份副本脏了会反噬本机"的防守缺口。
+ */
+describe("判据 C6｜坏载荷与不认识的 v：一个字都不许动本机（R2-3）", () => {
+  it("云上那条缺 `updatedAt`／`content`（形状不全）⇒ 本机这一条一个字都不许改", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 1, NOW, "本机写的正文") as never);
+    // 只有 id：没有 updatedAt、没有 content（第三方写入才造得出来）
+    fake.putData({ kind: "notes", key: HASH, json: { v: 1, items: [{ id: "n1" }] }, updated_at: new Date(NOW + 5000).toISOString(), arrived_at: ARRIVED_OK });
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    const mine = (await localNotes()).find((n) => n.id === "n1");
+    expect(mine?.content, "缺 updatedAt 的那条把本机正文覆盖掉了").toBe("本机写的正文");
+    expect(mine?.updatedAt).toBe(NOW);
+    expect(s.kept).toBe(1);
+  });
+
+  it("`v` 不是 1（不是这一层写的形状）⇒ 那一格当没有，一个字都不动", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 1, NOW, "本机写的正文") as never);
+    fake.putData({
+      kind: "notes", key: HASH,
+      json: { v: 2, items: [{ id: "n1", chapterIndex: 1, chapterTitle: "第2章", content: "别的东西", createdAt: NOW, updatedAt: NOW + 5000 }] },
+      updated_at: new Date(NOW + 5000).toISOString(), arrived_at: ARRIVED_OK,
+    });
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect((await localNotes()).find((n) => n.id === "n1")?.content, "不认识的 v 被当成了 v1 合并").toBe("本机写的正文");
+    expect(s.orphan, "形状不认识该数进 orphan（与「这本书找不到」同一支）").toBe(1);
   });
 });

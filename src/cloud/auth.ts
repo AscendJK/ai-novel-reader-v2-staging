@@ -32,9 +32,20 @@ const SESSION_PREFIX = "cloud-auth";
 /** 提前多久算"该续了"：实测 access token 有效期整 3600 秒 */
 const REFRESH_SKEWS_MS = 60_000;
 
-export function cloudScopedKey(prefix: string): string {
-  const user = localStorage.getItem("sync-username") || "_anonymous";
-  return `${prefix}:${user}`;
+/**
+ * 这一次操作属于哪个用户名的账。
+ *
+ * `user` 传进来就用它，**没有才现读 `localStorage`**（R2-9）：凭证那几次读写（会话存／删）
+ * 必须在**发起那一刻**把用户名定下来，不能等 await 回来再读——换用户与在飞的续期重叠时，
+ * 读到的会是下一位用户 ⇒ A 的令牌被写进 `cloud-auth:B`（B 一进云端那一段就「已经登录」，
+ * 拿到的是 A 的会话），反过来登出那条会删错键、把钥匙留在盘上。
+ */
+function currentUser(): string {
+  return localStorage.getItem("sync-username") || "_anonymous";
+}
+
+export function cloudScopedKey(prefix: string, user?: string): string {
+  return `${prefix}:${user ?? currentUser()}`;
 }
 
 export const emptyCloudConfig = (): CloudConfig => ({ baseUrl: "", publishableKey: "", enabled: false });
@@ -62,13 +73,10 @@ export async function saveCloudConfig(patch: Partial<CloudConfig>): Promise<Clou
   return next;
 }
 
-export async function clearCloudConfig(): Promise<void> {
-  await sharedDB.settings.delete(cloudScopedKey(CONFIG_PREFIX));
-}
-
-export async function loadCloudSession(): Promise<CloudSession | null> {
+/** `user` 只由 `getLiveSession` 传（它把身份在入口定死，见上面 `cloudScopedKey` 的注释） */
+export async function loadCloudSession(user?: string): Promise<CloudSession | null> {
   try {
-    const record = await sharedDB.settings.get(cloudScopedKey(SESSION_PREFIX));
+    const record = await sharedDB.settings.get(cloudScopedKey(SESSION_PREFIX, user));
     const value = record?.value as CloudSession | undefined;
     return value?.accessToken && value.refreshToken ? value : null;
   } catch {
@@ -76,12 +84,12 @@ export async function loadCloudSession(): Promise<CloudSession | null> {
   }
 }
 
-export async function saveCloudSession(session: CloudSession): Promise<void> {
-  await sharedDB.settings.put({ key: cloudScopedKey(SESSION_PREFIX), value: session });
+export async function saveCloudSession(session: CloudSession, user?: string): Promise<void> {
+  await sharedDB.settings.put({ key: cloudScopedKey(SESSION_PREFIX, user), value: session });
 }
 
-export async function clearCloudSession(): Promise<void> {
-  await sharedDB.settings.delete(cloudScopedKey(SESSION_PREFIX));
+export async function clearCloudSession(user?: string): Promise<void> {
+  await sharedDB.settings.delete(cloudScopedKey(SESSION_PREFIX, user));
 }
 
 export interface CloudAuthResponse {
@@ -178,23 +186,44 @@ export type LiveSessionResult = { ok: true; session: CloudSession; refreshed: bo
  * 所以这里只发**一发** refresh，不重试、不自旋：失败必须让界面说"云端需要重新登录"，
  * 不许静默转圈（判据见方案 §19-D 第 6 条）。
  */
+/**
+ * 同一刻只许有一发续期在飞，按**用户名**分格（R2-8）。
+ *
+ * 没有这一格时：两个云端出口同时发现"该续了"（60 秒窗内）就各发一发同一枚 refresh token，
+ * 而云商家那一侧单次有效的轮换会让第二发以 `invalid_grant` 回来——**失败那一支又会清会话**，
+ * 把先成功那发刚存下的好会话一起删掉，症状是"用着用着就要重新登录云端"。
+ * 刷新即清（`finally`），键上带用户名＝A 在飞的那发不许顶掉 B 的那发。
+ */
+const refreshInFlight = new Map<string, Promise<LiveSessionResult>>();
+
 export async function getLiveSession(cfg: CloudConfig, deps: { cloudFetch?: CloudFetch; now?: number } = {}): Promise<LiveSessionResult> {
-  const stored = await loadCloudSession();
+  // 这一次调用属于谁，**在入口定死**：`load`/`save`/`clear` 三只都只认这一枚（R2-9）
+  const user = currentUser();
+  const stored = await loadCloudSession(user);
   if (!stored) return { ok: false, kind: "not_signed_in" };
   const now = deps.now ?? Date.now();
   if (stored.expiresAt - now > REFRESH_SKEWS_MS) return { ok: true, session: stored, refreshed: false };
 
-  const refreshed = await refreshCloudSession(cfg, stored.refreshToken, deps);
-  if (!refreshed.ok) {
-    // 续不上之后的事实就是"这台机器没登录"：细因由日志带，界面上说的是这一句（不自旋、不重试第二发）
-    await clearCloudSession();
-    return { ok: false, kind: "not_signed_in" };
-  }
-  await saveCloudSession(refreshed.session);
-  return { ok: true, session: refreshed.session, refreshed: true };
-}
+  const existing = refreshInFlight.get(user);
+  if (existing) return existing;
 
-/** 登出：只清本机会话，云商家那边的账号还在（账号是控制台建的，应用管不着） */
-export async function signOutCloud(): Promise<void> {
-  await clearCloudSession();
+  const run = (async (): Promise<LiveSessionResult> => {
+    const refreshed = await refreshCloudSession(cfg, stored.refreshToken, deps);
+    if (!refreshed.ok) {
+      // 续不上之后的事实就是"这台机器没登录"：细因由日志带，界面上说的是这一句（不自旋、不重试第二发）。
+      // 但**只有库里还是我们刚试的那一份才清**：并发的另一发（或另一个标签页）可能已经续好并存了新的，
+      // 无条件清会把那份好会话删掉（R2-8）。库里已经是别人续的那份 ⇒ 这不是"没登录"，重读即可。
+      const current = await loadCloudSession(user);
+      if (current && current.refreshToken !== stored.refreshToken) {
+        return { ok: true, session: current, refreshed: false };
+      }
+      await clearCloudSession(user);
+      return { ok: false, kind: "not_signed_in" };
+    }
+    await saveCloudSession(refreshed.session, user);
+    return { ok: true, session: refreshed.session, refreshed: true };
+  })().finally(() => { refreshInFlight.delete(user); });
+
+  refreshInFlight.set(user, run);
+  return run;
 }

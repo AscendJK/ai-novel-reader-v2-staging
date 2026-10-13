@@ -58,7 +58,7 @@ export type CloudWriteOutcome =
   /** ㉕-A：云端已经有这一本，一个字节都没重传 */
   | { status: "already_there"; contentHash: string }
   /** ㉖-A：挂着等手动补发（带着为什么没成） */
-  | { status: "queued"; contentHash: string; reason: CloudPendingReason; usedBytes?: number }
+  | { status: "queued"; contentHash: string; reason: CloudPendingReason; usedBytes?: number; unknownSize?: number }
   /** 连指纹都没算出来（这台机器给不出内存）：这一本没上云，也没法补发 */
   | { status: "failed"; reason: CloudErrorKind | "hash" };
 
@@ -150,17 +150,21 @@ async function pushTarget(
   };
 
   try {
-    const usage = await fetchCloudUsageBytes(cfg, session, deps);
-    if (usage.usedBytes + buffer.length > CLOUD_FILE_BLOCK_BYTES) {
-      const outcome = await fail("quota");
-      return outcome.status === "queued" ? { ...outcome, usedBytes: usage.usedBytes } : outcome;
-    }
-
-    // ㉕-A 的幂等问话：问到了就一个字节都不发
+    // ㉕-A 的幂等问话**排在配额闸之前**（R2-4）：已经在云上那一本也被算进 `usedBytes`，
+    // 先算配额就会拿"再传一本"去比线——接近线时重传同一本得到的是「配额」那一句，
+    // 而它压根不用传（用户按提示去清云，清完还是这句）。
     const existing = await findCloudBookByHash(cfg, session, contentHash, deps);
     if (existing) {
       await dropCloudPending(target.novelId);
       return { status: "already_there", contentHash };
+    }
+
+    const usage = await fetchCloudUsageBytes(cfg, session, deps);
+    if (usage.usedBytes + buffer.length > CLOUD_FILE_BLOCK_BYTES) {
+      const outcome = await fail("quota");
+      return outcome.status === "queued"
+        ? { ...outcome, usedBytes: usage.usedBytes, unknownSize: usage.unknownSize }
+        : outcome;
     }
 
     let alreadyThere = false;
@@ -266,7 +270,9 @@ export function cloudReceiptText(outcome: CloudWriteOutcome, title: string): str
     case "queued":
       if (outcome.reason === "quota") {
         const used = outcome.usedBytes !== undefined ? formatBytes(outcome.usedBytes) : "接近上限";
-        return `《${title}》先不传：云端文件已用 ${used}/${formatBytes(CLOUD_FREE_TIER_FILE_BYTES)}，到 ${formatBytes(CLOUD_FILE_BLOCK_BYTES)} 就停手——云上清过再点「补发」`;
+        // 有行没记录大小时这个数算不准：说出来，别让人拿一个偏小的数去决定"还能装几本"（R2-5）
+        const unsure = outcome.unknownSize ? `（另有 ${outcome.unknownSize} 本云端没记录大小）` : "";
+        return `《${title}》先不传：云端文件已用 ${used}/${formatBytes(CLOUD_FREE_TIER_FILE_BYTES)}${unsure}，到 ${formatBytes(CLOUD_FILE_BLOCK_BYTES)} 就停手——云上清过再点「补发」`;
       }
       return `《${title}》还没上云：${outcome.reason === "bytes_gone" ? "原文不在这台机器上了" : CLOUD_ERROR_TEXT[outcome.reason]}——云端那一栏点「补发」`;
     case "failed":

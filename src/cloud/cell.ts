@@ -304,11 +304,53 @@ export function clearCellSchedule(): void {
   lastSent.clear();
 }
 
-/** 云上那一格 `json` 读出来的条目；形状不认识就当没有（不许猜一个空数组把本机那叠判成"云上删光了"） */
+/**
+ * 云上那一条落回本机前先过一遍形状（第二轮代码审查 R2-3）。
+ *
+ * 为什么不能像原先那样只判「`id` 是字符串」就收下（那是个类型断言，不做任何转换）：
+ * 「只有 id、没有 `updatedAt`」的那一条会让合并循环里的 `remoteMs <= local.updatedAt`
+ * 落成 `undefined <= n` = false ⇒ 走进**覆盖支**，把本机那条的正文与时刻一起写成 `undefined`。
+ * 这一层承诺过「云端算第三份副本，谁活着都能重建另外两份」，那就不能让一份脏副本反噬本机。
+ * 逐格强制成这一层认的类型；缺的那几格落成空值/0（**不是丢条目**——文件头第 4 条：云上那条
+ * 不许被静默丢掉，落成一条"内容空、时刻最旧"的坏条目也比丢掉安全：它盖不动本机任何一行）。
+ */
+function itemOf(raw: unknown): CellItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.id !== "string" || !rec.id) return null;
+  const idx = rec.chapterIndex;
+  const out: CellItem = {
+    id: rec.id,
+    chapterIndex: typeof idx === "number" && Number.isInteger(idx) && idx >= 0 ? idx : null,
+    chapterTitle: String(rec.chapterTitle ?? ""),
+    content: String(rec.content ?? ""),
+    createdAt: Number(rec.createdAt) || 0,
+    updatedAt: Number(rec.updatedAt) || 0,
+  };
+  if (typeof rec.deleted === "number") out.deleted = rec.deleted;
+  if (rec.source === "user" || rec.source === "ai") {
+    out.source = rec.source;
+    out.sourceLabel = String(rec.sourceLabel ?? "");
+  }
+  if (typeof rec.type === "string") {
+    out.type = rec.type;
+    out.tokensUsed = Number(rec.tokensUsed) || 0;
+    if (typeof rec.usedFallback === "boolean") out.usedFallback = rec.usedFallback;
+    if (typeof rec.truncated === "boolean") out.truncated = rec.truncated;
+  }
+  return out;
+}
+
+/**
+ * 云上那一格 `json` 读出来的条目；形状不认识就当没有（不许猜一个空数组把本机那叠判成"云上删光了"）。
+ *
+ * `v` 那一道照 `stack.ts` 的 `stackOf` 办（同一族两只手必须同口径，原先这里只写在文件头上、
+ * 代码里压根没判）：不是 `1` 就当"这格不是我们写的"。这一层写的每一格都带 `v: 1`（`pushNovelCell`）。
+ */
 function itemsOf(row: CloudDataRow): { items: CellItem[] } | null {
   const raw = row.json as { v?: unknown; items?: unknown } | null;
-  if (!raw || typeof raw !== "object" || !Array.isArray(raw.items)) return null;
-  const items = raw.items.filter((i): i is CellItem => !!i && typeof i === "object" && typeof (i as CellItem).id === "string");
+  if (!raw || typeof raw !== "object" || raw.v !== 1 || !Array.isArray(raw.items)) return null;
+  const items = raw.items.map(itemOf).filter((i): i is CellItem => i !== null);
   return { items };
 }
 

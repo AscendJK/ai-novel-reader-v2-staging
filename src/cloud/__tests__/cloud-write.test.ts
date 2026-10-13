@@ -252,6 +252,41 @@ describe("判据 6｜配额闸：到了线拒写并明说「已用 X/Y」，不�
     expect(receipt).toContain("补发");
     expect(cloudPendingText((await loadCloudPending())[0])).toContain("先不传");
   });
+
+  /**
+   * 顺序与算不准这两格（第二轮代码审查 R2-4／R2-5）。
+   *
+   * ① `pushTarget` 原先**先算配额、再问幂等**：已在云上那一本也被算进 `usedBytes`
+   *    再加一遍本本的体积 ⇒ 接近线时重传同一本得到的是「配额」那一句，而它压根不用传。
+   * ② 用量是按表里 `size_bytes` **加出来**的，而那一列本来可以是空的：`Number(x) || 0`
+   *    把"没记录大小"的行当成 0 计 ⇒ 界面那句「已用 X/Y」偏小、闸门也拦不住。算不准要说出来。
+   */
+  it("云端已经有这本（同 hash）而配额正好也到线 → 该说「没重传」，配额不许挡在幂等问话之前（R2-4）", async () => {
+    fake.setBooks([
+      fakeBook({ content_hash: hashOf(BODY_A), title: "已经在云上的那一本", body: BODY_A, size_bytes: CLOUD_FILE_BLOCK_BYTES - 1 }),
+    ]);
+    const outcome = await pushBookToCloud(target("n1", "甲", BODY_A), { cloudFetch: fake.fetchImpl });
+    expect(outcome, "已经在云上那一本被当成「还要再传一本」算了一遍，于是撞上配额闸").toMatchObject({ status: "already_there" });
+    expect(uploadCalls()).toHaveLength(0);
+    expect(await loadCloudPending(), "不该为「已在云上」挂一条补不掉的待传账").toHaveLength(0);
+  });
+
+  it("云端有行没记录大小 → 「已用」那把尺要把算不准说出来，不许静默按 0 算（R2-5）", async () => {
+    const usageRows = [{ size_bytes: null }, { size_bytes: CLOUD_FILE_BLOCK_BYTES - 1 }];
+    const withUnknown = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if ((init?.method ?? "GET").toUpperCase() === "GET" && url.includes("select=size_bytes")) {
+        return new Response(JSON.stringify(usageRows), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return fake.fetchImpl(input as never, init);
+    };
+    const outcome = await pushBookToCloud(target("n1", "甲", BODY_A), { cloudFetch: withUnknown as never });
+    expect(outcome).toMatchObject({ status: "queued", reason: "quota" });
+    expect(
+      cloudReceiptText(outcome, "甲") ?? "",
+      "有一行没记录大小时「已用」这个数算不准，必须说出来（静默按 0 算＝报一个偏小的数）",
+    ).toContain("没记录大小");
+  });
 });
 
 describe("判据 5｜㉗-A＋㉝：删本机只销本机那两格账，App 这一侧没有任何通往池子的删除手", () => {

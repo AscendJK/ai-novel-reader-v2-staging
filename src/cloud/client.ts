@@ -481,12 +481,18 @@ export async function upsertCloudBook(
   return written;
 }
 
-/** 云端这一个人已经占的原文字节（配额闸用）。表里**所有**状态都算——下架的书照样占存储 */
+/**
+ * 云端这一个人已经占的原文字节（配额闸用）。表里**所有**状态都算——下架的书照样占存储。
+ *
+ * `unknownSize` 是「有几行的 `size_bytes` 是空的」（R2-5）：那一列可以缺（管理页／旧数据／
+ * 手工插的行），把它当 0 算会让界面那句「已用 X/Y」偏小、闸门也拦不住——**算不准要说出来，
+ * 不许静默报一个小数**。调用方据此在回执里点名。
+ */
 export async function fetchCloudUsageBytes(
   cfg: CloudConfig,
   session: CloudSession | null,
   deps: WriteDeps = {},
-): Promise<{ usedBytes: number; rows: number }> {
+): Promise<{ usedBytes: number; rows: number; unknownSize: number }> {
   const baseUrl = normalizeCloudUrl(cfg.baseUrl);
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
   assertSendable(cfg);
@@ -507,7 +513,14 @@ export async function fetchCloudUsageBytes(
   }
   if (!Array.isArray(rows)) throw new CloudError("server", res.status, text);
   const list = rows as Array<{ size_bytes?: number | string | null }>;
-  return { usedBytes: list.reduce((sum, r) => sum + (Number(r.size_bytes) || 0), 0), rows: list.length };
+  let usedBytes = 0;
+  let unknownSize = 0;
+  for (const r of list) {
+    const n = Number(r.size_bytes);
+    if (r.size_bytes === null || r.size_bytes === undefined || !Number.isFinite(n)) unknownSize += 1;
+    else usedBytes += n;
+  }
+  return { usedBytes, rows: list.length, unknownSize };
 }
 
 // 2026-10-09 口径 ㉝：这里原来有**两支删除网络原语**（删桶里那一份原文、删目录那一行），

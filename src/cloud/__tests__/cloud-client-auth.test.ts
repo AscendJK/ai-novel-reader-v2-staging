@@ -254,6 +254,95 @@ describe("㉒ 会话：存哪、什么时候续、续不上怎么说", () => {
   });
 });
 
+/**
+ * 并发续期与"身份会变"这两格（第二轮代码审查 R2-8／R2-9）。
+ *
+ * 两只手原先都没有闸：
+ * - `getLiveSession` 每个调用各自发一发 refresh。两个云端出口同时认为"该续了"（60 秒窗内）
+ *   就会打两发同一枚 refresh token；而**失败那一支无条件 `clearCloudSession()`**——
+ *   另一发刚续好并存下的好会话会被它一起删掉，用户被登出。
+ * - `cloudScopedKey` 在**每次调用那一刻**现读 `localStorage["sync-username"]`：续期那一发
+ *   飞到一半用户换了绑，回来的令牌就写进下一位用户名的键里（`cloud-auth:B`）——
+ *   B 一进云端那一段就"已经登录"，实际拿的是 A 的令牌。反过来登出那条会删错键，钥匙留在盘上。
+ */
+describe("并发续期与换身份（R2-8／R2-9）", () => {
+  it("同一刻的两发续期只许出去一发（同一枚 refresh token 不许打两遍）", async () => {
+    const session = await signIn(fake, cfg);
+    await saveCloudSession({ ...session, expiresAt: Date.now() + 10_000 });
+    fake.calls.length = 0;
+
+    // 第一发飞到一半（卡在闸门上），这时第二发进来——正是不去重就会双发的那个时序
+    const gates: Array<() => void> = [];
+    const slow = async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("grant_type=refresh_token")) {
+        await new Promise<void>((r) => gates.push(r));
+      }
+      return fake.fetchImpl(input as never, init);
+    };
+    const first = getLiveSession(cfg, { cloudFetch: slow as never });
+    for (let i = 0; i < 50 && gates.length === 0; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(gates.length, "续期那一发压根没打出去（这条判据就白跑了）").toBeGreaterThan(0);
+    const second = getLiveSession(cfg, { cloudFetch: slow as never });
+    await new Promise((r) => setTimeout(r, 0));
+    for (const open of gates) open();
+
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.ok, "续期这一发本该成功").toBe(true);
+    expect(b.ok, "搭同一发的结果就够了").toBe(true);
+    expect(
+      fake.calls.filter((c) => c.url.includes("grant_type=refresh_token")),
+      "同一刻两发续期都出去了（同一枚 refresh token 打两遍）",
+    ).toHaveLength(1);
+  });
+
+  it("续期失败那一发不许把别人刚存下的好会话删掉", async () => {
+    const session = await signIn(fake, cfg);
+    await saveCloudSession({ ...session, refreshToken: "revoked", expiresAt: Date.now() + 10_000 });
+
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const slowFail = async (input: string | URL | Request, init?: RequestInit) => {
+      await gate;
+      return fake.fetchImpl(input as never, init);
+    };
+    const pending = getLiveSession(cfg, { cloudFetch: slowFail as never });
+    // 另一处出口抢先续好并落盘（这一发用 revoked 那把必然失败）
+    const good = { ...session, accessToken: "fresh-A", refreshToken: "fresh-R", expiresAt: Date.now() + 3600_000 };
+    await saveCloudSession(good);
+    release();
+
+    const live = await pending;
+    // 库里那份已经是别人续好的新会话 ⇒ 这一发该如实说"会话是活的"，不是"没登录"
+    expect(live).toMatchObject({ ok: true, refreshed: false });
+    expect(
+      (await loadCloudSession())?.accessToken,
+      "失败那一发把别人刚存下的好会话删掉了（用户会被登出）",
+    ).toBe("fresh-A");
+  });
+
+  it("续期那一发回来时身份已经换了：令牌只许落在**发起时**那个用户名的键上", async () => {
+    localStorage.setItem("sync-username", "user-A");
+    const session = await signIn(fake, cfg);
+    await saveCloudSession(session);
+    expect(await sharedDB.settings.get("cloud-auth:user-A")).toBeTruthy();
+
+    // 快到期那一份 + 这一发回来的同时用户换成了 B
+    await saveCloudSession({ ...session, expiresAt: Date.now() + 10_000 });
+    const flip = async (input: string | URL | Request, init?: RequestInit) => {
+      localStorage.setItem("sync-username", "user-B");
+      return fake.fetchImpl(input as never, init);
+    };
+    const live = await getLiveSession(cfg, { cloudFetch: flip as never });
+    expect(live.ok).toBe(true);
+
+    expect(
+      await sharedDB.settings.get("cloud-auth:user-B"),
+      "A 的令牌写进了 B 的键里（B 一进云端就「已经登录」了，拿的是 A 的会话）",
+    ).toBeUndefined();
+    expect((await sharedDB.settings.get("cloud-auth:user-A"))?.value).toBeTruthy();
+  });
+});
+
 describe("key 那格里有非 ASCII 字符 → 拦在发出之前", () => {
   /**
    * HTTP 请求头的值只许 ASCII。用户把 key 连同中文或全角空格一起粘进来时，浏览器在

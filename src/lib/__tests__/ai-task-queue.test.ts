@@ -142,6 +142,31 @@ describe("取消与槽位回收", () => {
     expect(started).toBe(true);
   });
 
+  /**
+   * 登出那一趟的收口（第二轮代码审查 R2-7）。
+   *
+   * `cancelTask(queued)` 是把那条 promise 以 `null` settle 掉的（`:183`），但 `cancelAllAiTasks`
+   * 只清三张表、**一个人都不 settle** ⇒ 排队中那些 `await runAiTask(...)` 永远落不下来。
+   * 今天各调用点 await 之后没别的事，所以看不出后果；同族两处不一致本身就是坏味道。
+   */
+  it("cancelAll 也要把排队中那些 promise 落下来（不许永远悬着）", async () => {
+    const g = makeGate();
+    const first = runAiTask({ novelId: BOOK_A, name: "一", type: "chapter" }, () => g.bodies("1"));
+    const queued = runAiTask({ novelId: BOOK_A, name: "二", type: "chapter" }, () => g.bodies("2"));
+    await Promise.resolve();
+
+    cancelAllAiTasks();
+    const settled = await Promise.race([
+      queued.then(() => "settled"),
+      new Promise((r) => setTimeout(() => r("hang"), 200)),
+    ]);
+    expect(settled, "登出之后排队那条 promise 永远悬着（await 它的调用方再也回不来）").toBe("settled");
+    expect(await queued).toBeNull();
+
+    g.release();
+    await first;
+  });
+
   it("在飞的 body 不响应 abort 时，cancelAll 仍要立刻把运行态清零", async () => {
     // 这条钉的是"锁不泄漏"：同步链把 getAiRunning 当门控，一个赖着不走的 body
     // 不能让 AI 运行态永久挂在 true（症状是"按钮全灰、界面显示已同步却永不再上传"）

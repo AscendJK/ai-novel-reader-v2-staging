@@ -18,7 +18,7 @@
  * 4. 两个常量的**字面值**：键名 `coi-reload-count`、上限 `3`。
  */
 import { describe, it, expect, vi } from "vitest";
-import { COI_RELOAD_KEY, MAX_COI_RELOADS, getUpdateSW, setUpdateSW } from "../sw-update";
+import { COI_RELOAD_KEY, MAX_COI_RELOADS, getUpdateSW, setUpdateSW, startUpdatePolling } from "../sw-update";
 
 describe("updateSW 那一格注册与取回", () => {
   it("没注册之前取到的是 null（UpdateBanner 就靠这一格退回整页刷）", async () => {
@@ -63,6 +63,44 @@ describe("updateSW 那一格注册与取回", () => {
     setUpdateSW(async () => {});
     setUpdateSW(async () => {});
     expect(sessionStorage.length, `留下了：${JSON.stringify(sessionStorage)}`).toBe(0);
+  });
+});
+
+/**
+ * 每 30 分钟问一次新版的那一枪（第二轮代码审查 R2-11）。
+ *
+ * `main.tsx` 原先写的是 `setInterval(() => registration.update(), 30 * 60 * 1000)`——
+ * **没有 `.catch`**。这台应用的常态是"断网也能读"，而 `console` 被抓进应用内 DebugPanel
+ * （`main.tsx:11`），于是一发未处理的拒绝会变成用户自己那一屏里的一条红。
+ * 抽出来是因为原来那个写法**测不到**：判据要盯的就是"失败被收住了没有"。
+ */
+describe("startUpdatePolling：更新那一枪失败要收住", () => {
+  it("update() 抛错的那一轮不许把拒绝漏出去（离线是常态）", async () => {
+    const update = vi.fn(async () => { throw new TypeError("Failed to fetch"); });
+    const poll = startUpdatePolling({ update } as unknown as ServiceWorkerRegistration, 60_000);
+    await expect(poll.tick(), "未处理的拒绝会出现在应用内 DebugPanel 上").resolves.toBe(false);
+    poll.stop();
+  });
+
+  it("update() 成功那一轮照旧说成功（判的是「收没收住」，不是「永远说失败」）", async () => {
+    const update = vi.fn(async () => undefined);
+    const poll = startUpdatePolling({ update } as unknown as ServiceWorkerRegistration, 60_000);
+    await expect(poll.tick()).resolves.toBe(true);
+    expect(update).toHaveBeenCalledTimes(1);
+    poll.stop();
+  });
+
+  it("stop() 之后定时器不再打第二枪", async () => {
+    vi.useFakeTimers();
+    try {
+      const update = vi.fn(async () => undefined);
+      const poll = startUpdatePolling({ update } as unknown as ServiceWorkerRegistration, 1000);
+      poll.stop();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(update).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

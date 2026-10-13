@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./index.css";
 import { registerSW } from "virtual:pwa-register";
-import { setUpdateSW, COI_RELOAD_KEY, MAX_COI_RELOADS } from "@/lib/sw-update";
+import { setUpdateSW, startUpdatePolling, COI_RELOAD_KEY, MAX_COI_RELOADS } from "@/lib/sw-update";
 import { installConsoleCapture } from "@/lib/logger";
 import { APP_VERSION } from "@/config/version";
 
@@ -50,7 +50,7 @@ const updateSW = registerSW({
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.ready.then((registration) => {
     ensureCrossOriginIsolated();
-    setInterval(() => registration.update(), 30 * 60 * 1000);
+    startUpdatePolling(registration);
   });
 }
 
