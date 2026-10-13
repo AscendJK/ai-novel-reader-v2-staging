@@ -3,18 +3,21 @@ import { pipeline, env } from "@xenova/transformers";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveMirrorHost, runEmbeddingBatches } from "./lib/rag-worker-core.mjs";
+// 落盘位置也走那唯一出口（R3-6）：这一只原先自己 `path.resolve(__dirname, "data/…")`，
+// 绕过了 NOVEL_READER_DATA_DIR —— 探针把数据目录退到临时目录时，worker 线程仍读写真目录。
+import { dataPath } from "./lib/data-paths.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const { chunks, batchSize, modelKey = "Xenova/bge-small-zh-v1.5" } = workerData;
 
 env.allowRemoteModels = true;
-env.cacheDir = path.resolve(__dirname, "data/models-cache");
+env.cacheDir = dataPath("models-cache");
 // Check proxy cache first (frontend downloads cache here)
-env.localModelPath = path.resolve(__dirname, "data/models-cache");
+env.localModelPath = dataPath("models-cache");
 
 // Read mirror config from file, fallback to environment variable, then default
 env.remoteHost = resolveMirrorHost({
-  configPath: path.resolve(__dirname, "data/rag-config.json"),
+  configPath: dataPath("rag-config.json"),
   envHost: process.env.HF_MIRROR,
 });
 console.log(`[rag-worker] 使用镜像源: ${env.remoteHost}`);

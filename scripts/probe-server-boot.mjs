@@ -54,7 +54,7 @@ const realDirBefore = snapshotRealDataDir();
 // 两种拼法都算：字符串里带 `/data/`（`"../data/x"`、`new URL("./data/x", …)`），
 // 以及 `path.join(__dirname, "data", …)`。刻意不匹配 `"data"` 单独成词——
 // 流事件 `on("data", …)` 到处在用，那样会把判据淹成噪音。
-const DATA_HARDCODE = /["'`][^"'`\n]*\/data\/|__dirname\s*,\s*["']data["']/;
+const DATA_HARDCODE = /["'`][^"'`\n]*\bdata\/|__dirname\s*,\s*["']data["']/;
 // 注释里出现 `../../data/key.pem` 这种说法是写给后人看的，不算硬编码。
 // 先去块注释、再丢掉以 // 或 * 开头的行——判据要抓的是会执行的那一行。
 const codeOnly = (text) =>
