@@ -45,6 +45,12 @@ const SCOPE = getArg("scope", "src");
 let REACH_FILE = getArg("reach", "");
 if (!REACH_FILE) {
   REACH_FILE = path.join(os.tmpdir(), "anr-discrimination", "reach.json");
+  // 先建目录再生成：`audit-import-graph --json <file>` 是 `fs.writeFileSync`，**父目录不存在就 ENOENT**，
+  // 而它的 stdio 被 ignore（下面 `stdio:"ignore"`）⇒ 它自己那条报错看不见，只剩这张表是空的。
+  // 这不是假设：10-13 清完 Temp 再跑，`/anr-discrimination` 目录没了 ⇒ 生成失败 ⇒ `reachMap={}`
+  // ⇒ 12 只「只有 vitest 可达」的 `server/lib/*` 全被报成"★ 无保护"，看着像 12 个裸奔。
+  // 表空的时候 `--scope server` 的多报假地板在头部注释里也写着，但没人会去读一行 console.error。
+  fs.mkdirSync(path.dirname(REACH_FILE), { recursive: true });
   const gen = spawnSync(process.execPath, ["scripts/audit-import-graph.mjs", "--all", "--json", REACH_FILE], {
     encoding: "utf8",
     stdio: "ignore",
