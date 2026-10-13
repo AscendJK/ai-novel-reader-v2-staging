@@ -864,7 +864,13 @@ export function BookSelect() {
       .catch((err) => {
         console.warn("[BookSelect] leave novel failed，已加入补发队列:", err);
       });
-    await deleteNovel(novelId);
+    // #363 审查 R2-1：本机那份到底删掉没有**必须看返回值**——旧形状里 `deleteNovel` 把异常吞掉，
+    // 于是事务失败时卡片照样消失、回执照样说"摘掉 N 格"，而库里那几行还在（刷新后又回来）。
+    const localOk = await deleteNovel(novelId);
+    if (!localOk) {
+      setNotice(`本机这份没删掉：《${title}》还在书架上（这台机器的浏览器存储拒绝了这次写入——无痕模式或空间不足时常见）。再试一次；要是还不行，换个窗口或先清出一点空间。`);
+      return;
+    }
     // 云上那半句：当场打一发，**按那一枚指纹**（㊁ 不按书架——「这台没有」永远不等于「这个人不要」）。
     // `retreatCloudBook` 自己不许抛：五类各走各的，红了收进 summary。它是删除的尾巴，
     // 送不到就留在待办账上，下一次同步由 `replayRetreats` 替这台把话说完。

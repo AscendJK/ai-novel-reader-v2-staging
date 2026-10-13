@@ -337,7 +337,14 @@ async function findOtherLocalUserKeepingNovel(novelId: string): Promise<string |
  *   （旧 ㊀-C 那条比对腿已整条拆掉：`user_novels`／`cloud_data` 都没有设备那一维，
  *   拿"这台"当判据＝任何一台都能替整个账号退书，真云 18-退仓取回臂量到过）。
  */
-export async function deleteNovel(novelId: string): Promise<void> {
+/**
+ * 本机硬删这一本：那七张按书键的表 + 按书记的水位 + 共享索引 + 几处 localStorage。
+ *
+ * **返回值＝本机那份到底删掉没有**（#363 审查 R2-1）：旧实现把整段吞进一个 `catch`，
+ * 事务失败时既不抛也不报，调用方（`BookSelect` 那一手）于是照旧把卡片摘掉、回执照旧说
+ * "摘掉 N 格"，而库里那几行一条没少（刷新后又回来）。**要说"删掉了"必须先拿到 `true`。**
+ */
+export async function deleteNovel(novelId: string): Promise<boolean> {
   const udb = getUserDB();
   try {
     // Dexie TS 重载最多支持 4 表参数，运行时支持更多，用类型断言绕过
@@ -351,6 +358,13 @@ export async function deleteNovel(novelId: string): Promise<void> {
       await udb.cloudPendingBlobs.where("novelId").equals(novelId).delete();
       await udb.novels.delete(novelId);
     });
+  } catch (e) {
+    console.error("deleteNovel failed:", e);
+    return false; // 那几行还在 ⇒ 调用方不许说"删掉了"
+  }
+
+  // 下面这些是**顺手清理**：上面那笔事务已经落地，它们失败不算删除失败（各自只留一行日志）
+  try {
     // 四枚"这本这一类似乎已上云"的水位：按书记在本地的账，㊀-B 不留
     dropCellMarks(novelId);
     // 设备级共享索引：这台还有别人的书架在用就留着（上一条判据），没人用了才清
@@ -395,8 +409,9 @@ export async function deleteNovel(novelId: string): Promise<void> {
       } catch { /* 忽略损坏数据 */ }
     } catch (e) { console.warn("[deleteNovel] cleanup error:", e); }
   } catch (e) {
-    console.error("deleteNovel failed:", e);
+    console.warn("[deleteNovel] 收尾清理失败（那几行已经删掉了，不算删除失败）:", e);
   }
+  return true;
 }
 
 export async function saveSummary(summary: SummaryItem & { novelId: string }): Promise<void> {

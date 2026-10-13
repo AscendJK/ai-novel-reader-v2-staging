@@ -12,7 +12,7 @@
  */
 import "fake-indexeddb/auto";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { setCurrentUser, sharedDB } from "@/db/database";
+import { getUserDB, setCurrentUser, sharedDB } from "@/db/database";
 import { applyServerData } from "../sync-bridge";
 
 const showToast = vi.hoisted(() => vi.fn());
@@ -71,5 +71,29 @@ describe("同步下发的 settings：敏感的一律不落地，并且要当着�
   it("一条都没丢时不许凭空弹回执", async () => {
     await applyServerData({ settings: { theme: "dark" } } as never);
     expect(showToast).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 审查 R2-2（10-13 第二轮代码审查）：某张表**没落住**时要报出来，不许吞成静默。
+ *
+ * `applyServerData` 每张表各自 `try/catch` 是故意的（一张坏了不挡别的），但失败必须让上层知道：
+ * `syncOnce` 拿到 ok 之后会推进同步水位，水位一过服务器就不再发这几条 ⇒ 这台永久看不到。
+ * 所以这一格钉的是**接口**：有表失败就得 reject（上层据此扣住水位，见 `APPLY_HOLD_ROUNDS`）。
+ */
+describe("审查 R2-2：某张表没落住时 `applyServerData` 要报出来", () => {
+  it("`summaries` 落库失败 ⇒ reject，且点名是哪张表", async () => {
+    const db = getUserDB();
+    const spy = vi.spyOn(db.summaries, "put").mockRejectedValue(new Error("QuotaExceededError"));
+    await expect(
+      applyServerData({ summaries: [{ id: "s1", novelId: "n1", updatedAt: 1 }] } as never),
+    ).rejects.toThrow(/没落住/);
+    spy.mockRestore();
+  });
+
+  it("正控：没有失败的表 ⇒ 正常 resolve", async () => {
+    await expect(
+      applyServerData({ summaries: [{ id: "s2", novelId: "n1", updatedAt: 1 }] } as never),
+    ).resolves.toBeUndefined();
   });
 });

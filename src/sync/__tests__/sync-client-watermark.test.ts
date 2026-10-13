@@ -141,3 +141,63 @@ describe("R-51 登录门控（客户端侧）", () => {
     client.stop();
   }, 20000);
 });
+
+/**
+ * 审查 R2-2（10-13 第二轮代码审查）：**服务端下发的行没落住时，水位不许推进**。
+ *
+ * 病灶：`applyServerData` 每张表各自 `try/catch`、只 `console.error`（`sync-bridge.ts`），
+ * 而 `syncOnce` 拿到 `ok` 之后**无条件** `settleAfterPush`（`sync-client.ts` 里那一步落水位）
+ * ⇒ 那一批里没落住的那几条，这台**永久看不到**（增量拉取按水位走，服务器不会再发第二遍）。
+ * 与 R-13 孤儿那条同一形状：**最多让 3 轮**，第 4 轮强制推进并留日志（不然永远重拉同一批）。
+ */
+describe("审查 R2-2 收包没落住时的水位", () => {
+  function clientWithApply(applyData: () => Promise<void>) {
+    localStorage.setItem("sync-username", USER);
+    localStorage.setItem("sync-clientId", "device-1");
+    localStorage.setItem(SYNC_TIME_KEY, "0");
+    localStorage.removeItem(LAST_PUSH_KEY);
+    const client = new SyncClient();
+    client.start({
+      gatherChanges: async () => makeGather(),
+      applyData,
+      isAiRunning: () => false,
+      onKicked: () => {},
+    });
+    return client;
+  }
+
+  const pullWith = (payload: unknown) =>
+    mockFetch.mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ merged: true, data: payload }),
+    } as unknown as Response));
+
+  it("落库失败那一轮水位不动、要留日志；连败 3 轮之后第 4 轮才强制推进（否则永远重拉同一批）", async () => {
+    const client = clientWithApply(async () => {
+      throw new Error("本机那张表没落住（QuotaExceededError）");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    pullWith({ summaries: [{ id: "s2", novelId: "n1", updatedAt: 6_000 }] });
+
+    for (let round = 1; round <= 3; round++) {
+      await client.syncOnce({ force: true });
+      expect(localStorage.getItem(SYNC_TIME_KEY), `第 ${round} 轮：没落住就不许推水位`).toBe("0");
+    }
+    await client.syncOnce({ force: true });
+    expect(localStorage.getItem(SYNC_TIME_KEY), "连败到上限要推进，不然每轮重拉同一批空转").not.toBe("0");
+    expect(warn.mock.calls.flat().join(" "), "要留日志点名是「没落住」，不许只在 console.error 里").toContain("没落住");
+
+    client.stop();
+  });
+
+  it("正控：落库成功时水位照常推进", async () => {
+    const client = clientWithApply(async () => {});
+    pullWith({ summaries: [{ id: "s3", novelId: "n1", updatedAt: 7_000 }] });
+
+    expect(await client.syncOnce({ force: true })).toBe(true);
+    expect(localStorage.getItem(SYNC_TIME_KEY)).not.toBe("0");
+
+    client.stop();
+  });
+});

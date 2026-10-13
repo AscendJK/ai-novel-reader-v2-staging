@@ -50,7 +50,7 @@ const { dataChangedCb, evictionCb } = vi.hoisted(() => ({
 
 vi.mock("@/db/repositories", () => ({
   loadAllNovelMeta: vi.fn().mockResolvedValue([]),
-  deleteNovel: vi.fn().mockResolvedValue(undefined),
+  deleteNovel: vi.fn().mockResolvedValue(true),
   loadNovel: vi.fn().mockResolvedValue(null),
 }));
 
@@ -343,6 +343,28 @@ describe("BookSelect：删除与 join 那两步", () => {
     // 传空串进去 = 那一位直接算说完（`cloud-retreat.test.ts` 判据 R7D 那条"空指纹直接划掉"是同一件事的另一头）
     expect(enqueuePendingLeave).toHaveBeenCalledWith("n1", "");
     expect(clearPendingLeave).toHaveBeenCalledWith("n1");
+  });
+
+  /**
+   * 审查 R2-1（10-13 第二轮代码审查）：本机那份**没删掉**时不许假装删掉。
+   * 旧形状：`deleteNovel` 把异常吞掉、调用方不看成败 ⇒ 卡片照样消失、回执照样说摘了几格，
+   * 而库里那 7 张表的行一条没少（刷新后又回来，用户还以为数据没了）。
+   */
+  it("本机那份没删掉（事务失败）⇒ 卡片不许消失，而且要给一句实话", async () => {
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([meta({ id: "n1", title: "洛阳旧事" })]);
+    vi.mocked(deleteNovel).mockResolvedValue(false); // 新契约：false＝本机那行没删掉
+    vi.mocked(apiFetch).mockImplementation(async () => ({ ok: false, status: 404, json: async () => ({}) }) as unknown as Response);
+    render(<BookSelect />);
+    await screen.findByText("《洛阳旧事》");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    fireEvent.click(screen.getByTitle("删除此书"));
+    await waitFor(() => expect(deleteNovel).toHaveBeenCalledWith("n1"));
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(screen.queryByText("《洛阳旧事》"), "本机那行还在，卡片就不许消失").not.toBeNull();
+    const notice = document.querySelector("[data-notice]")?.textContent ?? "";
+    expect(notice, "没删掉就要说没删掉，不许沉默、也不许说摘了几格").toContain("没删掉");
   });
 
   it("章节没取回来就不许把书挂上书架（半截 join 比不响应更糟）", async () => {

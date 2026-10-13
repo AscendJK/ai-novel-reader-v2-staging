@@ -76,7 +76,7 @@ vi.mock("@/cloud/auth", () => ({
 
 vi.mock("@/db/repositories", () => ({
   loadAllNovelMeta: vi.fn().mockResolvedValue([]),
-  deleteNovel: vi.fn().mockResolvedValue(undefined),
+  deleteNovel: vi.fn().mockResolvedValue(true),
   loadNovel: vi.fn().mockResolvedValue(null),
   // 第 3 步（㉜）新增的出口：整只 mock 少一个出口会变成"未处理拒绝"，红会砸在别处（坑账那条）。
   // 「指认原文件」那一条要判"落没落住"，所以这里按真的形状回：那一行不存在 ⇒ `false`（同 `db.novels.update` 改动 0 行）
@@ -703,7 +703,7 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
     vi.mocked(enqueuePendingLeave).mockReset();
     vi.mocked(clearPendingLeave).mockReset();
     vi.mocked(markCloudDelivered).mockReset();
-    vi.mocked(deleteNovel).mockReset().mockResolvedValue(undefined);
+    vi.mocked(deleteNovel).mockReset().mockResolvedValue(true);
   });
 
   it("开着云、这本有指纹 ⇒ 云上那一枚指纹那五格一行不剩，别的格照旧，回执当场报格数", async () => {

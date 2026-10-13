@@ -18,6 +18,11 @@ const HEARTBEAT_INTERVAL = 15_000;
  * 之后每一轮都打印 "skipped — busy"，同步静默停摆。
  */
 const PUSH_TIMEOUT_MS = 60_000;
+/**
+ * 服务端下发的数据**没落住**时，水位最多让几轮（#363 审查 R2-2）。
+ * 与 R-13 孤儿同一条口径：不让久到丢数据，也不让久到每轮重拉同一批空转。
+ */
+const APPLY_HOLD_ROUNDS = 3;
 
 type ChangeCallback = (data: SyncData) => Promise<void>;
 
@@ -36,6 +41,8 @@ export class SyncClient {
   private pushedIds = new Set<string>();
   // 因服务端孤儿拒收而暂停提交水位的连续轮数（见 settleAfterPush）
   private orphanRounds = 0;
+  /** 连续几轮"服务端下发的东西没落住"（见 `APPLY_HOLD_ROUNDS`） */
+  private applyFailStreak = 0;
   private static readonly MAX_ORPHAN_ROUNDS = 3;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -425,7 +432,23 @@ export class SyncClient {
           console.log(`[sync] push: s=${pushS} n=${pushN} | pull: s=${pullS} n=${pullN}`);
         }
         if (r.data) {
-          await this.applyData(r.data);
+          try {
+            await this.applyData(r.data);
+            this.applyFailStreak = 0;
+          } catch (e) {
+            // #363 审查 R2-2：服务端下发的行没落住（`applyServerData` 现在会把哪几张表失败抛出来）
+            // ⇒ **本轮不许推进水位**：水位一过，服务器就不会再发这几条，这台永久看不到。
+            // 与 R-13 孤儿同一条：最多让 `APPLY_HOLD_ROUNDS` 轮，之后强制推进并留日志（否则永远重拉同一批）。
+            this.applyFailStreak += 1;
+            const hold = this.applyFailStreak <= APPLY_HOLD_ROUNDS;
+            console.warn(
+              `[sync] 服务端下发的数据没落住（第 ${this.applyFailStreak} 次）：${e instanceof Error ? e.message : String(e)}；` +
+              (hold
+                ? "本轮同步水位不推进，下一轮把这一批重新拉一遍（写入按 updatedAt 幂等）"
+                : `连败已达 ${APPLY_HOLD_ROUNDS} 轮上限，本轮照常推进水位——那几条要等下次改动才会再来`),
+            );
+            if (hold) return true;
+          }
           checkTimeout();
         }
 

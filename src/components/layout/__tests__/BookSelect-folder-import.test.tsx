@@ -60,7 +60,7 @@ vi.mock("@/hooks/useFileParser", () => ({
 }));
 vi.mock("@/db/repositories", () => ({
   loadAllNovelMeta: vi.fn(async () => []),
-  deleteNovel: vi.fn(async () => undefined),
+  deleteNovel: vi.fn(async () => true),
   loadNovel: vi.fn(async () => null),
 }));
 vi.mock("@/db/database", () => ({

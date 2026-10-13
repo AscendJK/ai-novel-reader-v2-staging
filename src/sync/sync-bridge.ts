@@ -143,6 +143,15 @@ export async function gatherChanges(
 /** Apply server data to local storage (after sync pull) */
 export async function applyServerData(data: SyncData): Promise<void> {
   const udb = getUserDB();
+  /**
+   * 哪几张表**没落住**（#363 审查 R2-2）。
+   *
+   * 每张表各自 `try/catch` 是故意的（一张坏了不挡别的），但**不许把"没落住"吞成静默**：
+   * 调用方（`sync-client.syncOnce`）拿到 ok 之后会无条件推进同步水位，而水位一过，
+   * 服务器就不会再发这几条 ⇒ 这一批里没落住的行这台**永久看不到**。
+   * 所以这里把失败的表名攒起来，末尾**抛出去**让上层决定扣住水位（最多让 3 轮）。
+   */
+  const failedTables: string[] = [];
 
   // Summaries — conflict resolution by updatedAt, merge to preserve local-only fields
   if (data.summaries?.length) {
@@ -155,7 +164,7 @@ export async function applyServerData(data: SyncData): Promise<void> {
           }
         }
       });
-    } catch (e) { console.error("[sync] applyServerData summaries failed:", e); }
+    } catch (e) { console.error("[sync] applyServerData summaries failed:", e); failedTables.push("summaries"); }
   }
 
   // Notes — conflict resolution by updatedAt, merge to preserve local-only fields
@@ -169,7 +178,7 @@ export async function applyServerData(data: SyncData): Promise<void> {
           }
         }
       });
-    } catch (e) { console.error("[sync] applyServerData notes failed:", e); }
+    } catch (e) { console.error("[sync] applyServerData notes failed:", e); failedTables.push("notes"); }
   }
 
   // Maps — conflict resolution by updatedAt, merge to preserve local-only fields
@@ -183,7 +192,7 @@ export async function applyServerData(data: SyncData): Promise<void> {
           }
         }
       });
-    } catch (e) { console.error("[sync] applyServerData maps failed:", e); }
+    } catch (e) { console.error("[sync] applyServerData maps failed:", e); failedTables.push("maps"); }
   }
 
   // Graphs — conflict resolution by updatedAt (per-user isolation), merge to preserve local-only fields
@@ -197,7 +206,7 @@ export async function applyServerData(data: SyncData): Promise<void> {
           }
         }
       });
-    } catch (e) { console.error("[sync] applyServerData graphs failed:", e); }
+    } catch (e) { console.error("[sync] applyServerData graphs failed:", e); failedTables.push("graphs"); }
   }
 
   // Settings (shared database) — prefix with username for isolation
@@ -258,5 +267,10 @@ export async function applyServerData(data: SyncData): Promise<void> {
           JSON.stringify({ ...existing, ...data.progress.lastOpened }));
       }
     } catch (e) { console.warn("[sync] 应用阅读进度失败:", e); }
+  }
+
+  // 有表没落住 ⇒ 抛出去：上层据此**扣住同步水位**（否则那几条这台永远不再拉，见上面注释）
+  if (failedTables.length > 0) {
+    throw new Error(`服务端下发的数据没落住：${failedTables.join("／")}`);
   }
 }
