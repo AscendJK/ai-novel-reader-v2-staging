@@ -30,8 +30,16 @@
  * - PK14 把 `normalizeEol` 里 CRLF 那一支摘成"原样返回"（判据只查 eolProblems 的话这一刀
  *   是绿的：函数没错，错的是"归一化"写出去的还是 LF）→ PG15 红。
  * - PK15 把 `eolRuleFor` 的 `.toLowerCase()` 摘掉 → PG15 红（`START.BAT` 这种大写名从此没牙）。
+ * - PK16 `staleDistProblems` 直接返回空 → PG16 红（这一格整个变成没牙）。
+ * - PK17 把 dist 那一侧的锚从 `Math.max` 摘成 `Math.min` → PG17 红：这一刀专门证明
+ *   "锚取最新那一只"是这一格的判据的一部分，不是顺带绿过去的。
+ * - PK18 只把闸门里那行 `staleDistProblems(...)` 调用摘掉（函数留着）→ PG18 的接线那三条红。
+ * - PK19 让 `listBuildInputs` 不再跳过 `*.test.*` → PG18 的输入清单那一半红（每次出包都会
+ *   被刚跑过的测试文件假红，所以这一格必须有牙）。
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error - 出包脚本是纯 JS，没有类型声明（与 server/lib 那些同一待遇）
@@ -40,22 +48,26 @@ const {
   REQUIRED_PACK_FILES,
   eolProblems,
   eolRuleForPath,
+  listBuildInputs,
   listShippable,
   lockSyncProblems,
   missingLocalDeps,
   missingRequiredFiles,
   missingSourceFiles,
   normalizeEol,
+  staleDistProblems,
 } = gate as {
   REQUIRED_PACK_FILES: string[];
   eolProblems: (files: Array<{ path: string; content: string }>) => string[];
   eolRuleForPath: (p: string) => string | null;
+  listBuildInputs: (root: string) => Array<{ path: string; mtimeMs: number }>;
   listShippable: (root: string) => string[];
   lockSyncProblems: (pkgDeps: Record<string, string>, lock: unknown) => string[];
   missingLocalDeps: (files: Array<{ path: string; source: string }>, exists: (p: string) => boolean) => string[];
   missingRequiredFiles: (required: string[], pack: string[]) => string[];
   missingSourceFiles: (source: string[], pack: string[]) => string[];
   normalizeEol: (p: string, content: string) => string;
+  staleDistProblems: (pack: Array<{ path: string; mtimeMs: number }>, inputs: Array<{ path: string; mtimeMs: number }>) => string[];
 };
 
 /** 假包：给一组包内路径，`exists` 就只认这些 */
@@ -252,7 +264,8 @@ describe("PG12 行尾：包内脚本的行尾由包这一步定死，不跟工�
     // 结果刀 PK13a 把那行调用删掉、注释里还留着同一个词，判据照样绿（自己给自己发的假绿）。
     const checker = readFileSync("scripts/check-server-pack.mjs", "utf-8");
     expect(checker, "闸门必须真的调 eolProblems 并把结果并进 problems").toMatch(/^const eols = eolProblems\(pack/m);
-    expect(checker, "行尾那一串必须进最终的问题列表").toMatch(/\.\.\.eols\]/);
+    expect(checker, "行尾那一串必须进最终的问题列表（后面还能再接别的格，所以不锚在结尾）")
+      .toMatch(/\.\.\.eols[,\]]/);
     // 接线那头 2：pack 步骤必须带 --fix-eol 调用闸门——否则"归一化"永远轮不到跑
     const packScript = readFileSync("pack-backend.ps1", "utf-8");
     expect(packScript, "出包那一步必须以 --fix-eol 调用闸门").toMatch(
@@ -289,5 +302,88 @@ describe("PG12 行尾：包内脚本的行尾由包这一步定死，不跟工�
     expect(eolRuleForPath("START.BAT")).toBe("crlf");
     expect(eolRuleForPath("stop.SH")).toBe("lf");
     expect(eolRuleForPath("README.txt")).toBeNull();
+  });
+});
+
+/**
+ * PG16..PG18 全包新鲜度（R3-26）：`-IncludeDist` 拷的是**上一次 build 留下的字节**
+ *
+ * `pack-backend.ps1:94` 只问 `Test-Path dist/index.html`——dist 在不在，不在就问；
+ * 而闸门那头按设计根本不看 dist（`RUNTIME_PATH` 把它跳掉了）。于是
+ * 「`npm run build` 之后又改了 `src/**`，然后直接出全包」这一整条路**一个红点都没有**：
+ * 用户拿到的 zip 里前端是旧的，而后端是新的，两边不是同一提交。CI 不受影响
+ * （它 `npm run build` 完立刻出包），漏的是本地手工那一档。
+ *
+ * 判据不放在 `pack-backend.ps1` 里：那只脚本没法单测，锚必须落在纯函数＋闸门接线上。
+ */
+describe("PG16 全包新鲜度：包里的 dist 不得比 build 的输入旧", () => {
+  const f = (path: string, mtimeMs: number) => ({ path, mtimeMs });
+
+  it("PG16 源码比 dist 新就要点名是哪一只；旧或同刻都不报", () => {
+    const packNewer = [f("dist/index.html", 1_000_000), f("dist/assets/a.js", 1_200_000)];
+    expect(staleDistProblems(packNewer, [f("src/App.tsx", 900_000)])).toEqual([]);
+    // 同刻（build 完立刻出包的那一形）不得假红
+    expect(staleDistProblems(packNewer, [f("src/App.tsx", 1_200_000)])).toEqual([]);
+    // 改在 build 之后：必须说出是哪一只文件、差多少秒
+    expect(staleDistProblems(packNewer, [f("src/App.tsx", 1_260_000)])).toEqual([
+      "包内 dist 比源码旧：src/App.tsx 晚 60 秒被改过——发出去的前端与源码不是同一份（先 npm run build 再出包）",
+    ]);
+    // 多只输入里点名最新那一枚（那才是"改过之后没重 build"的证据）
+    expect(staleDistProblems(packNewer, [f("src/old.tsx", 1_260_000), f("index.html", 1_300_000)])[0])
+      .toContain("index.html 晚 100 秒");
+  });
+
+  it("PG17 轻包（包里没有 dist）这一格必须闭嘴；锚是 dist 里**最新**那只而不是最旧", () => {
+    // 轻包天天在打：拿"没有 dist"当陈旧会把每一发轻包都判红
+    expect(staleDistProblems([f("server/index.js", 1)], [f("src/App.tsx", 9_999_999)])).toEqual([]);
+    // dist/index.html 旧、dist/assets/x.js 新——build 是整体产出，拿最旧那只当锚
+    // 等于每次增量产物都陈旧（这一形专门盯"锚取错了"那一刀）
+    expect(staleDistProblems(
+      [f("dist/index.html", 500_000), f("dist/assets/x.js", 1_000_000)],
+      [f("src/App.tsx", 800_000)],
+    )).toEqual([]);
+    // 输入为空（仓库根没扫到任何 build 输入）也不许凭空报
+    expect(staleDistProblems([f("dist/index.html", 500_000)], [])).toEqual([]);
+  });
+
+  it("PG18 哪些算 build 的输入：src 与 public 与根配置，测试文件与 server/docs/dist 都不算", () => {
+    const root = mkdtempSync(join(tmpdir(), "anr-pack-inputs-"));
+    try {
+      mkdirSync(join(root, "src/deep"), { recursive: true });
+      mkdirSync(join(root, "src/__tests__"), { recursive: true });
+      mkdirSync(join(root, "public/legacy"), { recursive: true });
+      mkdirSync(join(root, "node_modules/dep"), { recursive: true });
+      mkdirSync(join(root, "server"), { recursive: true });
+      mkdirSync(join(root, "docs"), { recursive: true });
+      mkdirSync(join(root, "dist"), { recursive: true });
+      for (const p of [
+        "index.html", "vite.config.ts", "package.json", "package-lock.json", "tsconfig.app.json",
+        "src/App.tsx", "src/deep/z.css", "src/x.test.ts", "src/__tests__/y.test.tsx",
+        "public/logo.png", "public/legacy/app.html", "node_modules/dep/index.js",
+        "server/index.js", "docs/a.md", "dist/index.html",
+      ]) writeFileSync(join(root, p), "x");
+      const got = listBuildInputs(root).map((e) => e.path);
+      // 进得来的：真会灌进 bundle 的那几簇
+      for (const p of [
+        "index.html", "vite.config.ts", "package.json", "package-lock.json", "tsconfig.app.json",
+        "src/App.tsx", "src/deep/z.css", "public/logo.png", "public/legacy/app.html",
+      ]) expect(got, `${p} 是 build 输入`).toContain(p);
+      // 进不来的：要么不进 bundle（测试、后端、文档），要么不是本仓库的产物
+      // （node_modules、dist 自己）——留一条在清单里，出包就会被它假红
+      for (const p of [
+        "src/x.test.ts", "src/__tests__/y.test.tsx", "node_modules/dep/index.js",
+        "server/index.js", "docs/a.md", "dist/index.html",
+      ]) expect(got, `${p} 不该算 build 输入`).not.toContain(p);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    // 接线：闸门必须真的调这两只并把结果并进 problems（只写函数不接线＝没有牙）。
+    // 锚全部落在整行语句上——PG14 那一格就栽过"注释里也留着同一个词"的假绿。
+    const checker = readFileSync("scripts/check-server-pack.mjs", "utf-8");
+    expect(checker, "闸门必须真的从仓库根摊 build 输入").toMatch(/^const buildInputs = listBuildInputs\(repoRoot\);$/m);
+    expect(checker, "闸门必须真的调新鲜度那一格，且两只参数都接上").toMatch(
+      /^const distProblems = staleDistProblems\(distMtimes, buildInputs\);$/m,
+    );
+    expect(checker, "新鲜度那一串必须进最终的问题列表").toMatch(/\.\.\.distProblems\]/);
   });
 });

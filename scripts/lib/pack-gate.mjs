@@ -6,7 +6,7 @@
  * 解压后启动才炸，而 worker 线程的 ERR_MODULE_NOT_FOUND 会被 rag-builder 报成
  * 一句"Worker 异常退出"。
  *
- * 五格各自守一件事（判据在 `src/lib/__tests__/pack-gate.test.ts`，PG1..PG15＋刀账 PK1..PK15）：
+ * 六格各自守一件事（判据在 `src/lib/__tests__/pack-gate.test.ts`，PG1..PG18＋刀账 PK1..PK19）：
  * ① 包内源文件引用的本地文件必须也在包内——**包括非 js 的资源**（`server/index.js:72`
  *    那句 `path.join(__dirname, "admin.html")` 以前正好落在扩展名过滤的盲区里）；
  * ② 源码树里该带进包的每一只都必须进包（不靠"有没有人 import 它"，所以新增一只
@@ -15,7 +15,9 @@
  * ④ 包内 lock 必须存在且与包内依赖表对得上（过期就点名，用户 `npm ci` 才不会装到
  *    没人验过的版本）；
  * ⑤ 包内脚本的行尾由这一层定死（`.bat`/`.cmd`/`.ps1` 全 CRLF、`.sh` 全 LF）——`Copy-Item`
- *    拷的是工作区字节，工作区行尾随构建机的 git 配置漂移，产物就跟着漂移（R3-25）。
+ *    拷的是工作区字节，工作区行尾随构建机的 git 配置漂移，产物就跟着漂移（R3-25）；
+ * ⑥ 全包那份 `dist/` 不得比 build 的输入旧——`-IncludeDist` 原本只问 dist 在不在，
+ *    于是"build 之后又改源码再打包"发出的是旧前端配新后端，全链路没红点（R3-26）。
  *
  * 这一层只认"包里的字节"：不跑 npm、不连网络、不碰 `server/data/`。
  */
@@ -200,4 +202,84 @@ export function normalizeEol(p, content) {
   if (!rule) return content;
   const lfText = content.replace(/\r\n/g, "\n");
   return rule === "crlf" ? lfText.replace(/\n/g, "\r\n") : lfText;
+}
+
+/**
+ * ⑥ 全包那份 `dist/` 的新鲜度（R3-26）。
+ *
+ * `pack-backend.ps1` 的 `-IncludeDist` 只问 `Test-Path dist/index.html`——dist **在不在**，
+ * 不在就问；而闸门按设计不看 dist（`RUNTIME_PATH` 跳它）。于是「`npm run build` 之后又改了
+ * `src/**`，然后直接出全包」这条路上一个红点都没有：发出去的 zip 里前端是旧的、后端是新的，
+ * 两边不是同一提交。CI 躲得过这一格纯粹靠顺序（build 完立刻出包），漏的是本地手工那一档。
+ *
+ * 比的是修改时间：包内 `dist/**` 里**最新**那一只，对整棵 build 输入树里最新那一只。
+ * 拿最旧的 dist 当锚会把每次增量产物都判成陈旧（假红会把这一格变成噪音，然后没人看）。
+ */
+const BUILD_DIRS = ["src", "public"];
+/** 根上这几只改了不重 build，产物就不是当前源码 */
+const BUILD_ROOT_FILES = [
+  "index.html",
+  "vite.config.ts",
+  "package.json",
+  "package-lock.json",
+  "tsconfig.json",
+  "tsconfig.app.json",
+  "tsconfig.node.json",
+  "tsconfig.e2e.json",
+];
+/** 摊输入树时跳过的目录：不进 bundle、或根本不是本仓库的产物 */
+const BUILD_SKIP_DIRS = new Set([".git", "dist", "node_modules", "release", "__tests__"]);
+/** vitest 的文件：在 `src/` 底下但不进 bundle，留在这条清单里每次出包都假红 */
+const TEST_FILE_NAME = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+/**
+ * 摊出「会灌进 bundle 的那些只文件」及其修改时间（相对仓库根、正斜杠）。
+ * @returns `[{ path, mtimeMs }]`
+ */
+export function listBuildInputs(repoRoot) {
+  const out = [];
+  const pushFile = (rel) => {
+    try {
+      const st = fs.statSync(path.join(repoRoot, rel));
+      if (st.isFile()) out.push({ path: rel, mtimeMs: st.mtimeMs });
+    } catch {
+      // 这一只不存在（例如某个 tsconfig 还没建）——不算问题，也不凭空当锚
+    }
+  };
+  const rec = (dir, rel) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory() && BUILD_SKIP_DIRS.has(entry.name)) continue;
+      const r = rel ? `${rel}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) { rec(full, r); continue; }
+      if (TEST_FILE_NAME.test(entry.name)) continue;
+      pushFile(r);
+    }
+  };
+  for (const f of BUILD_ROOT_FILES) pushFile(f);
+  for (const d of BUILD_DIRS) {
+    const full = path.join(repoRoot, d);
+    if (fs.existsSync(full)) rec(full, d);
+  }
+  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/**
+ * @param pack  包内条目 `[{ path, mtimeMs }]`（含 `dist/` 前缀的那些才参与）
+ * @param inputs `listBuildInputs` 摊出来的 build 输入
+ * @returns 人话的问题列表；空数组＝包内那份 dist 不比源码旧（轻包也返回空——它没有 dist）
+ */
+export function staleDistProblems(pack, inputs) {
+  const dists = pack.filter((f) => f.path.startsWith("dist/"));
+  if (dists.length === 0) return [];
+  let distNewest = -Infinity;
+  for (const f of dists) distNewest = Math.max(distNewest, f.mtimeMs);
+  let newest = null;
+  for (const f of inputs) if (newest === null || f.mtimeMs > newest.mtimeMs) newest = f;
+  if (newest === null || newest.mtimeMs <= distNewest) return [];
+  const secs = Math.max(1, Math.round((newest.mtimeMs - distNewest) / 1000));
+  return [
+    `包内 dist 比源码旧：${newest.path} 晚 ${secs} 秒被改过`
+    + `——发出去的前端与源码不是同一份（先 npm run build 再出包）`,
+  ];
 }

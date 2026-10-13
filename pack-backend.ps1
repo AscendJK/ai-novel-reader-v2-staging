@@ -89,7 +89,10 @@ Copy-Item "scripts/cleanup-processes.ps1" "backend-pack-tmp/scripts/cleanup-proc
 Copy-Item "scripts/cleanup-processes.sh" "backend-pack-tmp/scripts/cleanup-processes.sh"
 
 # 全包（-IncludeDist）：复制预构建 dist 并换用带 --full 的启动脚本
-# 前提：已运行 npm run build（dist/ 存在）。轻包不受影响。
+# 前提：已运行 npm run build（dist/ 存在，缺它下面那行 Write-Error 会终止整个脚本，
+# 因为本文件开头设了 $ErrorActionPreference = Stop）。轻包不受影响。
+# dist 只是「在」还不够：build 完又改了 src/ 再出包，发出去的是旧前端配新后端——
+# 这一格由出包闸门的第⑥条兜住（比修改时间，旧了就不许发）。
 if ($IncludeDist) {
     if (-not (Test-Path "dist/index.html")) {
         Write-Error "-IncludeDist 需要 dist/，请先运行 npm run build"
@@ -99,16 +102,20 @@ if ($IncludeDist) {
     Copy-Item "start-full-backend.sh" "backend-pack-tmp/start.sh" -Force
 }
 
-# 出包闸门（必须在「所有」复制与改名都做完之后、压 zip 之前）：
+# 出包闸门（必须在「所有」复制与改名都做完之后、压 zip 之前）核六件事：
 # ① 包内每只源文件引用的本地文件（含 admin.html 这类非 js 资源）必须在包内，
 # ② 源码树 server/ 里该带进包的每一只都必须进包（不靠「有没有人 import 它」），
 # ③ 包根那几个支撑文件必须齐，
-# ④ --fix-eol：包内脚本的行尾由这一步定死（.bat/.ps1 全 CRLF、.sh 全 LF）再核一遍。
+# ④ 包内 lock 与包内依赖表必须对得上（过期就报重跑 npm run pack:lock），
+# ⑤ --fix-eol：包内脚本的行尾由这一步定死（.bat/.ps1 全 CRLF、.sh 全 LF）再核一遍。
 #    上面那些 Copy-Item 拷的是工作区当前的字节，而工作区是不是刚 checkout 过没人管
 #    （本机 admin.bat / start-full-backend.bat 实测就是 LF，违反 .gitattributes 自己那条
 #    eol=crlf）⇒ 同一提交在本机与 CI 打出来的包字节不一样。LF 的 .bat 在 cmd.exe 里实测不炸，
 #    所以这一格修的是「产物可复现」，不是「跑不起来」（R3-25）。
-# 判据在 src/lib/__tests__/pack-gate.test.ts（PG1..PG15／刀账 PK1..PK15）。
+# ⑥ --IncludeDist 拷进包的那份 dist 不得比 build 的输入旧（比的是修改时间）。
+#    以前这一头只问 dist 在不在，于是 npm run build 之后又改了 src/ 再出包，
+#    发出去的是旧前端配新后端，全链路一个红点都没有（R3-26）。红了就先重跑 npm run build。
+# 判据在 src/lib/__tests__/pack-gate.test.ts（PG1..PG18／刀账 PK1..PK19）。
 # 注：这一档注释里别在汉字后面直接写半角引号——Windows PowerShell 5.1 把本文件按 GBK 读，
 #     「字节的最后一位 + 0x22」会被当成一个双字节字吃掉，于是整条字符串失去终止符。
 node scripts/check-server-pack.mjs "backend-pack-tmp" "." --fix-eol
