@@ -257,13 +257,16 @@ async function _doBuild(novelId, engine, key) {
         buildProgress.set(key, { status: "encoding", current: msg.current, total: msg.total });
       } else if (msg.type === "done") {
         clearTimeout(timeout);
+        // 结果已经拿到了，线程不必再挂着（R3-19）：worker 不退出时会一直占着模型那几百 MB
+        worker.terminate();
         resolve(msg.vectors.map((row) => new Float32Array(row)));
       } else if (msg.type === "error") {
         clearTimeout(timeout);
+        worker.terminate();
         reject(new Error(msg.error));
       }
     });
-    worker.on("error", (e) => { clearTimeout(timeout); reject(e); });
+    worker.on("error", (e) => { clearTimeout(timeout); worker.terminate(); reject(e); });
     worker.on("exit", (code) => {
       if (code !== 0) { clearTimeout(timeout); reject(new Error(`Worker 异常退出 (code ${code})`)); }
     });

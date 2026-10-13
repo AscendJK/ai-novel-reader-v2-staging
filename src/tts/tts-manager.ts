@@ -472,7 +472,7 @@ export class ZipVoiceTTSEngine {
     }
   }
 
-  private playOneBuffer(buffer: AudioBuffer): Promise<void> {
+  private playOneBuffer(buffer: AudioBuffer, onError?: (msg: string) => void): Promise<void> {
     return new Promise((resolve) => {
       const ctx = this.getAudioContext();
       const startPlayback = () => {
@@ -480,7 +480,11 @@ export class ZipVoiceTTSEngine {
         // source.start() 静默失败（不发声也不触发 onended）→ promise 永不 resolve → 朗读链卡死。
         // 此时放弃该 chunk 并 resolve，避免整章无声卡死。
         if (ctx.state === "suspended") {
-          console.warn("[TTS] AudioContext 无法恢复（自动播放策略），跳过该 chunk");
+          // 只是 resolve 的话，调用方会把"没出声"读成"这一句播完了"，直接推下一句——
+          // 整句静默消失，播放栏上一个字都不说（R3-16）。回一句实话，且不标可重试：
+          // 自动播放策略要的是用户手势，自己重试三次也抓不到那个手势。
+          console.warn("[TTS] AudioContext 无法恢复（自动播放策略），这一句没出声");
+          onError?.("音频被浏览器按住（自动播放策略）：这一句没能出声。点一下页面任意处再继续。");
           resolve();
           return;
         }
@@ -505,7 +509,11 @@ export class ZipVoiceTTSEngine {
       if (ctx.state === "suspended") {
         void this.tryResumeContext(ctx).then((running) => {
           if (running) startPlayback();
-          else { console.warn("[TTS] AudioContext.resume 后仍非 running，跳过该 chunk"); resolve(); }
+          else {
+            console.warn("[TTS] AudioContext.resume 后仍非 running，这一句没出声");
+            onError?.("音频被浏览器按住（自动播放策略）：这一句没能出声。点一下页面任意处再继续。");
+            resolve();
+          }
         });
       } else startPlayback();
     });
@@ -578,7 +586,7 @@ export class ZipVoiceTTSEngine {
     if (text && paragraphBreaks && paragraphIndices && paragraphIndices.length > 1 && onParagraphChange) {
       this.startParagraphTracking(buffer, text, paragraphBreaks, paragraphIndices, onParagraphChange);
     }
-    await this.playOneBuffer(buffer);
+    await this.playOneBuffer(buffer, (msg) => callbacks.onError?.(msg));
     if (!this.stopped && !isCancelled?.()) callbacks.onEnd?.();
   }
 

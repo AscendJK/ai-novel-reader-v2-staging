@@ -45,6 +45,10 @@ function ensureWorker(): Worker {
   worker.onerror = (ev) => {
     ragLog(`[encode-worker] 错误: ${ev.message}`);
     workerFailed = true;
+    // 置 failed 只挡住了"再派活"，死掉的 Worker 还占着一个线程与一份 wasm 内存（R3-17）：
+    // 当场 terminate 并松手，让下一次要编码时走主线程那条腿。
+    worker?.terminate();
+    worker = null;
     for (const [, p] of pending) p.reject(new Error("Worker error"));
     pending.clear();
   };
@@ -61,11 +65,14 @@ export async function encodeQueryWithWorker(text: string, engine: string, opts?:
     let businessFail = false;
     try {
       const w = ensureWorker();
+      const signal = opts?.signal;
+      let onAbort: (() => void) | undefined;
+      // 落定即摘监听（R3-17）：signal 往往是一次会话一条的长命对象，只在成功路径上不摘
+      // 就是每查一次挂一个，一路攒到这次会话结束。
       const result = await new Promise<EncodeResult>((resolve, reject) => {
         const id = nextId++;
-        const signal = opts?.signal;
         // 监听 AbortSignal：取消时立即拒绝 promise，避免悬空
-        const onAbort = () => {
+        onAbort = () => {
           pending.delete(id);
           reject(new DOMException("Aborted", "AbortError"));
         };
@@ -79,6 +86,8 @@ export async function encodeQueryWithWorker(text: string, engine: string, opts?:
           pending.delete(id);
           reject(err instanceof Error ? err : new Error(String(err)));
         }
+      }).finally(() => {
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
       });
       if (result.ok) return result.data;
       // 业务性失败（模型未缓存/服务器未配置等）不是 Worker 故障：本次回退

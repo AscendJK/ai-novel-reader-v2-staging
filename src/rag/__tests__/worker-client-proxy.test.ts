@@ -16,12 +16,12 @@
  * 返回值要么是 Float32Array、要么是 null。
  *
  * **本档刻意没判的两格**（写在前面，别让"这只有测试了"盖住）：
- * ① 成功回程**不摘** abort 监听（`:72` 那次 `addEventListener` 只在 `postMessage` 抛的路径上
- *    被 `removeEventListener` 撤回来）——`{ once: true }` 只在真触发时自动摘。所以每次"发出去
- *    且顺利回来"的查询会在 signal 上留一个闭包。量了一下后果：调用方那一发是
- *    `AbortSignal.timeout(...)`/一次性 controller（`useQA`／检索链都是每发新建），闭包只装
- *    一个 number 与两个已结算的回调，**不构成长期堆积**，所以本批只把事实记在这里、
- *    不立"必须摘掉"的判据，也不动产品。将来若出现"一个 signal 发很多趟"的调用方，这条要重看。
+ * ① 成功回程**摘不摘** abort 监听：原先只有 `postMessage` 抛的那条路会 `removeEventListener`
+ *    （`{ once: true }` 只在真触发时自动摘），每次"发出去且顺利回来"的查询都会在 signal 上留一个闭包。
+ *    当时量过后果——调用方那一发是 `AbortSignal.timeout(...)`/一次性 controller（`useQA`／检索链每发新建），
+ *    闭包只装一个 number 与两个已结算的回调，**不构成长期堆积**，所以那一批只记录、不动产品。
+ *    R3-17 之后改成 `.finally()` 里落定即摘（零成本、也不再依赖"调用方一定是短命 signal"这个前提）；
+ *    这条仍**没有独立判据**，别把"改过了"读成"测过了"。
  * ② 主线程 `encodeQuery` 自己**抛**（不是返回 null）时会 reject 出去——现在唯一调用方
  *    `.catch(() => null)` 兜得住，所以不给这个形状写判据（写了就等于把"允许 reject"钉进契约）。
  *

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import * as db from "./database.js";
 import { getTimeoutConfig, setPerChunkTimeout } from "./rag-builder.js";
 import { getUsersOnlineStatus, getUserDevices } from "./sync-handler.js";
@@ -11,6 +12,9 @@ const TOKEN_FILE = process.env.NOVEL_READER_ADMIN_TOKEN_FILE || dataPath(".admin
 function getOrCreateToken() {
   if (fs.existsSync(TOKEN_FILE)) return fs.readFileSync(TOKEN_FILE, "utf-8").trim();
   const token = crypto.randomBytes(12).toString("hex");
+  // env 把口令文件指到一个还没建的目录时，writeFileSync 会在启动期直接抛（ENOENT），
+  // 整个 admin 面起不来——先建目录（R3-19）
+  fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
   fs.writeFileSync(TOKEN_FILE, token, "utf-8");
   return token;
 }
