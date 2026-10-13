@@ -23,11 +23,14 @@ export const PROBE_FOR = {
   "server/admin.js": ["probe:boot"],
   "server/sync-handler.js": ["probe:maps", "probe:sync"],
   "server/routes/index.js": ["probe:boot"],
-  // `probe:boot` 是 2026-09-23 手工变异量到的（"novels 列表回 500 → 那两个判据红"），
-  // 但那支探针后来重写成 72 条进程内判据、那两条臂没了——10-13 重算地板时这一格报
-  // **★ 无保护（跑了 72 条、一条都不红）**。真正咬得住它的是 `probe:reupload`：
-  // R-72（同 id 二次上传删库）那一族打的就是这一只里的上传路由。
-  "server/routes/novels.js": ["probe:boot", "probe:reupload"],
+  // `probe:boot` 只对 `/api/novels` 列表发过一发"200 就通过"，路由真正管着的判定它碰不到。
+  // 2026-09-23 那两条手工臂（列表回 500）随探针重写没了，10-13 重算地板时这一格报
+  // **★ 无保护**。注意 `probe:reupload` **不在这儿**：它直接 import `database.js` 调
+  // `insertNovel`，跨不过路由这一层（把上传处理器整段删掉它照样全绿）——它挂在 database.js 那格。
+  // 10-13 新增 `probe:novels-http`：真 HTTP 打这 7 个端点，31 条判据（authNovel 挂在哪几处、
+  // 客户端 id 认不认、指纹经不经 sanitize 与 fill-once、详情只回标题、join/leave 按人记账）；
+  // 刀账见该脚本头上的 N1..N8。
+  "server/routes/novels.js": ["probe:boot", "probe:novels-http"],
   "server/routes/version.js": ["probe:boot"],
   "server/middleware/index.js": ["probe:boot"],
   // 2026-09-26：`probe:boot` 现在**直接 import** 这一只并在进程内驱动假 req/res（27 条判据，
@@ -48,6 +51,10 @@ export const PROBE_FOR = {
   // `probe:hash`（同一次补的）：它**直接 import** `database.js` 起一只旧库、让那排
   // `try { ALTER } catch {}` 去升级，再读回三件事实（列有了／旧行还在／fill-once）。
   "server/database.js": ["probe:backup", "probe:maps", "probe:reupload", "probe:hash"],
+  // `content-hash.mjs` 是**假地板**：`probe:hash` 用 `pathToFileURL` + 动态 `import()` 在子进程里
+  // 直接调它（6 种形状，含大写 64 位、`"abc"`、`+ "g"` 这些必须落 NULL 的），静态 import 图跟不过去；
+  // 10-13 新增的 `probe:novels-http` 又从路由那一侧量了同一格（C2：`"NOT-A-HASH"` 必须落 NULL）。
+  "server/lib/content-hash.mjs": ["probe:hash", "probe:novels-http"],
   "server/lib/engine-config.js": [],
   // 建索引时要真嵌入模型（23MB 权重），repo 三档都跑不到它的 happy path：探针只发坏输入，
   // 全在入 worker 之前就被路由拒了。但**真逻辑不在这儿**——分块/归一化/维度那些在

@@ -70,6 +70,9 @@ jobs:
       - name: 模型回源时间闸探针 (假镜像四腿：不回话/喂半截/慢慢给 32MB/一滴一滴喂；空闲闸与总长硬顶各咬一头)
         run: npm run probe:model
 
+      - name: 小说路由 HTTP 探针 (上传/详情/章节/加入下架七个端点：鉴权门、客户端 id、指纹 sanitize 与 fill-once、详情只回标题、按人记账)
+        run: npm run probe:novels-http
+
       - name: Build
         run: npm run build
 
