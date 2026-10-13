@@ -42,9 +42,12 @@ test("I1 新版登录页点那枚入口，落在旧版那一页，而且旧版�
   await expect(page.getByTestId("login-gate")).toBeVisible();
   const entry = page.getByTestId("legacy-entry");
   await expect(entry).toBeVisible();
-  await expect(entry).toHaveAttribute("href", `${SITE}legacy/`);
+  // 入口指到**那一个文件**（10-13 改）：目录式的 `legacy/` 在 Pages 与本台伺服上都被映射到
+  // index.html，但 vite dev 的 SPA 兜底会抢走它、回新版 ⇒ 开发时那扇门打不开。
+  // dev 档那一条在 `e2e/specs/a4-legacy-entry.spec.ts`（本组跑 dist/，量不到那个差）。
+  await expect(entry).toHaveAttribute("href", `${SITE}legacy/index.html`);
   await entry.click();
-  await expect(page).toHaveURL(/\/ai-novel-reader-v2\/legacy\/$/);
+  await expect(page).toHaveURL(/\/ai-novel-reader-v2\/legacy\/index\.html$/);
   // 挂载证据＝#root 有内容。化石件只要有一格前缀错了，JS 就是 404，#root 永远空着——
   // 这是这一组最容易犯、也最难在上线时看见的坏法（Pages 上它只是"旧版打不开"，没有报错）。
   await expect(page.locator("#root")).not.toBeEmpty();

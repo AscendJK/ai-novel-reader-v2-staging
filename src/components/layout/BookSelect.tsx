@@ -586,9 +586,17 @@ export function BookSelect() {
       // `skipCloud`：从云端下来的字节**不再往回传**——那是白上一次天，而且会把幂等问话变成每本都问
       const novel = await parseFile(cloudFileFromDownload(row, blob), { encoding: txtEncoding, skipCloud: true });
       if (!novel) {
-        // parseFile 没把书交回来有两种原因，这一句只列举、不替它编：
-        // ①真没解析出正文（它在自己的 error 里）；②按指纹认出本机已经有这本，跳过了（乙口径，它自己弹了那句回执）。
-        setCloudError(`《${row.title}》这本没进书架（没解析出正文，或它按内容已经在书架上了）`);
+        // `parseFile` 没把书交回来有两种原因，判据只有一条：**现在**这本在不在书架上（不猜）。
+        // 两种原因各自对应一句实话，**不许合成一句红字**（原来的写法把两件事并成"'没进书架'＋红字"，
+        // 于是"另一台刚取回过"这一形被说成了失败——第二轮代码审查定案，见 §五）。
+        // 这一形真会发生：两条查重路一前一后（①点击那一刻查、②`parseFile` 按指纹再查），
+        // 中间隔着一次下载——下载这一趟里另一台把它取回来，①就miss、②命中。
+        const now = await loadAllNovelMeta().catch(() => [] as NovelMeta[]);
+        if (now.some((n) => n.contentHash === row.content_hash)) {
+          setCloudNotice(`本机已经有《${row.title}》这一本（按内容认出来的），这次没再下载`);
+          return;
+        }
+        setCloudError(`《${row.title}》这本没进书架：这台没能把正文解析出来`);
         return;
       }
       // 云端那一行的哈希落到本机这一行上：不落，下一次就还是只能按名字认，上面第①道闸在这台机器上永远命中不了

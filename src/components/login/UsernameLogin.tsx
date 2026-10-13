@@ -409,11 +409,15 @@ export function UsernameLogin({ localUsers, onLogin, onDelete, error, syncing, o
         </CardContent>
         {/* 旧版那一扇门：它是链接不是按钮——入口唯一的作用是换门，做成 button + onClick 就丢了
             「右键新开标签／复制链接地址」，浏览器层也没法拿 href 证伪它到底去了哪。
-            路径从 BASE_URL 拼，抄死站点路径的话 base 一换就 404，而 404 不报错、只是门打不开。 */}
+            路径从 BASE_URL 拼，抄死站点路径的话 base 一换就 404，而 404 不报错、只是门打不开。
+            **必须指到 `legacy/index.html` 那一个文件，不许写成 `legacy/`**（10-13 实测）：
+            目录请求在 Pages 与 `e2e/serve-dist.mjs` 上会被映射到 index.html，可 **vite dev 的
+            SPA 兜底会把它抢走、回新版的 index.html** ⇒ 开发时点「旧版」落在新版登录页上，
+            看着就是"旧版打不开"（判据：`e2e/specs/a4-legacy-entry.spec.ts`）。 */}
         <p className="text-[10px] text-muted-foreground text-center pb-1 -mt-1">
           <a
             data-testid="legacy-entry"
-            href={`${import.meta.env.BASE_URL}legacy/`}
+            href={`${import.meta.env.BASE_URL}legacy/index.html`}
             className="underline underline-offset-2 decoration-dotted hover:text-foreground"
           >
             用旧版 v2.6.1（已停止更新）

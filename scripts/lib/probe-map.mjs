@@ -35,9 +35,15 @@ export const PROBE_FOR = {
   "server/middleware/rateLimit.js": ["probe:boot"],
   "server/routes/sync.js": ["probe:sync"],
   "server/routes/proxy.js": ["probe:proxy"],
-  "server/routes/rag.js": ["probe:rag"],
+  // `probe:model`（2026-10-13 补进映射）：它打的就是这一只里的 `/api/rag/model-proxy`
+  // （回源下载那一条腿：空闲 30 秒闸、全局 10 分钟硬顶、客户端断开要掐掉那一发）。
+  // 这一支是 #354 乙 那一批新建的探针，当时**没有**回头改这张表——所以"服务端判别力地板"
+  // 有一格是空的（改坏了 `rag.js` 的回源腿，表上找不到该跑哪只探针）。第二轮审查 R2 之后补上。
+  "server/routes/rag.js": ["probe:rag", "probe:model"],
   "server/rag-builder.js": ["probe:rag"],
-  "server/database.js": ["probe:backup", "probe:maps", "probe:reupload"],
+  // `probe:hash`（同一次补的）：它**直接 import** `database.js` 起一只旧库、让那排
+  // `try { ALTER } catch {}` 去升级，再读回三件事实（列有了／旧行还在／fill-once）。
+  "server/database.js": ["probe:backup", "probe:maps", "probe:reupload", "probe:hash"],
   "server/lib/engine-config.js": [],
   // 建索引时要真嵌入模型（23MB 权重），repo 三档都跑不到它的 happy path：探针只发坏输入，
   // 全在入 worker 之前就被路由拒了。但**真逻辑不在这儿**——分块/归一化/维度那些在

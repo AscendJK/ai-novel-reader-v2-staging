@@ -400,7 +400,10 @@ describe("读腿落到现有导入链（§19-D-5）", () => {
     await screen.findByText("《起风了》");
     fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
 
-    await screen.findByText(/这本没进书架（没解析出正文，或它按内容已经在书架上了）/);
+    // 措辞在第二轮审查后收窄过：原来这一句把"没解析出正文"与"它按指纹认出已在架上了"
+    // 并成一句带括号的红字，于是"另一台刚取回过"那一形被说成了失败（见下面那一臂）。
+    // 现在这一句只担"解析失败"这一种原因——按指纹跳过那一形走 `[data-cloud-notice]`。
+    await screen.findByText(/这本没进书架：这台没能把正文解析出来/);
     expect(screen.queryByText(/已从云端导入/)).toBeNull();
   });
 });
@@ -656,6 +659,37 @@ describe("『取回』只是一只读手：一个字都不往云上写（㊁）"
     fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
 
     await screen.findByText(/这本没进书架/);
+    expect(deletes()).toHaveLength(0);
+    expect(mine().filter((r) => r.key === "h1")).toHaveLength(CLOUD_SHELF_KINDS.length);
+  });
+
+  /**
+   * 同一件事说两遍、而且第二遍说成失败（第二轮审查后定案的那一格）。
+   *
+   * 两条查重路各自都可能命中：①点击那一刻按书架查（`savedNovels` ＋ 一次重读）；
+   * ②`parseFile` 自己按指纹再查一次（乙口径，命中就跳过并弹一句 info）。
+   * ②命中而①没命中＝**下载这一趟里另一台把它取回来了**。此时组件原来会补一句
+   * "《X》这本没进书架（没解析出正文，或它按内容已经在书架上了）"的**红字**——
+   * 同一件事被说两遍，还把它说成了失败（红字带 `text-destructive`）。
+   * 定案：②命中就只说"本机已经有这一本"那一句实话，一个字都不许再补红字。
+   */
+  it("下载途中另一台把它取回来了 ⇒ 只留「本机已经有这一本」，不许再补一条红字", async () => {
+    const container = await renderWithCloudCells();
+    const onShelfBook = shelfNovel({ id: "n7", title: "起风了", fileName: "起风了.txt", contentHash: "h1" } as NovelMeta);
+    let onShelf = false;
+    vi.mocked(loadAllNovelMeta).mockImplementation(async () => (onShelf ? [onShelfBook] : []));
+    // ①那一问在 `parseFile` 之前⇒此刻还没上架；②那一问在它之后⇒此刻已经在架上了
+    parser.parseFile.mockImplementation(async () => { onShelf = true; return null; });
+
+    fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-cloud-notice]")?.textContent ?? "").toContain("本机已经有");
+    });
+    expect(
+      container.querySelector("[data-cloud-error]")?.textContent ?? "",
+      "同一件事被补成了红字（看着像失败）",
+    ).toBe("");
     expect(deletes()).toHaveLength(0);
     expect(mine().filter((r) => r.key === "h1")).toHaveLength(CLOUD_SHELF_KINDS.length);
   });

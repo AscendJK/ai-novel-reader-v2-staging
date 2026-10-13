@@ -638,3 +638,61 @@ describe("判据 C6｜坏载荷与不认识的 v：一个字都不许动本机�
     expect(s.orphan, "形状不认识该数进 orphan（与「这本书找不到」同一支）").toBe(1);
   });
 });
+
+/**
+ * 判据 C7｜两设备往返（同一账号两台，云上共用那一格）。**第二轮代码审查之后补的**：
+ * 原来这一族的判据全是单侧的（只判"推出去什么"或"拉回来怎么合"），两台的整圈没人走过。
+ *
+ * 两台的形状在假云上这样模拟：同一本同一格（`key`＝内容指纹），"换台"＝把本机那两份表清空
+ * 再走另一侧的手（真相在云上那一格，这正是"云端是第三份副本"要防的那件事）。
+ */
+describe("判据 C7｜两设备往返：A 推 → B 拉 → B 加自己那条再推 → A 拉", () => {
+  it("一圈回来两条都在：谁都别把对面的条目吞掉", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    // A：写下 n1 并推出去
+    await saveNote(note("N1", "n1", 1, NOW - 3000, "A 写的那条") as never);
+    expect((await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW })).status).toBe("pushed");
+
+    // ── 换到 B 那台：本机是空的，拉一次该拿到 A 那条 ──
+    await getUserDB().notes.clear();
+    const pullB = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(pullB.added).toBe(1);
+    const onB = await localNotes();
+    expect(onB.map((n) => n.id)).toEqual(["n1"]);
+    expect(onB[0].updatedAt, "取回不许把 A 那台写的戳刷成本机的现在（刷了下一发推回去会盖掉对面）").toBe(NOW - 3000);
+
+    // B 自己再加一条，连着 A 那条**整叠**推上去
+    await saveNote(note("N1", "n2", 2, NOW - 1000, "B 写的那条") as never);
+    expect((await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW })).status).toBe("pushed");
+    const cell = rowsOf("notes")[0].json as { items: { id: string }[] };
+    expect(cell.items.map((i) => i.id).sort(), "B 推上去的是它本机那一整叠（含从 A 拉来的那条）").toEqual(["n1", "n2"]);
+
+    // ── 换回 A 那台再拉：两条都要在 ──
+    await getUserDB().notes.clear();
+    const pullA = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW + 1000 });
+    expect(pullA.added).toBe(2);
+    expect((await localNotes()).map((n) => n.id).sort()).toEqual(["n1", "n2"]);
+  });
+
+  /**
+   * 保护性判据（**现在就是绿的**）：把"没拉就推"的固有代价钉成可执行的一句。
+   *
+   * `pushNovelCell` 送的是**本机那一整叠**，推之前不读云（已拍口径：LWW＋整叠后写覆盖）。
+   * 所以 B 若没先拉、本机只有自己那条，它这一推会把云上那一格整叠换掉——A 那条从**云上**没了。
+   * A 本机那份还在（下一次 A 推就把 n1 带回来），但"第三台此刻去拉"只会看到 B 那条。
+   * **这一条不是要修的 bug**，是那条口径的价格；谁将来把推之前改成先读云再合，这一条会翻红——
+   * 那时该来改的是这段注释与判据本身，而不是把它当回归。
+   */
+  it("保护性：B 没拉就推 ⇒ 云上那一格被整叠换掉（LWW 的固有代价，不是缺陷）", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 1, NOW - 3000, "A 写的那条") as never);
+    await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+
+    await getUserDB().notes.clear(); // B 那台：没拉过，本机只有自己那条
+    await saveNote(note("N1", "n2", 2, NOW - 1000, "B 写的那条") as never);
+    await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+
+    const cell = rowsOf("notes")[0].json as { items: { id: string }[] };
+    expect(cell.items.map((i) => i.id), "推之前不读云 ⇒ 云上只剩 B 那一条（A 本机那份还在）").toEqual(["n2"]);
+  });
+});
