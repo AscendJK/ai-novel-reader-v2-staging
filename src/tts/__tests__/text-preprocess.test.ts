@@ -177,6 +177,22 @@ describe("prepareTextForTTS", () => {
     expect(allText).toContain("第二段");
   });
 
+  it("装饰性分隔行（★ 归一化后无字）不进朗读（R3-5）", () => {
+    // 网文常见的章节分隔行：清洗后长度 6，旧规则照收；进了引擎就被归一化成空
+    // ▶ server 腿抛“文本为空”→ 重试 3 次后停在那一行；zipvoice 腿 0 样本 → 静默跳句
+    const text = "这是正文第一段，长度足够参与朗读。\n★★★★★★\n这是正文第二段，长度足够参与朗读。";
+    const result = prepareTextForTTS(text);
+    expect(result.map(c => c.text).join("")).not.toContain("★");
+    expect(result.flatMap(c => c.paragraphIndices)).toEqual([0, 2]);
+  });
+
+  it("纯 emoji 行也不进朗读（归一化后只剩空白）", () => {
+    const text = "这是正文第一段，长度足够参与朗读。\n😀😀😀\n这是正文第二段，长度足够参与朗读。";
+    const result = prepareTextForTTS(text);
+    expect(result.map(c => c.text).join("")).not.toContain("😀");
+    expect(result.flatMap(c => c.paragraphIndices)).toEqual([0, 2]);
+  });
+
   it("删除行内方括号字符（避免 OOV 与“左括号”读音）", () => {
     const result = prepareTextForTTS("他收到[系统]提示，然后继续前行。");
     expect(result.length).toBe(1);

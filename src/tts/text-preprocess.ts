@@ -4,6 +4,8 @@
  * 保留原始段落索引 + 段落分割点用于 UI 逐段高亮
  */
 
+import { hasSpeakableText } from "./normalize-text";
+
 export interface TTSChunk {
   text: string;
   paragraphIndex: number;        // 组内第一段的原始索引（兼容旧字段）
@@ -89,7 +91,9 @@ export function prepareTextForTTS(
         index: i,
       };
     })
-    .filter((p): p is { text: string; index: number } => p !== null && p.text.length >= 5); // 过滤过短段落
+    // 过滤过短段落；再滤掉"长度够、归一化后却是空"的装饰行（如 `★★★★★★`、整行 emoji）——
+    // 这类行进了引擎两腿都出事：server 抛"文本为空"重试后停在那一行、zipvoice 出 0 样本静默跳句
+    .filter((p): p is { text: string; index: number } => p !== null && p.text.length >= 5 && hasSpeakableText(p.text));
 
   if (cleaned.length === 0) return [];
 

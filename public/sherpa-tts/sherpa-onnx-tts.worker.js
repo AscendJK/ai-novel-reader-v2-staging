@@ -151,6 +151,12 @@ self.onmessage = async (e) => {
         speed: msg.speed ?? 1.0,
       });
       const genMs = performance.now() - genStart;
+      // 空文本（归一化后无字）会走到这里：旧行为是回 0 样本，播放器把 0 长度 buffer
+      // 当"播完"直接越过去 —— 整句消失且无任何提示。改成报错，让上层看得见。
+      if (!audio.samples || audio.samples.length === 0) {
+        self.postMessage({ type: "error", id: msg.id, message: "生成结果为空（文本清洗后无可朗读内容）" });
+        return;
+      }
       const audioSecs = audio.samples.length / audio.sampleRate;
       // RTF（real-time factor）= 生成耗时 / 音频时长：>1 表示生成比播放慢，越大越容易超时
       const rtf = (genMs / 1000) / audioSecs;
