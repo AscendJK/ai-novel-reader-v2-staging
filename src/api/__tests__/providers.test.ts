@@ -287,6 +287,48 @@ describe("OpenAI provider parseResponse", () => {
     expect(err.message).toContain("model not found");
   });
 
+  // ↓↓↓ R3-21：上面那一条只钉了"原话还在不在"，没钉"归成哪一类"。有些网关把错误塞进 HTTP 200 的
+  // 响应体，修之前这条腿先看正文再看 error，于是 `{"error":{...}}` 一律读成「API 返回了空结果」——
+  // 真因（超长）只躺在报错尾巴里，`chatWithContextRetry` 那两条按 apiCode 认人的自愈腿够不着，
+  // 而空正文锚反过来白触发一次关思考重发。夹具用的是网关真发的字节，不是我以为它会说的话。
+  it("200 壳里的「上下文超长」要按响应体分类抛出（R3-21）", async () => {
+    mockFetchResponse({
+      choices: null,
+      error: { message: "This model's maximum context length is 8192 tokens. However, you requested 12000 tokens." },
+    });
+    const provider = createOpenAIProvider(openaiConfig);
+    const err = await provider.chat({ messages: [{ role: "user", content: "hi" }] }).catch((e) => e);
+    expect(err).toBeInstanceOf(APIError);
+    expect(err.apiCode).toBe("context_length");
+    expect(isEmptyResultError(err), "读成空正文 ⇒ 自愈腿断 + 白关一次思考").toBe(false);
+  });
+
+  it("200 壳里的「输出太长」要学到厂商给的天花板（R3-21）", async () => {
+    mockFetchResponse({
+      choices: null,
+      error: { message: "Invalid 'max_tokens': 16000. Ensure that 'max_tokens' is between '1' and '3072'." },
+    });
+    const provider = createOpenAIProvider(openaiConfig);
+    const err = await provider.chat({ messages: [{ role: "user", content: "hi" }] }).catch((e) => e);
+    expect(err.apiCode, "没有这一类，`extractMaxOutputTokens` 那一步压根不会跑").toBe("output_limit");
+    expect(err.message).toContain("3072");
+    expect(isEmptyResultError(err)).toBe(false);
+  });
+
+  it("边界那一格：choices 在、正文是空串时仍算「没回话」，不许被 error 字段抢走", async () => {
+    // 这条钉的是守卫的**门槛**（只认 `content === null`）。写成 `!content` 就红在这里：
+    // 推理型厂商把思考吃满时真会回一个空串正文，那种失败该走关思考重发，不是走预算自愈。
+    mockFetchResponse({
+      choices: [{ message: { role: "assistant", content: "" } }],
+      error: { message: "some gateway noise about max_tokens" },
+      usage: { completion_tokens: 8192, completion_tokens_details: { reasoning_tokens: 8192 } },
+    });
+    const provider = createOpenAIProvider(openaiConfig);
+    const err = await provider.chat({ messages: [{ role: "user", content: "hi" }] }).catch((e) => e);
+    expect(isEmptyResultError(err)).toBe(true);
+    expect(err.message).toContain("思考");
+  });
+
   it("响应不是合法 JSON 时抛错", async () => {
     (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
       new Response("<html>error page</html>", { status: 200 })
@@ -756,6 +798,33 @@ describe("Anthropic provider parseResponse", () => {
     });
     const provider = createAnthropicProvider(anthropicConfig);
     await expect(provider.chat({ messages: [{ role: "user", content: "hi" }] })).rejects.toThrow(APIError);
+  });
+
+  // R3-21 的 anthropic 腿：与上面 openai 那两条同一形（网关把错误塞进 HTTP 200 的响应体）。
+  // 两家各钉一条而不是"另一家大概也一样"——守卫是抄进两个文件的，只摘掉一处就是半修。
+  it("200 壳里的「上下文超长」按响应体分类抛出（R3-21）", async () => {
+    mockFetchResponse({
+      id: "msg-1",
+      content: null,
+      error: { type: "invalid_request_error", message: "prompt is too long: 210000 tokens > 200000 maximum" },
+    });
+    const provider = createAnthropicProvider(anthropicConfig);
+    const err = await provider.chat({ messages: [{ role: "user", content: "hi" }] }).catch((e) => e);
+    expect(err).toBeInstanceOf(APIError);
+    expect(err.apiCode).toBe("context_length");
+    expect(isEmptyResultError(err), "读成空正文 ⇒ 自愈腿断 + 白关一次思考").toBe(false);
+  });
+
+  it("200 壳里的「输出太长」带上厂商那个数字（R3-21）", async () => {
+    mockFetchResponse({
+      id: "msg-1",
+      error: { type: "invalid_request_error", message: "max_tokens: 64000 is greater than the maximum allowed for this model: 8192" },
+    });
+    const provider = createAnthropicProvider(anthropicConfig);
+    const err = await provider.chat({ messages: [{ role: "user", content: "hi" }] }).catch((e) => e);
+    expect(err.apiCode).toBe("output_limit");
+    expect(err.message).toContain("8192");
+    expect(isEmptyResultError(err)).toBe(false);
   });
 
   // ↓↓↓ 2026-09-27 批次 B：这一腿读正文只读 `content[0].text`，而思考型厂商回的是

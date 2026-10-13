@@ -85,6 +85,66 @@ describe("既讲上下文又讲输出时，以上下文为准（少花钱优先�
 });
 
 /**
+ * 有些网关把错误塞进 **HTTP 200** 的响应体（`{"error":{...}}`，正文一个字没有）。R3-21。
+ *
+ * 修之前这一形在 `classifyError` 里落到最底下那条兜底：`unknown`。provider 那一腿更糟——它先看正文，
+ * 于是抛的是「API 返回了空结果」，而 `isEmptyResultError`（第 53 行那个前缀锚）认的就是这句话。
+ * 后果有两层，缺一层这次修复都不算成立：
+ *  ① agent 的**上下文/输出两条自愈腿全都够不着**（它们按 `apiCode` 认人），厂商那句"上限是 3072"
+ *     只留在报错尾巴的"原始响应"里，谁都没去抠；
+ *  ② 空正文锚反而**白触发一次关思考重发**——思考根本没吃满，第二发把同一份 token 再花一遍。
+ * 真 OpenAI/Anthropic 走 4xx，所以这一形只在某些网关下现形；正因如此判据的夹具必须写成
+ * provider 实际会喂进来的那一串字节（`throwClassifiedError(200, raw)`），不是我以为厂商会说的话。
+ */
+describe("200 的响应体里带错误对象：按响应体分类，不许退化成「空结果」", () => {
+  it("输入侧超长写在 200 壳里也判 context_length，并且不再被认成空正文", async () => {
+    const e = await classify(200, withMessage(
+      "This model's maximum context length is 8192 tokens. However, you requested 12000 tokens.",
+    ));
+    expect(e.apiCode).toBe("context_length");
+    // 这一句是分界碑：认成空正文 ⇒ 自愈两条腿全断 + 白关一次思考
+    expect(isEmptyResultError(e), "被归成了空正文，agent 那两条自愈腿够不着").toBe(false);
+  });
+
+  it("输出侧超长写在 200 壳里判 output_limit，厂商给的数字留在文案里（自愈那一发抠的是它）", async () => {
+    const e = await classify(200, withMessage(
+      "Invalid 'max_tokens': 16000. Ensure that 'max_tokens' is between '1' and '3072'.",
+    ));
+    expect(e.apiCode).toBe("output_limit");
+    expect(e.message).toContain("3072");
+    expect(isEmptyResultError(e)).toBe(false);
+  });
+
+  it("说话的是响应体不是 HTTP 状态：不许写成「（200）」把读者骗去查网关", async () => {
+    const out = await classify(200, withMessage("Invalid 'max_tokens': 16000, must be <= 3072"));
+    const ctx = await classify(200, withMessage("maximum context length is 8192 tokens"));
+    for (const m of [out.message, ctx.message]) {
+      // 200 挂在状态码位置上是假话（那次请求的状态码确实是 200，写它等于什么都没说）；
+      // 全角半角各查一遍——文案用的全角，只查半角就是条永真的断言。
+      expect(m).not.toContain("(200)");
+      expect(m).not.toContain("（200）");
+      expect(m).toContain("响应体里带的错误");
+    }
+    // 400 那一形只改括号形状、不改说话人：状态码仍然是真的，别把它也说成"响应体里带的错误"
+    const four = await classify(400, withMessage("Invalid 'max_tokens': 16000, must be <= 3072"));
+    expect(four.message).toContain("（400）");
+    expect(four.message).not.toContain("响应体里带的错误");
+  });
+
+  it("200 壳里的通用错误仍归 unknown，厂商原话照样带出来", async () => {
+    const e = await classify(200, withMessage("model not found"));
+    expect(e.apiCode).toBe("unknown");
+    expect(e.message).toContain("model not found");
+  });
+
+  it("413 不参与输出侧判断（整个请求体太大只可能出在喂进去的内容上）", async () => {
+    // 这一格钉的是新写的 `status !== 413`：写成 `status !== 400` 或干脆删掉那半句都会红在这里
+    const e = await classify(413, withMessage("max_tokens 16000 too large"));
+    expect(e.apiCode).toBe("context_length");
+  });
+});
+
+/**
  * 「这一发一个字正文都没回」这个形状要有一个唯一的判法。
  *
  * 为什么要有它：agent 的降级重发（空正文才关思考）靠它认失败，而失败有两种写法——provider 抛的那句

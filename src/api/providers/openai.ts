@@ -1,5 +1,5 @@
 import type { AIProvider, ChatCompletionRequest, ChatCompletionResponse, ProviderConfig } from "../types";
-import { APIError, handleFetchError, emptyResultNote } from "../error-handler";
+import { APIError, handleFetchError, throwClassifiedError, emptyResultNote } from "../error-handler";
 import { apiFetch } from "@/lib/api-client";
 import { useUIStore } from "@/stores/ui-store";
 import { readSSEData } from "./stream";
@@ -203,6 +203,12 @@ export function createOpenAIProvider(config: ProviderConfig): AIProvider {
     // 这条腿上整条不起作用。本仓没有把空正文当合法答复的调用点（不解析 tool_calls / function_call）。
     const choices = data.choices as Array<{ message?: { content?: unknown }; finish_reason?: unknown }> | null | undefined;
     const content = typeof choices?.[0]?.message?.content === "string" ? choices[0].message.content : null;
+    // 200 + `{"error":{...}}`（有些网关把错误塞进 200 的响应体，正文一个字没有）：照下面那条走
+    // 会读成"空结果"——真因只留在"原始响应"里，agent 的上下文/输出两条自愈腿全都够不着，
+    // 还会白触发一次关思考重发（R3-21）。这一形按响应体分类抛出。
+    if (content === null && data.error !== undefined && data.error !== null) {
+      throwClassifiedError(response.status, raw);
+    }
     if (content === null || content.trim() === "") {
       const shape = content === null ? "choices 为空" : "正文是空白";
       const model = typeof data.model === "string" ? data.model : "";

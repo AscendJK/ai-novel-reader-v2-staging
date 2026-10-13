@@ -1,5 +1,5 @@
 import type { AIProvider, ChatCompletionRequest, ChatCompletionResponse, ProviderConfig } from "../types";
-import { APIError, handleFetchError, emptyResultNote } from "../error-handler";
+import { APIError, handleFetchError, throwClassifiedError, emptyResultNote } from "../error-handler";
 import { apiFetch } from "@/lib/api-client";
 import { useUIStore } from "@/stores/ui-store";
 import { readSSEData } from "./stream";
@@ -220,6 +220,11 @@ export function createAnthropicProvider(config: ProviderConfig): AIProvider {
     // `usage.output_tokens` 里；正文一个字都没有时，那一发输出的就是思考花掉的数。
     // 没有非空 thinking 块就不许拿它当证据——那三种猜测照旧。
     const sawThinking = blocks?.some((b) => b?.type === "thinking" && typeof b.thinking === "string" && b.thinking.trim() !== "") ?? false;
+    // 200 + `{"error":{...}}`：与 openai 那一腿同一形（R3-21），按响应体分类抛出，
+    // 别让它退化成"空结果"把真因和自愈两条腿一起丢掉
+    if (content === null && data.error !== undefined && data.error !== null) {
+      throwClassifiedError(response.status, raw);
+    }
     if (content === null || content.trim() === "") {
       const shape = content === null ? "content 缺失" : "正文是空白";
       const model = typeof data.model === "string" ? data.model : "";

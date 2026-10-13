@@ -10,7 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Novel } from "@/parsers/types";
 import type { AgentContext } from "../types";
-import { APIError } from "@/api/error-handler";
+import { APIError, handleFetchError } from "@/api/error-handler";
 import { getTokenBudget, resolveOutputReserve } from "@/api/token-manager";
 import {
   sampleChaptersContent,
@@ -485,6 +485,33 @@ describe("chatWithContextRetry — output_limit 自愈（学到上限就缩一�
       { userMaxOutputTokens: undefined, maxOutputTokens: undefined },
       { userMaxOutputTokens: undefined, maxOutputTokens: 2048 },
     ]);
+  });
+
+  it("网关把那句超限塞进 HTTP 200 的响应体时，整条自愈链照样要跑起来（R3-21）", async () => {
+    // 夹具是**网关真发的字节**，错误对象由分类器本身造出来（`handleFetchError`），不是我手抄的一句文案。
+    // 修之前 provider 那一腿先读正文、把这形抛成「API 返回了空结果」，而分类器给 200 的是 `unknown`：
+    // 两条路都到不了这一支，于是 log 只有一发、缓存里什么也没学到——红点的形状是"重试压根没发生"。
+    //
+    // 厂商那句取的是 deepseek/sensenova 那两种 `[1, N]` 写法（`extractMaxOutputTokens` 认得的形状）。
+    // 故意不拿 OpenAI 那句 `Invalid 'max_tokens': 16384. Ensure that ... between '1' and '4096'` 当夹具：
+    // 兜底那条正则抠到的会是**我们自己要的那个 16384**，于是 `learned < asked` 不成立、这一发不重发
+    // ——不是这次修坏的，是那一家的措辞本来就没进认得的四种（已另立案）。
+    const raw = JSON.stringify({
+      choices: null,
+      error: { message: "Invalid max_tokens value, the valid range of max_tokens is [1, 4096]" },
+    });
+    const made = await handleFetchError(new Response(raw, { status: 200 })).then(() => null, (err) => err);
+    expect(made, "分类器没把 200 壳里的错误认出来，后面那一发自然轮不到").toBeInstanceOf(APIError);
+    expect(made.apiCode).toBe("output_limit");
+    const log: Array<{ maxOutputTokens?: number }> = [];
+    const attempt = vi.fn(async (b: { maxOutputTokens?: number }) => {
+      log.push({ maxOutputTokens: b.maxOutputTokens });
+      if (log.length === 1) throw made;
+      return { content: "ok", tokensUsed: { input: 1, output: 1, total: 2 } } as never;
+    });
+    await chatWithContextRetry(e("learn-gateway200-model"), attempt as never);
+    expect(asks(log)).toEqual([16384, 4096]);
+    expect(getTokenBudget("learn-gateway200-model").maxOutputTokens).toBe(4096);
   });
 });
 
