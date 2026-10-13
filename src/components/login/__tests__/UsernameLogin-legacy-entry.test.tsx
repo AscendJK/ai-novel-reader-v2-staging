@@ -56,11 +56,13 @@ describe("登录页那枚「旧版」入口", () => {
     expect(entries[0].tagName).toBe("A");
   });
 
-  it("落点＝BASE_URL 下的 legacy/，不是抄死的站点路径", () => {
+  it("落点＝BASE_URL 下的 legacy/index.html，不是抄死的站点路径", () => {
     mount();
     const href = screen.getByTestId("legacy-entry").getAttribute("href") ?? "";
     const at = new URL(href, window.location.origin).pathname;
-    expect(at, `BASE_URL="${BASE}"，入口却落在 "${at}"`).toBe(`${BASE}legacy/`);
+    // 指到**那一个文件**（10-13 改）：目录式的 `legacy/` 会被 vite dev 的 SPA 兜底抢走、回新版
+    // ⇒ 开发时那扇门打不开（判据 `e2e/specs/a4-legacy-entry.spec.ts`）。
+    expect(at, `BASE_URL="${BASE}"，入口却落在 "${at}"`).toBe(`${BASE}legacy/index.html`);
   });
 
   it("点它不许顺手把人登进去（切换 ≠ 登录）", () => {

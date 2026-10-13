@@ -87,7 +87,9 @@ describe("旧版化石件（public/legacy）", () => {
     // 静态这条 ＋ jsdom 那条落点），因为 vitest 里的 BASE_URL 是 `/` 而不是线上那个前缀；
     // 但 jsdom 的读数取决于跑测试时那套 base，字节上这一条不随它漂（坑 180）。
     const src = fs.readFileSync(path.join(ROOT, "src", "components", "login", "UsernameLogin.tsx"), "utf8");
-    expect(src).toMatch(/href=\{`\$\{import\.meta\.env\.BASE_URL\}legacy\/`\}/);
+    // 落点指到**那一个文件**（`legacy/index.html`）：目录式的 `legacy/` 会被 vite dev 的
+    // SPA 兜底抢走、回新版（10-13 实测，判据 `e2e/specs/a4-legacy-entry.spec.ts`）。
+    expect(src).toMatch(/href=\{`\$\{import\.meta\.env\.BASE_URL\}legacy\/index\.html`\}/);
     expect(src.includes(`"${SITE}/`), `组件里出现了抄死的站点路径 "${SITE}/"`).toBe(false);
   });
 
