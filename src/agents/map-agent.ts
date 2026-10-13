@@ -120,11 +120,16 @@ class MapAgent extends BaseAgent {
 
     // 1. 构建章节目录
     context.onStatus?.("正在准备分析数据...");
-    // 目录按预算抽样（round 2 R-40）
-    const chapterList = sampleChapterTitles(
-      novel.chapters.map((c, i) => `${i + 1}. ${c.title}`),
-      Math.floor(computeAvailableInput(env.budget, this.reserve(env.budget)) * 0.25)
-    ).text;
+    const chapterLines = novel.chapters.map((c, i) => `${i + 1}. ${c.title}`);
+    /**
+     * 目录抽多长**只由这一发实际拿到的预算决定**，不在外面按 `env.budget` 先算好一份带走（R3-22）。
+     *
+     * 400 自愈会把窗口从 128000 学到厂商报的那个数（`chatWithContextRetry` 递进来的 `b`），
+     * 而闭包里原先吃的是外面那份按大窗口抽好的目录：第二发照样超窗。重试只有一次，
+     * 于是"自愈"这条路在千章书上等于白跑一发——界面上看到的是普通的 400。
+     */
+    const sampleDirectory = (b: TokenBudget, reserve: number) =>
+      sampleChapterTitles(chapterLines, Math.floor(computeAvailableInput(b, reserve) * 0.25)).text;
 
     // 尝试两次：第一次正常生成，第二次带上错误反馈
     let lastError: string | undefined;
@@ -168,6 +173,7 @@ class MapAgent extends BaseAgent {
         try {
           response = await chatWithContextRetry(env, async (b) => {
             const reserve = this.reserve(b);
+            const chapterList = sampleDirectory(b, reserve);
             return provider.chat({
               model: "",
               messages: [

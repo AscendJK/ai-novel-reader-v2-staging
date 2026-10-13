@@ -48,11 +48,12 @@ class CharacterGraphAgent extends BaseAgent {
   protected async execute(context: AgentContext, env: AgentEnvironment): Promise<AgentResult> {
     const { novel, provider } = env;
 
-    // 目录按预算抽样：上千章的书带着全量目录必 400（round 2 R-40）
-    const chapterList = sampleChapterTitles(
-      novel.chapters.map((c, i) => `${i + 1}. ${c.title}`),
-      Math.floor(computeAvailableInput(env.budget, this.reserve(env.budget)) * 0.25)
-    ).text;
+    // 目录按预算抽样：上千章的书带着全量目录必 400（round 2 R-40）。
+    // 抽多长只由**这一发**的预算决定，不在闭包外先按 `env.budget` 算好一份带走（R3-22）：
+    // 400 自愈学到小窗口之后，第二发若仍带着按大窗口抽出的目录就还是超窗，而重试只有一次。
+    const chapterLines = novel.chapters.map((c, i) => `${i + 1}. ${c.title}`);
+    const sampleDirectory = (b: TokenBudget, reserve: number) =>
+      sampleChapterTitles(chapterLines, Math.floor(computeAvailableInput(b, reserve) * 0.25)).text;
 
     const { content: relevantContent, label: promptLabel } = getRelevantContent(context, novel.chapters);
     const charLimit = useUIStore.getState().graphCharacterLimit ?? 50;
@@ -81,6 +82,7 @@ class CharacterGraphAgent extends BaseAgent {
 
         const response = await chatWithContextRetry(env, async (b) => {
           const reserve = this.reserve(b);
+          const chapterList = sampleDirectory(b, reserve);
           const prompt = buildPrompt(novel, chapterList, relevantContent, promptLabel, charLimit, lastError);
           const est = estimateTokens(prompt);
           const useFb = est >= computeAvailableInput(b, reserve);

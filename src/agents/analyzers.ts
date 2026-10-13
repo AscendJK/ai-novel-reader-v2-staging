@@ -40,7 +40,7 @@ class CharacterAnalysisAgent extends BaseAgent {
   }
 
   protected async execute(context: AgentContext, env: AgentEnvironment): Promise<AgentResult> {
-    const { novel, provider, budget } = env;
+    const { novel, provider } = env;
 
     const chapterLines = novel.chapters
       .map((c, i) => {
@@ -48,43 +48,26 @@ class CharacterAnalysisAgent extends BaseAgent {
         return charCount > 0 ? `${i + 1}. ${c.title} (${charCount.toLocaleString()}字)` : `${i + 1}. ${c.title}`;
       });
     // 长书的全量目录本身就能把请求顶到 400（旧实现的"精简版"也带着它），
-    // 所以目录同样按预算抽样，并明确告诉模型这是抽样（round 2 R-40）
-    const chapterList = sampleChapterTitles(chapterLines, Math.floor(computeAvailableInput(budget, this.reserve(budget)) * 0.25)).text;
+    // 所以目录同样按预算抽样，并明确告诉模型这是抽样（round 2 R-40）。
+    // 抽多长只由**这一发**拿到的预算决定（R3-22）：400 自愈学到小窗口之后，若闭包里吃的还是
+    // 外面按大窗口抽好的那份目录，第二发照样超窗，而重试只有一次。
+    const sampleDirectory = (b: TokenBudget, reserve: number) =>
+      sampleChapterTitles(chapterLines, Math.floor(computeAvailableInput(b, reserve) * 0.25)).text;
 
     const { content: relevantContent, label: promptLabel } = getRelevantContent(context, novel.chapters);
 
     context.onStatus?.("正在准备分析数据...");
-    const prompt = `你是一位专业的小说人物关系分析专家。请根据以下小说信息，深入分析主要人物及其关系网络。
-
-**小说：**《${novel.title}》${novel.author ? ` · 作者：${novel.author}` : ""}
-**总字数：** ${novel.totalChars.toLocaleString()} 字
-**章节数：** ${novel.chapters.length} 章
-
-**章节目录：**
-${chapterList}
-
-**${promptLabel}：**
-${relevantContent}
-
-请输出以下分析内容：
-
-1. **主要人物档案**（识别 8-15 个重要角色）：每个角色列出姓名、性格关键词、角色定位、人物简介、角色弧光
-2. **人物关系网络**：详细描述每对重要人物之间的关系类型、互动方式及关系演变过程
-3. **人物冲突与张力**：分析主要角色之间的矛盾冲突、利益纠葛和情感张力
-4. **人物成长轨迹**：追踪关键角色从故事开始到结束的成长变化
-5. **人物重要性评估**：按剧情推动作用排序，说明每个角色对主线的影响`;
-
-    const estimatedInput = estimateTokens(prompt);
-    const usedFallback = estimatedInput >= computeAvailableInput(budget, this.reserve(budget));
-    let effectiveFallback = usedFallback;
+    let effectiveFallback = false;
 
     try {
       context.onStatus?.("AI 正在生成分析...");
       const response = await chatWithContextRetry(env, async (b) => {
-        // 400 自愈时用最新预算重新决定是否精简（预留与请求同一个数，见 `reserve`）
+        // 400 自愈时用最新预算重新抽样、重装提示词，并重新决定是否走精简版
+        // （预留与请求同一个数，见 `reserve`）
         const reserve = this.reserve(b);
-        const est = estimateTokens(prompt);
-        const useFb = est >= computeAvailableInput(b, reserve);
+        const chapterList = sampleDirectory(b, reserve);
+        const prompt = this.buildPrompt(novel, chapterList, relevantContent, promptLabel);
+        const useFb = estimateTokens(prompt) >= computeAvailableInput(b, reserve);
         effectiveFallback = useFb;
         const useP = useFb
           ? `请根据小说《${novel.title}》的章节目录分析人物关系。\n\n章节目录：\n${chapterList}\n\n请分析主要人物的关系网络、性格特征与成长变化。`
@@ -113,6 +96,34 @@ ${relevantContent}
     }
   }
 
+  /** 完整提示词（目录那一叠由调用方按**这一发**的预算抽好送进来） */
+  private buildPrompt(
+    novel: { title: string; author?: string; totalChars: number; chapters: unknown[] },
+    chapterList: string,
+    relevantContent: string,
+    promptLabel: string
+  ): string {
+    return `你是一位专业的小说人物关系分析专家。请根据以下小说信息，深入分析主要人物及其关系网络。
+
+**小说：**《${novel.title}》${novel.author ? ` · 作者：${novel.author}` : ""}
+**总字数：** ${novel.totalChars.toLocaleString()} 字
+**章节数：** ${novel.chapters.length} 章
+
+**章节目录：**
+${chapterList}
+
+**${promptLabel}：**
+${relevantContent}
+
+请输出以下分析内容：
+
+1. **主要人物档案**（识别 8-15 个重要角色）：每个角色列出姓名、性格关键词、角色定位、人物简介、角色弧光
+2. **人物关系网络**：详细描述每对重要人物之间的关系类型、互动方式及关系演变过程
+3. **人物冲突与张力**：分析主要角色之间的矛盾冲突、利益纠葛和情感张力
+4. **人物成长轨迹**：追踪关键角色从故事开始到结束的成长变化
+5. **人物重要性评估**：按剧情推动作用排序，说明每个角色对主线的影响`;
+  }
+
   private formatError(err: unknown): string {
     if (err instanceof Error) return err.message;
     return "未知错误";
@@ -133,7 +144,7 @@ class TimelineAgent extends BaseAgent {
   }
 
   protected async execute(context: AgentContext, env: AgentEnvironment): Promise<AgentResult> {
-    const { novel, provider, budget } = env;
+    const { novel, provider } = env;
 
     const chapterLines = novel.chapters
       .map((c, i) => {
@@ -141,13 +152,59 @@ class TimelineAgent extends BaseAgent {
         return charCount > 0 ? `${i + 1}. ${c.title} (${charCount.toLocaleString()}字)` : `${i + 1}. ${c.title}`;
       });
     // 长书的全量目录本身就能把请求顶到 400（旧实现的"精简版"也带着它），
-    // 所以目录同样按预算抽样，并明确告诉模型这是抽样（round 2 R-40）
-    const chapterList = sampleChapterTitles(chapterLines, Math.floor(computeAvailableInput(budget, this.reserve(budget)) * 0.25)).text;
+    // 所以目录同样按预算抽样，并明确告诉模型这是抽样（round 2 R-40）。
+    // 抽多长只由**这一发**拿到的预算决定，理由同人物的那一条（R3-22）。
+    const sampleDirectory = (b: TokenBudget, reserve: number) =>
+      sampleChapterTitles(chapterLines, Math.floor(computeAvailableInput(b, reserve) * 0.25)).text;
 
     const { content: relevantContent, label: promptLabel } = getRelevantContent(context, novel.chapters);
 
     context.onStatus?.("正在准备分析数据...");
-    const prompt = `你是一位专业的小说剧情分析师。请根据以下小说信息，提取关键剧情时间线。
+    let effectiveFallback = false;
+
+    try {
+      context.onStatus?.("AI 正在生成分析...");
+      const response = await chatWithContextRetry(env, async (b) => {
+        // 400 自愈时用最新预算重新抽样、重装提示词，并重新决定是否走精简版
+        const reserve = this.reserve(b);
+        const chapterList = sampleDirectory(b, reserve);
+        const prompt = this.buildPrompt(novel, chapterList, relevantContent, promptLabel);
+        const useFb = estimateTokens(prompt) >= computeAvailableInput(b, reserve);
+        effectiveFallback = useFb;
+        const useP = useFb
+          ? `请根据《${novel.title}》的章节目录推断剧情时间线。\n章节目录：\n${chapterList}\n\n请按时间顺序逐条列出关键事件（不要在列表项内使用子列表），每个事件格式：\n1. **【事件名称】**（第X章 · 类型）发生了什么。→ 因果关系。\n\n标注"基于目录推断"。`
+          : prompt;
+        return provider.chat({
+          model: "",
+          messages: [
+            { role: "system", content: "你是一位资深的小说剧情分析师，擅长提取和梳理剧情时间线。" },
+            { role: "user", content: useP },
+          ],
+          // 与上面 `computeAvailableInput(b, reserve)` 同一个值（同人物分析 Agent）
+          max_tokens: reserve,
+          temperature: 0.4,
+          signal: context.signal,
+        });
+      });
+
+      return {
+        success: true,
+        data: { content: response.content, usedFallback: effectiveFallback },
+        tokensUsed: response.content.length,
+      };
+    } catch (err) {
+      return { success: false, error: this.formatError(err) };
+    }
+  }
+
+  /** 完整提示词（目录那一叠由调用方按**这一发**的预算抽好送进来） */
+  private buildPrompt(
+    novel: { title: string; author?: string; totalChars: number; chapters: unknown[] },
+    chapterList: string,
+    relevantContent: string,
+    promptLabel: string
+  ): string {
+    return `你是一位专业的小说剧情分析师。请根据以下小说信息，提取关键剧情时间线。
 
 **小说：**《${novel.title}》${novel.author ? ` · 作者：${novel.author}` : ""}
 **总字数：** ${novel.totalChars.toLocaleString()} 字
@@ -176,43 +233,6 @@ ${relevantContent}
 
 ### 三、伏笔与回收
 列出重要的伏笔及其回收章节。`;
-
-    const estimatedInput = estimateTokens(prompt);
-    const usedFallback = estimatedInput >= computeAvailableInput(budget, this.reserve(budget));
-    let effectiveFallback = usedFallback;
-
-    try {
-      context.onStatus?.("AI 正在生成分析...");
-      const response = await chatWithContextRetry(env, async (b) => {
-        // 400 自愈时用最新预算重新决定是否精简（预留与请求同一个数，见 `reserve`）
-        const reserve = this.reserve(b);
-        const est = estimateTokens(prompt);
-        const useFb = est >= computeAvailableInput(b, reserve);
-        effectiveFallback = useFb;
-        const useP = useFb
-          ? `请根据《${novel.title}》的章节目录推断剧情时间线。\n章节目录：\n${chapterList}\n\n请按时间顺序逐条列出关键事件（不要在列表项内使用子列表），每个事件格式：\n1. **【事件名称】**（第X章 · 类型）发生了什么。→ 因果关系。\n\n标注"基于目录推断"。`
-          : prompt;
-        return provider.chat({
-          model: "",
-          messages: [
-            { role: "system", content: "你是一位资深的小说剧情分析师，擅长提取和梳理剧情时间线。" },
-            { role: "user", content: useP },
-          ],
-          // 与上面 `computeAvailableInput(b, reserve)` 同一个值（同人物分析 Agent）
-          max_tokens: reserve,
-          temperature: 0.4,
-          signal: context.signal,
-        });
-      });
-
-      return {
-        success: true,
-        data: { content: response.content, usedFallback: effectiveFallback },
-        tokensUsed: response.content.length,
-      };
-    } catch (err) {
-      return { success: false, error: this.formatError(err) };
-    }
   }
 
   private formatError(err: unknown): string {
