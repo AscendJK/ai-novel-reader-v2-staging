@@ -138,6 +138,9 @@ export function createDownloader(options = {}) {
     }
 
     if (received < minSize) {
+      // 这一支在 try/finally 之外：上面那句删除够不着它，残缺文件得自己清掉。
+      // 不交给上层——调用点有两处不等于永远是两处，而这只下载器的门面话是"失败不留残缺文件"。
+      try { fsImpl.unlinkSync(destPath); } catch { /* 还没建出来 */ }
       throw new Error(`下载的文件太小 (${received} 字节)，可能不是有效文件`);
     }
     logger.log(`${tag} 已下载: ${(received / 1024 / 1024).toFixed(1)} MB`);

@@ -54,7 +54,7 @@ function fakeWs(behavior: { errorOnEnd?: Error; writeResult?: boolean; neverFini
 
 type FakeWs = ReturnType<typeof fakeWs>;
 
-function fakeFsImpl(opts: { errorOnEnd?: Error; created?: FakeWs[]; writeResult?: boolean; neverFinishEnd?: boolean } = {}) {
+function fakeFsImpl(opts: { errorOnEnd?: Error; created?: FakeWs[]; writeResult?: boolean; neverFinishEnd?: boolean; unlinkError?: Error } = {}) {
   const created = opts.created ?? [];
   const unlinked: string[] = [];
   const paths: string[] = [];
@@ -65,7 +65,10 @@ function fakeFsImpl(opts: { errorOnEnd?: Error; created?: FakeWs[]; writeResult?
       created.push(ws);
       return ws;
     },
-    unlinkSync: (p: string) => { unlinked.push(p); },
+    unlinkSync: (p: string) => {
+      unlinked.push(p);
+      if (opts.unlinkError) throw opts.unlinkError;
+    },
   };
   return { fsImpl, unlinked, created, paths };
 }
@@ -223,7 +226,16 @@ describe("停流与失败必须掐断并清理", () => {
     const { fsImpl, unlinked } = fakeFsImpl();
     const dl = downloader({ fetchImpl: scriptedFetch([{ bytes: repeat(10) }], { contentLength: 10 }), fsImpl });
     await expect(dl("https://x/tiny", "/tmp/tiny", 1024)).rejects.toThrow("下载的文件太小 (10 字节)");
-    expect(unlinked).toEqual([]);   // 与抽出前一致：这条在 try 之外，交由上层清理
+    // R3-19：这一支在 try/finally 之外，finally 里那句删除够不着它——残缺文件得自己清。
+    // 不许赌上层记得清：调用点今天有两处，明天可能有三处，而这只下载器的门面话就是"不留残缺文件"。
+    expect(unlinked).toEqual(["/tmp/tiny"]);
+  });
+
+  it("清理本身失败也不许顶掉「文件太小」那句真因", async () => {
+    const { fsImpl, unlinked } = fakeFsImpl({ unlinkError: new Error("EBUSY: locked") });
+    const dl = downloader({ fetchImpl: scriptedFetch([{ bytes: repeat(10) }], { contentLength: 10 }), fsImpl });
+    await expect(dl("https://x/locked", "/tmp/locked", 1024)).rejects.toThrow("下载的文件太小 (10 字节)");
+    expect(unlinked).toEqual(["/tmp/locked"]);
   });
 });
 
