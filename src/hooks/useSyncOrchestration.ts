@@ -421,13 +421,18 @@ const applySyncData = useCallback(async (data: SyncData) => {
 
   const migrateUserData = useCallback(async (oldUsername: string, newUsername: string) => {
     const oldDb = getUserDB();
-    const [novels, chapters, summaries, notes, maps, graphs] = await Promise.all([
+    // `cloudPendingBlobs` 必须一起搬（R3-2）：待上传的**原文字节**住在这一张按用户分的表里，
+    // 而账（`cloud-pending:<user>`，在 sharedDB 的 settings 里）已经被 `renameUserScopedSettings`
+    // 搬到新名字下——漏了这张表就是"账还在、原文却被下面的 `deleteUserDB(旧名)` 物理删掉"，
+    // 之后点「补发」永远回"原文不在这台机器上了"，两侧都不报错。
+    const [novels, chapters, summaries, notes, maps, graphs, cloudPendingBlobs] = await Promise.all([
       oldDb.novels.toArray(),
       oldDb.chapters.toArray(),
       oldDb.summaries.toArray(),
       oldDb.notes.toArray(),
       oldDb.maps.toArray(),
       oldDb.graphs.toArray(),
+      oldDb.cloudPendingBlobs.toArray(),
     ]);
     syncClient.setUsername(newUsername);
     // 换绑定之前先把 AI 活儿作废：任务的生命周期已经不在组件手里（折叠面板不再中断它），
@@ -442,13 +447,14 @@ const applySyncData = useCallback(async (data: SyncData) => {
     await useAPIStore.getState().loadFromDB();
     addLocalUser(newUsername);
     const newDb = getUserDB();
-    await newDb.transaction("rw", [newDb.novels, newDb.chapters, newDb.summaries, newDb.notes, newDb.maps, newDb.graphs], async () => {
+    await newDb.transaction("rw", [newDb.novels, newDb.chapters, newDb.summaries, newDb.notes, newDb.maps, newDb.graphs, newDb.cloudPendingBlobs], async () => {
       if (novels.length) await newDb.novels.bulkPut(novels);
       if (chapters.length) await newDb.chapters.bulkPut(chapters);
       if (summaries.length) await newDb.summaries.bulkPut(summaries);
       if (notes.length) await newDb.notes.bulkPut(notes);
       if (maps.length) await newDb.maps.bulkPut(maps);
       if (graphs.length) await newDb.graphs.bulkPut(graphs);
+      if (cloudPendingBlobs.length) await newDb.cloudPendingBlobs.bulkPut(cloudPendingBlobs);
     });
     await deleteUserDB(oldUsername).catch(() => {});
     removeLocalUser(oldUsername);

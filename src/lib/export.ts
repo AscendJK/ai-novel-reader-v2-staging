@@ -124,7 +124,14 @@ export async function importFromJSON(file: File): Promise<{
       throw new Error(`备份字段 ${key} 不是数组，已中止导入（未改动任何数据）`);
     }
   }
-  if (!Array.isArray(data.novels) && !Array.isArray(data.chapters)) {
+  // 单本导出那份用的是**单数** `novel`（`exportNovelAsJSON`），而这一只手以前只写复数那一份：
+  // 于是"导出单本 → 导入"整本书丢掉、回执还说「导入成功：0 本小说」，库里只剩一堆 `novelId`
+  // 指向不存在那个书名行的孤儿章节（第三轮复审 R3-1）。这里并成同一个清单，两条腿一个口径。
+  const novelsToImport = Array.isArray(data.novels) ? data.novels : data.novel ? [data.novel] : [];
+  // 判据照旧按"有没有这个键"看，**不按"这份清单空不空"**：`novels: []` 配 `maps` 是既有契约
+  // （`export-import.test.ts` 那条"已带 updatedAt 不许被覆盖"就靠它过闸）。收紧成"清单不能空"
+  // 会把那份备份一起拒掉——修 R3-1 时踩过一次，当场被用例抓住。
+  if (!Array.isArray(data.novels) && !data.novel && !Array.isArray(data.chapters)) {
     throw new Error("备份里既没有书籍也没有章节，不像本应用的备份文件");
   }
 
@@ -150,7 +157,7 @@ export async function importFromJSON(file: File): Promise<{
   await (udb.transaction as (...args: unknown[]) => Promise<void>)("rw",
     udb.novels, udb.chapters, udb.summaries, udb.notes, udb.maps, udb.graphs,
     async () => {
-      for (const n of data.novels ?? []) {
+      for (const n of novelsToImport) {
         await udb.novels.put(n as unknown as Parameters<typeof udb.novels.put>[0]);
         novelCount++;
       }

@@ -40,14 +40,36 @@ const deleteUserDB = vi.hoisted(() => vi.fn(async () => undefined));
  * 六张表都给出 `toArray`/`bulkPut`，并给一个立刻执行回调的 `transaction`——
  * 改名那条腿（`migrateUserData`）要把整本搬进新库，桩不给这些它压根走不到迁移那一步。
  */
-const getUserDB = vi.hoisted(() => vi.fn(() => {
-  const table = () => ({ count: async () => 0, toArray: async () => [] as never[], bulkPut: async () => undefined });
-  return {
-    novels: table(), chapters: table(), summaries: table(), notes: table(), maps: table(), graphs: table(),
-    transaction: async (_mode: string, _stores: unknown[], fn: () => Promise<unknown>) => fn(),
-  };
-}));
-vi.mock("@/db/database", () => ({ getUserDB, setCurrentUser, deleteUserDB }));
+const dbStub = vi.hoisted(() => {
+  /**
+   * 迁移那条腿**碰过哪几张表**（R3-2）：漏一枚的后果不是报错，是"账搬到了新名字下、原文却被
+   * `deleteUserDB` 物理删掉"——待上传的原文字节住在按用户分的 `cloudPendingBlobs` 里，
+   * 而这条 stub 原先只建模六张表，等于替产品掩饰了这个缺口。
+   */
+  const touched = { reads: [] as string[], writes: [] as string[] };
+  const getUserDB = vi.fn(() => {
+    const table = (name: string) => ({
+      count: async () => 0,
+      // 只有"待传原文"那张表摆一行真数据：写入侧是 `if (rows.length) bulkPut(...)`，
+      // 空数组会让那一步被跳过，判据就成了"写没写"永远为假（第一版就是这么假绿的）。
+      toArray: async () => {
+        touched.reads.push(name);
+        return (name === "cloudPendingBlobs"
+          ? [{ hash: "h".repeat(64), novelId: "n-1", fileName: "f.txt", bytes: new ArrayBuffer(4), savedAt: 1 }]
+          : []) as never[];
+      },
+      bulkPut: async () => { touched.writes.push(name); },
+    });
+    return {
+      novels: table("novels"), chapters: table("chapters"), summaries: table("summaries"),
+      notes: table("notes"), maps: table("maps"), graphs: table("graphs"),
+      cloudPendingBlobs: table("cloudPendingBlobs"),
+      transaction: async (_mode: string, _stores: unknown[], fn: () => Promise<unknown>) => fn(),
+    };
+  });
+  return { touched, getUserDB };
+});
+vi.mock("@/db/database", () => ({ getUserDB: dbStub.getUserDB, setCurrentUser, deleteUserDB }));
 
 const apiFetch = vi.hoisted(() => vi.fn(async () => ({ ok: false, status: 599, json: async () => [] })));
 const getEffectiveServerUrl = vi.hoisted(() => vi.fn(() => ""));
@@ -462,6 +484,27 @@ describe("改名那趟要把口味这一族搬到新名字下", () => {
     expect(localStorage.getItem(`${FONT}:${USER_OTHER}`)).toBe("13");
     expect(localStorage.getItem(`${FORK}:${USER_OTHER}`)).toBe("别人的存根不许动");
     expect(localStorage.getItem(`${FONT}:${USER_NEW}`)).toBe("26");
+  });
+
+  /**
+   * R3-2（第三轮对抗式复审，P1）：改名的迁移清单里**漏了 `cloudPendingBlobs`**，
+   * 而 `renameUserScopedSettings` 的前缀表里**有 `cloud-pending:`** —— 于是账（"N 本还没上云"）
+   * 搬到了新名字下，原文字节却被紧接着的 `deleteUserDB(旧名)` 物理删掉：点「补发」永远回
+   * "原文不在这台机器上了"，两边都不报错。
+   *
+   * 判据钉的是**表清单**（与这个文件其它条同一口径：判"哪几个键、哪几个 store、什么顺序"）——
+   * 六张老表当对照臂，证明这把尺子读得到东西。
+   */
+  it("待上传的原文字节（cloudPendingBlobs）要跟着一起搬——漏了它，账还在而原文已被删（R3-2）", async () => {
+    seedUnderOldUser();
+    dbStub.touched.reads.length = 0;
+    dbStub.touched.writes.length = 0;
+
+    await renameViaConflict();
+
+    expect(dbStub.touched.reads, "对照臂：六张老表得先被读到，否则这把尺子本来就是瞎的").toContain("novels");
+    expect(dbStub.touched.reads, "迁移清单里没有 cloudPendingBlobs：原文没被读出来").toContain("cloudPendingBlobs");
+    expect(dbStub.touched.writes, "cloudPendingBlobs 没写进新库：原文随旧库被物理删，补发永久失败").toContain("cloudPendingBlobs");
   });
 });
 

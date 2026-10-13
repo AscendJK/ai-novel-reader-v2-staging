@@ -11,7 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
  * 图谱与位置静默消失）与"结构校验先于事务"（一份被截断的 JSON 直接进事务会炸在半途，留下
  * 半成品库）。
  */
-import { exportAllAsJSON, exportNovelAsTXT, importFromJSON } from "@/lib/export";
+import { exportAllAsJSON, exportNovelAsTXT, exportNovelAsJSON, importFromJSON } from "@/lib/export";
 import { setCurrentUser, getUserDB, sharedDB } from "@/db/database";
 
 const ME = "export-import-me";
@@ -233,5 +233,38 @@ describe("备份导入：旧身份（随机 id）这一版不认（口径丁）"
     }));
     expect(r.novels).toBe(1);
     expect((await getUserDB().novels.get(id))?.title).toBe("新备份的书");
+  });
+});
+
+/**
+ * R3-1（第三轮对抗式复审，P0）：**单本导出的那份 JSON 再导入，整本书会丢掉**。
+ *
+ * 导出侧写的是**单数** `novel`（`export.ts` 的 `exportNovelAsJSON`），而导入侧只遍历
+ * **复数** `novels` —— 上面那条"旧身份要拒"的用例只用了单数来验校验分支，于是"单数能不能
+ * 真导进来"这条腿一行判据都没有。实际症状是：导入回执说「导入成功：**0 本小说**，N 个章节」，
+ * 书架上一本没多，库里多出一堆 `novelId` 指向不存在那个书名行的孤儿章节。
+ *
+ * 这一条同时钉住**导出侧的字段名仍是单数**——修法若选"把导出改成复数"，这条会红着提醒改断言，
+ * 别让它悄悄漂成另一种形状。
+ */
+describe("单本导出的那一份能原样导入回来（R3-1）", () => {
+  it("导出一本再导入：那本书本身要回来，不是只回来一堆孤儿章节", async () => {
+    const id = hex64("a31");
+    const udb = getUserDB();
+    await udb.novels.put({ id, title: "被导出的那一本" } as never);
+    await udb.chapters.put({ id: `${id}-ch0`, novelId: id, index: 0, title: "第一章", content: "甲甲甲" } as never);
+
+    await exportNovelAsJSON(id);
+    expect(captured.length, "导出没有产出 blob").toBe(1);
+    const text = await captured[0].text();
+    expect(Object.keys(JSON.parse(text)), "单本导出的顶层字段就是单数 novel").toContain("novel");
+
+    // 换一台机器：清空再导入
+    await Promise.all([udb.novels.clear(), udb.chapters.clear(), udb.summaries.clear(), udb.notes.clear()]);
+    const r = await importFromJSON(new File([text], "single.json", { type: "application/json" }));
+
+    expect(r.novels, "回执说导入了几本小说").toBe(1);
+    expect((await udb.novels.get(id))?.title, "那本书本身要回得来").toBe("被导出的那一本");
+    expect(await udb.chapters.where("novelId").equals(id).count(), "章节要挂在这本书上").toBe(1);
   });
 });
