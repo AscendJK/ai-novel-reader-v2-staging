@@ -26,7 +26,7 @@ const { createDownloader } = mod as {
 const silent = { log: vi.fn(), error: vi.fn(), warn: vi.fn() };
 
 /** 假 write stream：用真 EventEmitter，才演得出"drain 什么时候来 / 等多久" */
-function fakeWs(behavior: { errorOnEnd?: Error; writeResult?: boolean } = {}) {
+function fakeWs(behavior: { errorOnEnd?: Error; writeResult?: boolean; neverFinishEnd?: boolean } = {}) {
   const ws = Object.assign(new EventEmitter(), {
     chunks: [] as Buffer[],
     destroyed: false,
@@ -39,6 +39,9 @@ function fakeWs(behavior: { errorOnEnd?: Error; writeResult?: boolean } = {}) {
     },
     end() {
       ws.ended = true;
+      // neverFinishEnd：盘那侧永远不承认写完（既不 finish 也不 error）。这一形里 read() 早就不
+      // 再被调用了，只剩 abort 那条路还能说话——总长顶要真"到点必出"就得管到这里
+      if (behavior.neverFinishEnd) return;
       setImmediate(() => {
         if (behavior.errorOnEnd) ws.emit("error", behavior.errorOnEnd);
         else ws.emit("finish");
@@ -51,14 +54,14 @@ function fakeWs(behavior: { errorOnEnd?: Error; writeResult?: boolean } = {}) {
 
 type FakeWs = ReturnType<typeof fakeWs>;
 
-function fakeFsImpl(opts: { errorOnEnd?: Error; created?: FakeWs[]; writeResult?: boolean } = {}) {
+function fakeFsImpl(opts: { errorOnEnd?: Error; created?: FakeWs[]; writeResult?: boolean; neverFinishEnd?: boolean } = {}) {
   const created = opts.created ?? [];
   const unlinked: string[] = [];
   const paths: string[] = [];
   const fsImpl = {
     createWriteStream: (p: string) => {
       paths.push(p);
-      const ws = fakeWs({ errorOnEnd: opts.errorOnEnd, writeResult: opts.writeResult });
+      const ws = fakeWs({ errorOnEnd: opts.errorOnEnd, writeResult: opts.writeResult, neverFinishEnd: opts.neverFinishEnd });
       created.push(ws);
       return ws;
     },
@@ -280,6 +283,79 @@ describe("背压：盘写不动时不许一直从网络读", () => {
   });
 });
 
+/**
+ * 总长硬顶（R3-18）：对端"慢而不停"时那两道旧闸都不会响
+ *
+ * `headerTimeoutMs` 一拿到响应头就被清掉，此后只剩"60 秒没有新字节"这一道空闲看门狗。
+ * 对端只要每 59 秒滴一块字节，两道闸全程沉默，而 TTS 这条腿的 promise 是**全服务器共享**的
+ * （`server/lib/tts-resource-gate.mjs`）——它不 settle，后来每个人都只能跟着等，
+ * 界面上就是「点启用一直转圈」，而且除了重启后端没有出口。model-proxy 那条腿早就有
+ * `MODEL_DOWNLOAD_MAX_MS`，这一腿当时没有。
+ */
+describe("总长硬顶：一滴一滴喂、空闲看门狗永不触发的那一形", () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  /** 只问"这一发在 ms 之内 settle 了没有"——红要红在断言上，不许拿 vitest 的 5 秒超时当读数 */
+  function settleWithin(p: Promise<unknown>, ms: number) {
+    return new Promise<{ kind: string; reason?: unknown }>((resolve) => {
+      // 先给 p 挂上 handlers：不然超时那一支先返回之后，p 的拒绝就成未处理拒绝
+      p.then(() => resolve({ kind: "resolved" }), (reason) => resolve({ kind: "rejected", reason }));
+      setTimeout(() => resolve({ kind: "pending" }), ms);
+    });
+  }
+
+  it("每 30ms 滴一点、帧间隔永远够不到空闲看门狗：总长顶到点必须掐掉并说清真因", async () => {
+    const { fsImpl, unlinked, created } = fakeFsImpl();
+    // 40 帧 × 30ms ≈ 1.2 秒，帧间隔 30ms < stallMs 5000ms ⇒ 空闲看门狗全程不会响；
+    // 总字节 40 < minSize 1024 ⇒ 没有总长顶时这一发"只是"下完一份小包再报字节不足，不是撞顶
+    const steps: Step[] = Array.from({ length: 40 }, () => ({ bytes: repeat(1), ms: 30 }));
+    const dl = downloader({
+      fetchImpl: scriptedFetch(steps, { contentLength: 1_000_000_000 }), fsImpl, stallMs: 5000, totalMs: 150,
+    });
+    const t0 = Date.now();
+    await expect(dl("https://x/drip", "/tmp/drip", 1024)).rejects.toThrow(/总长硬顶/);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(created[0].destroyed).toBe(true);
+    expect(unlinked).toEqual(["/tmp/drip"]);
+  });
+
+  /** 保护性判据（写下来就是绿的，不算立红的成绩）：顶不能把合法的慢下载一起掐掉 */
+  it("合法的慢下载（每 40ms 一片、总共 200ms、字节够 minSize）不许被总长顶掐掉", async () => {
+    const { fsImpl } = fakeFsImpl();
+    const steps: Step[] = Array.from({ length: 5 }, () => ({ bytes: repeat(2048), ms: 40 }));
+    const dl = downloader({ fetchImpl: scriptedFetch(steps, { contentLength: 10240 }), fsImpl, stallMs: 5000, totalMs: 5000 });
+    await expect(dl("https://x/legit-slow", "/tmp/legit-slow", 1024)).resolves.toBeUndefined();
+  });
+
+  it("字节收全了、写盘的 end() 永远不落地：总长顶也必须把它叫醒（那时 read() 早已不再被调用）", async () => {
+    const { fsImpl, unlinked, created } = fakeFsImpl({ neverFinishEnd: true });
+    const dl = downloader({
+      fetchImpl: scriptedFetch([{ bytes: repeat(2048) }], { contentLength: 2048 }), fsImpl, stallMs: 5000, totalMs: 150,
+    });
+    const outcome = await settleWithin(dl("https://x/endless", "/tmp/endless", 1), 1500);
+    expect(outcome.kind, `这一发本该被总长顶掐掉，实得 ${outcome.kind}`).toBe("rejected");
+    expect(String(outcome.reason)).toMatch(/总长硬顶/);
+    expect(created[0].destroyed).toBe(true);
+    expect(unlinked).toEqual(["/tmp/endless"]);
+  });
+
+  it("调用方在 end() 那一等里取消：必须 reject，不许把没人等的半截文件当「下载完成」", async () => {
+    const { fsImpl, unlinked, created } = fakeFsImpl({ neverFinishEnd: true });
+    const ac = new AbortController();
+    const dl = downloader({
+      fetchImpl: scriptedFetch([{ bytes: repeat(2048) }], { contentLength: 2048 }), fsImpl, stallMs: 60000, totalMs: 60000,
+    });
+    const p = dl("https://x/cancel-end", "/tmp/cancel-end", 1, null, { signal: ac.signal });
+    await sleep(30);
+    expect((await settleWithin(p, 50)).kind, "还没取消，这一发本就该在 end() 上等").toBe("pending");
+    ac.abort();
+    const outcome = await settleWithin(p, 1500);
+    expect(outcome.kind, `取消之后必须 reject（否则半截文件会被当成下完），实得 ${outcome.kind}`).toBe("rejected");
+    expect(created[0].destroyed).toBe(true);
+    expect(unlinked).toEqual(["/tmp/cancel-end"]);
+  });
+});
+
 describe("调用方取消", () => {
   it("外部 signal 取消时同样掐断、清理，并把监听摘掉", async () => {
     const { fsImpl, unlinked, created } = fakeFsImpl();
@@ -350,6 +426,21 @@ describe("真 socket 复现一次停流（防止假上游自补故障）", () =>
     const dl = downloader({ fetchImpl: realFetchImpl, stallMs: 150, headerTimeoutMs: 5000 });
     const t0 = Date.now();
     await expect(dl(srv.url("/empty"), dest, 1024)).rejects.toBeTruthy();
+    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(fs.existsSync(dest)).toBe(false);
+    srv.close();
+  });
+
+  it("真 socket 一滴一滴喂（每 40ms 一块，空闲看门狗全程不响）：总长顶必须掐断并删掉半截文件", async () => {
+    const srv = await serve((_req, res) => {
+      res.writeHead(200, { "content-length": String(1024 * 1024), connection: "close" });
+      const ticker = setInterval(() => res.write(Buffer.alloc(64)), 40);
+      res.on("close", () => clearInterval(ticker));
+    });
+    const dest = tmpFile();
+    const dl = downloader({ fetchImpl: realFetchImpl, stallMs: 5000, headerTimeoutMs: 5000, totalMs: 200 });
+    const t0 = Date.now();
+    await expect(dl(srv.url("/drip"), dest, 1024)).rejects.toThrow(/总长硬顶/);
     expect(Date.now() - t0).toBeLessThan(3000);
     expect(fs.existsSync(dest)).toBe(false);
     srv.close();

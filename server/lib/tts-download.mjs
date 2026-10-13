@@ -10,6 +10,10 @@
  * 09-27 抽出时只有 TTS 一个调用点；现在嵌入模型的镜像回源（`/api/rag/model-proxy`）也走这一只
  * （#354 乙：那条腿上原来挂的是 120 秒**绝对**超时＋整只进内存，慢网下一发都落不了地）。
  * 日志前缀因此跟着调用点走（`tag`），两腿的现场不能在日志里混成一格。
+ *
+ * 第三道闸（`totalMs`，R3-18）是后补的：响应头一到手 `headerTimeoutMs` 就被清，此后只剩"多久没
+ * 新字节"这一道**相对**计时——对端一滴一滴喂就永远不触发它，共享的那只 promise 于是永不 settle。
+ * 顶必须管到写盘收尾（`end()` 那一等）：那时 `read()` 早就不在被调用了，空闲看门狗没有着力点。
  */
 import defaultFs from "node:fs";
 
@@ -19,6 +23,10 @@ export function createDownloader(options = {}) {
     fsImpl = defaultFs,
     headerTimeoutMs = 300000,   // 响应头超时：5 分钟
     stallMs = 60000,            // 响应体空闲看门狗：60 秒没有新字节就掐
+    // 单发总长硬顶：15 分钟——最大那一卷约 80MB，按这台实测到的跨境裸速 182KB/s 算要 7.4 分钟，
+    // 留一倍余量；再慢的连接就不是"等它"能救的了（固有代价：合法但更慢的一发会被掐掉重下）。
+    // 必须比 `headerTimeoutMs` 大：撞在等响应头那一段时，说的还是 fetch 那句 AbortError。
+    totalMs = 900000,
     logger = console,
     tag = "[tts-proxy]",
   } = options;
@@ -33,6 +41,16 @@ export function createDownloader(options = {}) {
     const timeout = setTimeout(() => controller.abort(), headerTimeoutMs);
     const onAbort = () => controller.abort();
     signal?.addEventListener("abort", onAbort);
+    // 总长硬顶从"开始等响应头"那一刻起算，覆盖整发（含写盘收尾）。abort 时带上这句话：
+    // 真 fetch 会把 reason 原样抛出来，假上游那些自己 new AbortError 的桩则由下面的转换接住——
+    // 两处都要说清真因，别让 SSE 上只剩 "This operation was aborted" 那种没人看得懂的现场。
+    let totalTripped = false;
+    const capError = new Error(`下载撞上总长硬顶（${Math.round(totalMs / 1000)} 秒还没下完），已掐掉并删掉半截文件`);
+    const totalTimer = setTimeout(() => {
+      totalTripped = true;
+      logger.error(`${tag} 下载超过总长上限 ${Math.round(totalMs / 1000)}s，中断: ${url}`);
+      controller.abort(capError);
+    }, totalMs);
     let bodyWatchdog = null;
     // 函数作用域声明：下载完成后 minSize 校验在 try/finally 之外引用它
     let received = 0;
@@ -90,19 +108,30 @@ export function createDownloader(options = {}) {
         }
         ws.end();
         if (!wsError) {
-          await new Promise((resolve, reject) => { ws.on("finish", resolve); ws.on("error", reject); });
+          // 这一等也必须听 abort：字节收全之后 read() 再也不被调用，空闲看门狗与总长顶都只能在
+          // signal 上说话，只等 finish/error 的话盘那侧一旦不认账就又是一次永不 settle
+          await new Promise((resolve, reject) => {
+            ws.on("finish", resolve);
+            ws.on("error", reject);
+            controller.signal.addEventListener("abort", () => {
+              reject(controller.signal.reason ?? new Error("AbortError: signal aborted"));
+            }, { once: true });
+          });
         }
         if (wsError) throw wsError;
       } catch (e) {
         ws.destroy();
         // 下载中断/失败时删除残缺文件，避免后续 size 校验误判为有效缓存
         try { fsImpl.unlinkSync(destPath); } catch { /* 还没建出来 */ }
+        // 假上游自己 new 的 AbortError 不带 reason，撞顶那一眼的真因由这里换上（别的错误原样上抛）
+        if (totalTripped && /abort/i.test(`${e?.name ?? ""} ${e?.message ?? ""}`)) throw capError;
         throw e;
       } finally {
         if (bodyWatchdog) clearTimeout(bodyWatchdog);
       }
     } finally {
       clearTimeout(timeout);
+      clearTimeout(totalTimer);
       // 调用方的 signal 是全服务器共用的那个 controller：监听不移除就会一次连接
       // 挂一个，反复重试后把 MaxListeners 刷爆并且旧闭包一直引着 buffer
       signal?.removeEventListener("abort", onAbort);

@@ -359,6 +359,10 @@ const modelDownloader = createDownloader({
   tag: "[model-proxy]",
   headerTimeoutMs: MODEL_DOWNLOAD_IDLE_MS,
   stallMs: MODEL_DOWNLOAD_IDLE_MS,
+  // 单发的总长顶（下载器自己那道）套同一个数：外面 `deadline` 管的是**整趟跨镜像**的预算，
+  // 每一发只用它的剩余（`remainMs`），所以这一道在正常情况下不会先响——它管的是"外部那把闸
+  // 被人摘掉时，这一发仍然有个顶"。
+  totalMs: MODEL_DOWNLOAD_MAX_MS,
 });
 
 /** 交给浏览器的 Content-Type：磁盘命中与刚下完那两腿共用同一张表（以前两腿各一套，同一只文件两次响应头不一样） */
@@ -635,10 +639,19 @@ function validateExtractedFiles(dir, requiredFiles) {
 
 /**
  * 从 URL 下载文件（流式写入磁盘，带超时、大小校验、进度回调）
- * 实现连同"响应头超时 + 响应体空闲看门狗 + 失败删残缺文件"这套判据都在
+ * 实现连同"响应头超时 + 响应体空闲看门狗 + 失败删残缺文件 + 单发总长硬顶"这套判据都在
  * lib/tts-download.mjs——那里用假上游和真 socket 两头都锁过。
+ *
+ * 这一腿以前**没有**总长顶（model-proxy 那条有）：响应头一到手 header 超时就被清，此后只剩
+ * "60 秒没新字节"这道相对闸，对端每 59 秒滴一块字节就永远不触发它。而这一腿的 promise 是
+ * 全服务器共享的（lib/tts-resource-gate.mjs 里的 `pending`），它不 settle ⇒ 每个点「启用」的人
+ * 都跟着挂，`/tts/prepare` 的 SSE 一直转圈，除了重启后端没有出口（R3-18）。
+ * 数按最大那一卷 ~80MB ÷ 这台实测到的跨境裸速 182KB/s ≈ 7.4 分钟留一倍余量取 15 分钟；
+ * 固有代价：合法但更慢的一发会被掐掉重下（分卷各自计一次顶，拼卷那条流水的 finally 会删干净）。
+ * env 可以把顶改小，台架不必真等一刻钟。
  */
-const downloadFile = createDownloader();
+const TTS_DOWNLOAD_MAX_MS = Number(process.env.ANR_TTS_DOWNLOAD_MAX_MS) || 900_000;
+const downloadFile = createDownloader({ totalMs: TTS_DOWNLOAD_MAX_MS });
 
 /**
  * 拼卷/解压流水的实现连同判据都在 lib/tts-assemble.mjs（假 fs 之外的下载器与外部命令
