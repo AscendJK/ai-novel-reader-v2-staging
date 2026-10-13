@@ -5,6 +5,9 @@
 #   1. Node.js 进程：命令行含本项目路径（前端 dev / 后端服务）
 #   2. Python 进程：命令行含 tts-worker.py（服务端 TTS 推理常驻进程）
 #   3. 兜底：占用本项目端口 (8443/5173/5174) 的 node.exe 进程
+#      固有代价（与 scripts/cleanup-processes.sh 同一份）：5173/5174 是 Vite 的默认端口，
+#      别的项目正好占着它时会被一起停掉。这是"相对路径启动、命令行里不带项目路径"那种起法
+#      唯一的接住方式（start.bat 就是这么起的），所以留着；要改就先换成绝对路径起法。
 $ErrorActionPreference = "SilentlyContinue"
 
 $proj = [regex]::Escape((Get-Location).Path)
