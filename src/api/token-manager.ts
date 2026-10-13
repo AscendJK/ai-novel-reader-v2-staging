@@ -251,6 +251,11 @@ export function extractMaxOutputTokens(text: string): number | null {
     [/should be in[\s\w]{0,20}[([]\s*1\s*,\s*([\d,]{3,})\s*[\])]/, (m) => m[1]],
     [/not less or equal to\s*([\d,]{3,})/, (m) => m[1]],
     [/max(?:imum)?[ _]tokens[^0-9]{0,24}(?:must be\s*)?(?:<=|less than or equal to)\s*([\d,]{3,})/, (m) => m[1]],
+    // OpenAI 那句 `Ensure that 'max_tokens' is between '1' and '3072'.`（形状取自它 400 的 message）。
+    // **必须排在兜底那条之前**：兜底 `max_?tokens[^0-9]{0,24}([\d,]{3,})` 会先咬住句首的
+    // `'max_tokens': 16384`——那是**我们自己发出去的值**，学回来等于没学（`learned < asked` 不成立、
+    // 第二发不触发，用户看到的就是厂商那句 400）。10-13 夜用真模块 import 量到：三档学回来的全是我们要的那个数。
+    [/between\s*['"]?1['"]?\s*and\s*['"]?([\d,]{3,})['"]?/, (m) => m[1]],
     [/max_?tokens[^0-9]{0,24}([\d,]{3,})/, (m) => m[1]],
   ];
   for (const [p, pick] of pats) {

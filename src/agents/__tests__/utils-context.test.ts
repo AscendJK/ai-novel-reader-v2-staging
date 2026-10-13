@@ -398,6 +398,26 @@ describe("chatWithContextRetry — output_limit 自愈（学到上限就缩一�
     expect(getTokenBudget("learn-range-model").maxOutputTokens).toBe(3072);
   });
 
+  it("OpenAI 那句 `between '1' and 'N'`：学到真天花板（3072）才重发，不是把我们要的 16384 学回来", async () => {
+    // 这一格是"新立案"那一支的**重试层**判据：抠字层认出来了还不够，得看 `learned < asked` 真成立、
+    // 第二发真按 3072 发出去。修之前这里会整条抛出去——因为学到的是 16384（＝我们要的），不触发重发。
+    const log: Array<{ maxOutputTokens?: number }> = [];
+    const attempt = vi.fn(async (b: { maxOutputTokens?: number }) => {
+      log.push({ maxOutputTokens: b.maxOutputTokens });
+      if (log.length === 1) {
+        throw new APIError(
+          "输出超限 (400)。厂商原话：Invalid 'max_tokens': 16384. Ensure that 'max_tokens' is between '1' and '3072'.",
+          "output_limit",
+        );
+      }
+      return { content: "缩到 3072 之后带回正文了", tokensUsed: { input: 1, output: 1, total: 2 } } as never;
+    });
+    const r = await chatWithContextRetry(e("openai-between-model"), attempt as never);
+    expect(r.content).toBe("缩到 3072 之后带回正文了");
+    expect(asks(log)).toEqual([16384, 3072]);
+    expect(getTokenBudget("openai-between-model").maxOutputTokens).toBe(3072);
+  });
+
   it("R3-20：同一模型名、两个 provider 身份，学到的东西不互相串（身份由 env.providerId 带下来）", async () => {
     // 这一格钉的是**产品路径**：`chatWithContextRetry` 必须把 `env.providerId` 交给发现缓存。
     // 只测 token-manager 那一层是不够的——夹具里少带一个字段，缓存照样会退回"只按模型名"的老口径，

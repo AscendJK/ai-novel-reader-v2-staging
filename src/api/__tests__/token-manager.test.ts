@@ -190,6 +190,17 @@ describe("extractMaxOutputTokens — 从厂商那句 400 里抠出它的天花�
     expect(extractMaxOutputTokens("the valid range of max_tokens is [1, 393,216]")).toBe(393216);
   });
 
+  it("OpenAI 那句 `between '1' and '3072'`：兜底那条不许把**我们自己要的数**当成它的天花板", () => {
+    // 原话（形状取自 OpenAI 400 的 message，未在这家真发过）：
+    //   Invalid 'max_tokens': 16384. Ensure that 'max_tokens' is between '1' and '3072'.
+    // 病不在"抠不到数字"，在**兜底那条** `max_?tokens[^0-9]{0,24}([\d,]{3,})` 先命中了句首那个 16384
+    // ——那是我们自己发出去的数。于是 learned === asked、`learned < asked` 不成立 ⇒ 天花板学不到、
+    // 也不重发，用户看到的就是厂商那句 400（10-13 夜用真模块 import 量到：三档学回来的全是我们要的那个数）。
+    expect(
+      extractMaxOutputTokens("Invalid 'max_tokens': 16384. Ensure that 'max_tokens' is between '1' and '3072'."),
+    ).toBe(3072);
+  });
+
   it("modelscope 那种没有数字的空壳、以及只讲上下文的句子，一律返回 null（不许猜）", () => {
     expect(extractMaxOutputTokens('{"choices":null,"usage":{"total_tokens":0}}')).toBeNull();
     expect(extractMaxOutputTokens("请求的输出参数不合法")).toBeNull();
