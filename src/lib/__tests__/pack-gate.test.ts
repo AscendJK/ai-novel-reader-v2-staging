@@ -22,6 +22,14 @@
  * - PK9 把 `REQUIRED_PACK_FILES` 里云端那两条摘掉 → PG11 红（出包时闸门也不再查它们）。
  * - PK10 把 `pack-backend.ps1` 里那两行 `Copy-Item` 删掉 → PG11 红（这一刀动的是脚本，
  *   还原时要连着核 sha256；脚本是 CRLF，别用会改写行尾的工具动它）。
+ * - PK11 `eolProblems` 直接返回空数组 → PG12＋PG13 红（.bat 与 .sh 两支各红各的，才算分开）。
+ * - PK12 CRLF 那一支的判据从 `crlf !== lf` 摘成 `crlf > lf`（整只 LF 时 0>0 为假＝放行）
+ *   → PG12 红、PG13 ✓：这一刀证明"整只 LF"那一形靠的是那一处比较，不是顺带被别条抓住。
+ * - PK13 只把闸门里的 `eolProblems(` 调用摘掉（函数留着）→ PG14 红；只把 `pack-backend.ps1`
+ *   那行的 `--fix-eol` 摘掉 → PG14 也红。两头各一刀，"写了函数没接线"与"接了但没人跑"分得开。
+ * - PK14 把 `normalizeEol` 里 CRLF 那一支摘成"原样返回"（判据只查 eolProblems 的话这一刀
+ *   是绿的：函数没错，错的是"归一化"写出去的还是 LF）→ PG15 红。
+ * - PK15 把 `eolRuleFor` 的 `.toLowerCase()` 摘掉 → PG15 红（`START.BAT` 这种大写名从此没牙）。
  */
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -30,18 +38,24 @@ import { describe, expect, it } from "vitest";
 const gate = await import("../../../scripts/lib/pack-gate.mjs");
 const {
   REQUIRED_PACK_FILES,
+  eolProblems,
+  eolRuleForPath,
   listShippable,
   lockSyncProblems,
   missingLocalDeps,
   missingRequiredFiles,
   missingSourceFiles,
+  normalizeEol,
 } = gate as {
   REQUIRED_PACK_FILES: string[];
+  eolProblems: (files: Array<{ path: string; content: string }>) => string[];
+  eolRuleForPath: (p: string) => string | null;
   listShippable: (root: string) => string[];
   lockSyncProblems: (pkgDeps: Record<string, string>, lock: unknown) => string[];
   missingLocalDeps: (files: Array<{ path: string; source: string }>, exists: (p: string) => boolean) => string[];
   missingRequiredFiles: (required: string[], pack: string[]) => string[];
   missingSourceFiles: (source: string[], pack: string[]) => string[];
+  normalizeEol: (p: string, content: string) => string;
 };
 
 /** 假包：给一组包内路径，`exists` 就只认这些 */
@@ -183,5 +197,97 @@ describe("PG 后端 lock：用户装到的必须是我们验过的那一版", ()
     const pkg = JSON.parse(readFileSync("package-server.json", "utf-8"));
     const lock = JSON.parse(readFileSync("package-server-lock.json", "utf-8"));
     expect(lockSyncProblems(pkg.dependencies, lock)).toEqual([]);
+  });
+});
+
+/**
+ * PG12..PG15 行尾（R3-25）：同一提交在两台构建机上不得打出两种字节
+ *
+ * `.gitattributes` 写着 `*.bat eol=crlf`、`*.ps1 eol=crlf`、`*.sh eol=lf`，但 `Copy-Item`
+ * 拷的是**工作区的当前字节**，而工作区是不是刚 checkout 过没人管：本机
+ * `admin-backend.bat`／`start-full-backend.bat`／`admin.bat` 三只实测是 `i/lf w/lf`（违反自己的
+ * attr），另外三只 .bat 是 `w/crlf`。于是同一只 `admin.bat`，本机出 LF、CI 出 CRLF。
+ *
+ * 先把话说成实测的形状（这一格的价值全在这条上）：LF-only 的 .bat 在 cmd.exe 里**不炸**——
+ * 这台 Win11(10.0.26300) 上拿 `if ( … ) else ( … )` + `call :LABEL` + `goto` + `for %%C` 那种
+ * 最容易出事的形状各跑一遍，LF 与 CRLF 两份输出的 5 行与 rc 完全相同。所以这一条修的是
+ * **产物可复现性**（用户拿到的包与 CI 那份字节级不同，出问题时无从比对），不是"跑不起来"。
+ */
+describe("PG12 行尾：包内脚本的行尾由包这一步定死，不跟工作区走", () => {
+  const lf = (n: number) => Array.from({ length: n }, (_, i) => `line${i}`).join("\n");
+  const crlf = (n: number) => Array.from({ length: n }, (_, i) => `line${i}`).join("\r\n");
+
+  it("PG12 Windows 侧脚本（.bat/.ps1）整只 LF 或混着放都要报，全 CRLF 才不报", () => {
+    // 今天工作区里 admin.bat / start-full-backend.bat 就是这一形：必须点名
+    expect(eolProblems([{ path: "admin.bat", content: lf(4) }])).toEqual([
+      "admin.bat 的行尾不是全 CRLF（0/3 个换行是）——产物字节会随构建机漂移",
+    ]);
+    // 混着放更糟：一半行有 \r 一半没有，比对与调试都看不出这是哪一份
+    expect(eolProblems([{ path: "start.bat", content: "a\r\nb\r\nc\nd" }])).toEqual([
+      "start.bat 的行尾不是全 CRLF（2/3 个换行是）——产物字节会随构建机漂移",
+    ]);
+    // .ps1 同一条规则（cleanup-processes.ps1 也进包）
+    expect(eolProblems([{ path: "scripts/cleanup-processes.ps1", content: lf(3) }])).toEqual([
+      "scripts/cleanup-processes.ps1 的行尾不是全 CRLF（0/2 个换行是）——产物字节会随构建机漂移",
+    ]);
+    expect(eolProblems([{ path: "admin.bat", content: crlf(4) }])).toEqual([]);
+  });
+
+  it("PG13 Unix 侧脚本（.sh）混进 CRLF 要报，全 LF 不报（bash 会把 \\r 当命令的一部分）", () => {
+    expect(eolProblems([{ path: "start.sh", content: crlf(3) }])).toEqual([
+      "start.sh 的行尾混进 2 处 CRLF——bash 会把那个 \\r 当命令的一部分",
+    ]);
+    expect(eolProblems([{ path: "start.sh", content: lf(3) }])).toEqual([]);
+  });
+
+  it("PG14 非脚本不参与；这条闸必须真的接在出包那一步上（两头都要查）", () => {
+    // 只按扩展名管脚本：js/json/md 的行尾由各自工具链决定，套上去只会长出假红
+    expect(eolProblems([
+      { path: "server/index.js", content: crlf(3) },
+      { path: "package.json", content: lf(3) },
+      { path: "README.txt", content: `${lf(2)}\r\n` },
+    ])).toEqual([]);
+    // 接线那头 1：闸门真的调用它，且把报出来的并进 problems（只写函数不接线＝没有牙）。
+    // 锚在语句上而不是"文件里出现过这个名字"——第一版写成 `toContain("eolProblems(")`，
+    // 结果刀 PK13a 把那行调用删掉、注释里还留着同一个词，判据照样绿（自己给自己发的假绿）。
+    const checker = readFileSync("scripts/check-server-pack.mjs", "utf-8");
+    expect(checker, "闸门必须真的调 eolProblems 并把结果并进 problems").toMatch(/^const eols = eolProblems\(pack/m);
+    expect(checker, "行尾那一串必须进最终的问题列表").toMatch(/\.\.\.eols\]/);
+    // 接线那头 2：pack 步骤必须带 --fix-eol 调用闸门——否则"归一化"永远轮不到跑
+    const packScript = readFileSync("pack-backend.ps1", "utf-8");
+    expect(packScript, "出包那一步必须以 --fix-eol 调用闸门").toMatch(
+      /^node scripts\/check-server-pack\.mjs "backend-pack-tmp" "\." --fix-eol$/m,
+    );
+  });
+
+  /**
+   * PG15 归一化写出去的那一份必须真是规则要的那一种。
+   *
+   * 上面三格查的都是 `eolProblems`（"看出来不对"），这一格查的是 `normalizeEol`
+   * （"把它改对"）——`--fix-eol` 那条路上真正写盘的是后者。只查前者的话，"检查说没问题、
+   * 改写那一步却在写另一种字节"这一形没人喊；出包时反而过绿，因为改完是重读盘上那份再核的，
+   * 归一化写成什么样就核到什么（自证循环）。所以这一格必须有。
+   */
+  it("PG15 归一化：写出规则要的那一种、幂等、只动行尾、非脚本不碰", () => {
+    // .bat 整只 LF → 展开成全 CRLF（CLI 实测那一形：盘上 CR 从 0 变 2）
+    expect(normalizeEol("start.bat", lf(3))).toBe(crlf(3));
+    // .ps1 混着放 → 先折平再展开，不许"保一半"
+    expect(normalizeEol("scripts/cleanup-processes.ps1", "a\r\nb\nc")).toBe("a\r\nb\r\nc");
+    // .sh 混进 CRLF → 全折成 LF
+    expect(normalizeEol("start.sh", crlf(3))).toBe(lf(3));
+    // 幂等：第二跑不得再动一个字节（否则出包脚本每重跑一次就漂一次）
+    for (const p of ["start.bat", "scripts/cleanup-processes.ps1", "start.sh"]) {
+      const once = normalizeEol(p, lf(4));
+      expect(normalizeEol(p, once), `${p} 第二跑必须原样`).toBe(once);
+    }
+    // 只动行尾：行内的孤立 \r 与 \f 不是行尾，吃掉它们就是把内容改了
+    expect(normalizeEol("run.bat", "a\rb\fc")).toBe("a\rb\fc");
+    // 非脚本原样返回（js/json/md 的行尾不归这一条管，动手只会长出假红）
+    expect(normalizeEol("server/index.js", "a\r\nb\nc")).toBe("a\r\nb\nc");
+    // 规则表：.cmd 与 .bat 同一条，大写名不豁免（Windows 的文件名不分大小写）
+    expect(eolRuleForPath("run.cmd")).toBe("crlf");
+    expect(eolRuleForPath("START.BAT")).toBe("crlf");
+    expect(eolRuleForPath("stop.SH")).toBe("lf");
+    expect(eolRuleForPath("README.txt")).toBeNull();
   });
 });

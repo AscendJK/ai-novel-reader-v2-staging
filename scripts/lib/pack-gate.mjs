@@ -6,12 +6,16 @@
  * 解压后启动才炸，而 worker 线程的 ERR_MODULE_NOT_FOUND 会被 rag-builder 报成
  * 一句"Worker 异常退出"。
  *
- * 三格各自守一件事（判据在 `src/lib/__tests__/pack-gate.test.ts`，PG1..PG7）：
+ * 五格各自守一件事（判据在 `src/lib/__tests__/pack-gate.test.ts`，PG1..PG15＋刀账 PK1..PK15）：
  * ① 包内源文件引用的本地文件必须也在包内——**包括非 js 的资源**（`server/index.js:72`
  *    那句 `path.join(__dirname, "admin.html")` 以前正好落在扩展名过滤的盲区里）；
  * ② 源码树里该带进包的每一只都必须进包（不靠"有没有人 import 它"，所以新增一只
  *    没人 import 的文件、或 `routes/*.mjs` 这种通配接不住的扩展名，也会当场点名）；
- * ③ 包根那几个改名后的支撑文件必须齐。
+ * ③ 包根那几个改名后的支撑文件必须齐；
+ * ④ 包内 lock 必须存在且与包内依赖表对得上（过期就点名，用户 `npm ci` 才不会装到
+ *    没人验过的版本）；
+ * ⑤ 包内脚本的行尾由这一层定死（`.bat`/`.cmd`/`.ps1` 全 CRLF、`.sh` 全 LF）——`Copy-Item`
+ *    拷的是工作区字节，工作区行尾随构建机的 git 配置漂移，产物就跟着漂移（R3-25）。
  *
  * 这一层只认"包里的字节"：不跑 npm、不连网络、不碰 `server/data/`。
  */
@@ -142,4 +146,58 @@ export function lockSyncProblems(pkgDeps, lock) {
     if (!lock?.packages?.[`node_modules/${name}`]?.version) unresolved.push(`lock 里没有 ${name} 的解析结果`);
   }
   return unresolved;
+}
+
+/**
+ * ⑤ 包内脚本的行尾（R3-25）。
+ *
+ * `.gitattributes` 规定 `*.bat`/`*.ps1` 是 CRLF、`*.sh` 是 LF，可 `pack-backend.ps1` 里的
+ * `Copy-Item` 拷的是**工作区当前的字节**——工作区是不是刚 checkout 过没人管。实测本机
+ * `admin.bat`／`admin-backend.bat`／`start-full-backend.bat` 是 `i/lf w/lf`（违反自己的 attr），
+ * 另外三只 `.bat` 是 `w/crlf` ⇒ 同一提交在本机与 CI 打出发行包的字节不一样。
+ *
+ * 先把代价说成实测的形状：LF-only 的 `.bat` 在 cmd.exe 里**不炸**（这台 10.0.26300 上拿
+ * `if ( … ) else ( … )` + `call :LABEL` + `goto` + `for %%C` 各跑一遍，LF 与 CRLF 两份输出的
+ * 行与 rc 完全相同）。所以这一条管的是**产物可复现**（用户手上那份与 CI 那份必须能逐字节比对），
+ * 不是"跑不跑得起来"；`.sh` 那一支反过来才真的要命——bash 会把 `\r` 当命令的一部分。
+ */
+const EOL_BY_EXT = new Map([[".bat", "crlf"], [".cmd", "crlf"], [".ps1", "crlf"], [".sh", "lf"]]);
+
+const eolRuleFor = (p) => EOL_BY_EXT.get(path.extname(p).toLowerCase()) ?? null;
+
+/**
+ * @param files `[{ path, content }]`，content 是按 latin1 读出的原文（每个字节一个字符，
+ *              这样 `\r\n` 的计数不受编码影响）
+ * @returns 人话的问题列表；空数组＝这一格干净
+ */
+export function eolProblems(files) {
+  const out = [];
+  for (const f of files) {
+    const rule = eolRuleFor(f.path);
+    if (!rule) continue;
+    const lf = (f.content.match(/\n/g) ?? []).length;
+    const crlf = (f.content.match(/\r\n/g) ?? []).length;
+    if (rule === "crlf" && crlf !== lf) {
+      out.push(`${f.path} 的行尾不是全 CRLF（${crlf}/${lf} 个换行是）——产物字节会随构建机漂移`);
+    } else if (rule === "lf" && crlf !== 0) {
+      out.push(`${f.path} 的行尾混进 ${crlf} 处 CRLF——bash 会把那个 \\r 当命令的一部分`);
+    }
+  }
+  return out;
+}
+
+/** 该按哪条规则改写：返回值就是"改完之后长这样"的那一种 */
+export function eolRuleForPath(p) {
+  return eolRuleFor(p);
+}
+
+/**
+ * 把内容归一到该扩展名要求的行尾（先全折成 LF 再按规则展开，混着放的那一形才不会被"保一半"）。
+ * 只给 `eolRuleForPath` 认得的扩展名动手，别的一律返回原文，让调用方跳过写盘。
+ */
+export function normalizeEol(p, content) {
+  const rule = eolRuleFor(p);
+  if (!rule) return content;
+  const lfText = content.replace(/\r\n/g, "\n");
+  return rule === "crlf" ? lfText.replace(/\n/g, "\r\n") : lfText;
 }

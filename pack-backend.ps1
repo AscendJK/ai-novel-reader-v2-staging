@@ -102,11 +102,16 @@ if ($IncludeDist) {
 # 出包闸门（必须在「所有」复制与改名都做完之后、压 zip 之前）：
 # ① 包内每只源文件引用的本地文件（含 admin.html 这类非 js 资源）必须在包内，
 # ② 源码树 server/ 里该带进包的每一只都必须进包（不靠「有没有人 import 它」），
-# ③ 包根那几个支撑文件必须齐。
-# 判据在 src/lib/__tests__/pack-gate.test.ts（PG1..PG7／刀账 PK1..PK7）。
+# ③ 包根那几个支撑文件必须齐，
+# ④ --fix-eol：包内脚本的行尾由这一步定死（.bat/.ps1 全 CRLF、.sh 全 LF）再核一遍。
+#    上面那些 Copy-Item 拷的是工作区当前的字节，而工作区是不是刚 checkout 过没人管
+#    （本机 admin.bat / start-full-backend.bat 实测就是 LF，违反 .gitattributes 自己那条
+#    eol=crlf）⇒ 同一提交在本机与 CI 打出来的包字节不一样。LF 的 .bat 在 cmd.exe 里实测不炸，
+#    所以这一格修的是「产物可复现」，不是「跑不起来」（R3-25）。
+# 判据在 src/lib/__tests__/pack-gate.test.ts（PG1..PG15／刀账 PK1..PK15）。
 # 注：这一档注释里别在汉字后面直接写半角引号——Windows PowerShell 5.1 把本文件按 GBK 读，
 #     「字节的最后一位 + 0x22」会被当成一个双字节字吃掉，于是整条字符串失去终止符。
-node scripts/check-server-pack.mjs "backend-pack-tmp" "."
+node scripts/check-server-pack.mjs "backend-pack-tmp" "." --fix-eol
 if ($LASTEXITCODE -ne 0) { throw "pack-check FAILED: package contents are wrong (see the list above), aborting" }
 
 # 压缩（手动创建 zip 条目并强制正斜杠分隔，兼容 Linux/macOS 的 unzip）。
