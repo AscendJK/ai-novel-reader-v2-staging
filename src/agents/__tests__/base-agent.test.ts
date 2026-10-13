@@ -103,11 +103,12 @@ class StubEnvAgent extends ProbeAgent {
     provider: { format: "openai", chat: vi.fn() } as unknown as AIProvider,
     budget: { contextWindow: 1, maxOutputTokens: 1 },
     modelName: "stub-model",
+    providerId: "stub-provider",
   };
 
-  protected async prepareEnvironment(): Promise<{ success: true; novel: Novel; provider: AIProvider; budget: AgentEnvironment["budget"]; modelName: string }> {
-    const { novel, provider, budget, modelName } = StubEnvAgent.stubEnv;
-    return { success: true, novel, provider, budget, modelName };
+  protected async prepareEnvironment(): Promise<{ success: true; novel: Novel; provider: AIProvider; budget: AgentEnvironment["budget"]; modelName: string; providerId: string }> {
+    const { novel, provider, budget, modelName, providerId } = StubEnvAgent.stubEnv;
+    return { success: true, novel, provider, budget, modelName, providerId };
   }
 }
 

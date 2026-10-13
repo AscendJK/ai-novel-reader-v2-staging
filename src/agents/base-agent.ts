@@ -17,6 +17,11 @@ export interface AgentEnvironment {
   budget: TokenBudget;
   /** 当前激活的模型名称（用于 400 自愈时的发现缓存键） */
   modelName: string;
+  /**
+   * 当前 provider 的身份（`ProviderConfig.id`）——发现缓存键的另一半（R3-20）。
+   * 两家 provider 可以叫同一个模型名，缓存必须按身份分家；空串＝没有身份（老口径）。
+   */
+  providerId: string;
 }
 
 /**
@@ -65,7 +70,7 @@ export abstract class BaseAgent implements Agent {
    * 子类可覆写此方法强制加载全书内容（如 SummarizerAgent）
    */
   protected async prepareEnvironment(context: AgentContext): Promise<
-    | { success: true; novel: Novel; provider: AIProvider; budget: TokenBudget; modelName: string }
+    | { success: true; novel: Novel; provider: AIProvider; budget: TokenBudget; modelName: string; providerId: string }
     | { success: false; error: string }
   > {
     const hasRetrieved = !!usablePreRetrieval(context.preRetrieved);

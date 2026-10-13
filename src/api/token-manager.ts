@@ -153,10 +153,19 @@ const DEFAULT_BUDGET: TokenBudget = { contextWindow: 128000 };
 const SORTED_MODEL_ENTRIES = Object.entries(MODEL_LIMITS).sort((a, b) => b[0].length - a[0].length);
 
 /**
- * 运行时从服务端错误中发现并缓存的真实上下文长度（keyed by model name）
+ * 运行时从服务端错误中发现并缓存的真实上下文长度
  * 仅内存态，刷新页面后重置
+ *
+ * 键＝`providerId\0model`（R3-20）：这张表过去只按**模型名**做键，于是两家 provider 都叫 `gpt-4o`
+ * 时互相串味——先撞 400 的那家把窗口压低，另一家跟着被过度截断，且缓存只在会话内、错到刷新为止。
+ * `scope` 就是 provider 身份（产品侧传 `ProviderConfig.id`）；**不传＝老口径**（同一张表）。
  */
 const discoveredContextWindows = new Map<string, number>();
+
+/** 发现缓存的键：有身份就按身份分家，没有身份就只按模型名（老口径，旧调用面与测试照旧）。 */
+function discoveredKey(model: string, scope?: string): string {
+  return scope ? `${scope}\u0000${model}` : model;
+}
 
 /**
  * 从 API 错误信息中提取真实上下文长度
@@ -196,21 +205,24 @@ export function extractContextLength(text: string): number | null {
 
 /**
  * 记录运行时发现的服务端真实上下文长度
+ * @param scope provider 身份（`ProviderConfig.id`）；不传＝不按身份分家
  */
-export function setDiscoveredContextWindow(model: string, contextWindow: number): void {
+export function setDiscoveredContextWindow(model: string, contextWindow: number, scope?: string): void {
   if (!model || !isValidContextLength(contextWindow)) return;
-  discoveredContextWindows.set(model, contextWindow);
+  discoveredContextWindows.set(discoveredKey(model, scope), contextWindow);
 }
 
 /**
  * 获取运行时发现的服务端真实上下文长度（未发现返回 undefined）
+ * @param scope 与写入时同一个 provider 身份，缺省即"没有身份"那一张表
  */
-export function getDiscoveredContextWindow(model: string): number | undefined {
-  return discoveredContextWindows.get(model);
+export function getDiscoveredContextWindow(model: string, scope?: string): number | undefined {
+  return discoveredContextWindows.get(discoveredKey(model, scope));
 }
 
 /**
- * 运行时从厂商"要得太多"那句 400 里学到的单次输出上限（keyed by model name）。
+ * 运行时从厂商"要得太多"那句 400 里学到的单次输出上限。**键与窗口那张表同一口径**（R3-20）：
+ * `providerId\0model`，不传 scope 就是只按模型名。
  *
  * 与 `discoveredContextWindows` 同一套待遇：只在内存里、刷新即失，因为它是**厂商自己说的**，
  * 比我们表里猜的准。预算表里那一列（按模型名写死"最大输出"）2026-09-27 已删——它是在猜，
@@ -251,17 +263,21 @@ export function extractMaxOutputTokens(text: string): number | null {
 }
 
 
-export function setDiscoveredMaxOutput(model: string, maxOutputTokens: number): void {
+export function setDiscoveredMaxOutput(model: string, maxOutputTokens: number, scope?: string): void {
   if (!model) return;
   if (!Number.isFinite(maxOutputTokens) || maxOutputTokens < MIN_OUTPUT_RESERVE || maxOutputTokens > CONTEXT_LENGTH_MAX) return;
-  discoveredMaxOutputs.set(model, maxOutputTokens);
+  discoveredMaxOutputs.set(discoveredKey(model, scope), maxOutputTokens);
 }
 
-export function getDiscoveredMaxOutput(model: string): number | undefined {
-  return discoveredMaxOutputs.get(model);
+export function getDiscoveredMaxOutput(model: string, scope?: string): number | undefined {
+  return discoveredMaxOutputs.get(discoveredKey(model, scope));
 }
 
-export function getTokenBudget(model: string, contextWindow?: number, maxOutputTokens?: number): TokenBudget {
+/**
+ * @param scope provider 身份（`ProviderConfig.id`）。两张发现缓存都按它分家（R3-20），
+ *   缺省即"没有身份"那一张表——两家 provider 同名模型不传身份就会互相串味。
+ */
+export function getTokenBudget(model: string, contextWindow?: number, maxOutputTokens?: number, scope?: string): TokenBudget {
   const userCap = maxOutputTokens && maxOutputTokens > 0 ? maxOutputTokens : undefined;
   // 表命中（精确优先，其次按 key 长度降序做前缀匹配，长 key 先命中：
   // "gpt-4o-mini" 要抢在 "gpt-4o" 前面）。表里现在**只有窗口**——输出上限不再按模型名猜。
@@ -269,14 +285,14 @@ export function getTokenBudget(model: string, contextWindow?: number, maxOutputT
   // 输出侧的两个来源：用户填的，和厂商在那句 400 里自己报的。两个都是天花板，**取更小的那个**
   // （过去写成"用户优先"，于是学到 2048 之后重试那一发照样按用户填的 4096 要，白撞一次）。
   // 两样都没有就是"不设上限"：只被上下文窗口钳，见 `resolveOutputReserve`。
-  const caps = [userCap, discoveredMaxOutputs.get(model)].filter((n): n is number => !!n && n > 0);
+  const caps = [userCap, discoveredMaxOutputs.get(discoveredKey(model, scope))].filter((n): n is number => !!n && n > 0);
   const knownOutput = caps.length ? Math.min(...caps) : undefined;
   // 上下文窗口的优先级：用户填的 > 服务端自报的（400 自愈缓存，仅会话内）> 表值 > 默认。
   // 四条来源在这里算完，最后一次性组装对象——过去四个 return 各拼一份字面量，
   // 新增字段极易漏带（`userMaxOutputTokens` 就是这么要求统一的）。
   const resolvedWindow = contextWindow && contextWindow > 0
     ? contextWindow
-    : discoveredContextWindows.get(model) ?? hit?.contextWindow ?? DEFAULT_BUDGET.contextWindow;
+    : discoveredContextWindows.get(discoveredKey(model, scope)) ?? hit?.contextWindow ?? DEFAULT_BUDGET.contextWindow;
   return { contextWindow: resolvedWindow, maxOutputTokens: knownOutput, userMaxOutputTokens: userCap };
 }
 

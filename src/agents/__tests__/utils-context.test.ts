@@ -398,6 +398,35 @@ describe("chatWithContextRetry — output_limit 自愈（学到上限就缩一�
     expect(getTokenBudget("learn-range-model").maxOutputTokens).toBe(3072);
   });
 
+  it("R3-20：同一模型名、两个 provider 身份，学到的东西不互相串（身份由 env.providerId 带下来）", async () => {
+    // 这一格钉的是**产品路径**：`chatWithContextRetry` 必须把 `env.providerId` 交给发现缓存。
+    // 只测 token-manager 那一层是不够的——夹具里少带一个字段，缓存照样会退回"只按模型名"的老口径，
+    // 单测仍然全绿，而线上两家同名 provider 依旧串味。
+    const envFor = (providerId: string) => ({
+      novel: makeNovel("n", "书"),
+      provider: { format: "openai", chat: vi.fn() },
+      budget: getTokenBudget("r320-shared-model", 128000, undefined, providerId),
+      modelName: "r320-shared-model",
+      providerId,
+    }) as never;
+
+    // A 家第一发撞上限、第二发成功 ⇒ 它学到 3072
+    let n = 0;
+    const attemptA = vi.fn(async () => {
+      n++;
+      if (n === 1) {
+        throw new APIError("输出超限 (400)。厂商原话：Invalid max_tokens value, the valid range of max_tokens is [1, 3072]", "output_limit");
+      }
+      return { content: "A 带回正文了", tokensUsed: { input: 1, output: 1, total: 2 } } as never;
+    });
+    const r = await chatWithContextRetry(envFor("r320-prov-A"), attemptA as never);
+    expect(r.content).toBe("A 带回正文了");
+
+    expect(getTokenBudget("r320-shared-model", undefined, undefined, "r320-prov-A").maxOutputTokens).toBe(3072);
+    // B 家同名模型一点没受影响——过去两张表只按模型名做键，这里就会读到 A 学来的 3072
+    expect(getTokenBudget("r320-shared-model", undefined, undefined, "r320-prov-B").maxOutputTokens).toBeUndefined();
+  });
+
   it("`is not less or equal to N` 那种措辞也认（longcat 实测形状）", async () => {
     const log: Array<{ maxOutputTokens?: number }> = [];
     const attempt = vi.fn(async (b: { maxOutputTokens?: number }) => {

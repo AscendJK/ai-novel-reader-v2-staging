@@ -30,7 +30,8 @@ export function getActiveProvider(): AIProvider {
 export function getProviderBudget(): { config: ProviderConfig | null; budget: TokenBudget; model: string } {
   const config = useAPIStore.getState().getActiveProvider() as ProviderConfig | null;
   const model = config?.model || "";
-  const budget = getTokenBudget(model, config?.contextWindow, config?.maxTokens);
+  // 第四参是 provider 身份（R3-20）：两张发现缓存按它分家，两家 provider 同名模型才不会互相串味
+  const budget = getTokenBudget(model, config?.contextWindow, config?.maxTokens, config?.id);
   return { config, budget, model };
 }
 
@@ -61,7 +62,7 @@ export async function prepareAgentContext(
   context: AgentContext,
   options?: { loadAllContent?: boolean }
 ): Promise<
-  | { success: true; novel: Novel; provider: AIProvider; budget: TokenBudget; modelName: string }
+  | { success: true; novel: Novel; provider: AIProvider; budget: TokenBudget; modelName: string; providerId: string }
   | { success: false; error: string }
 > {
   // 加载小说。调用方已预加载全量数据且 id 匹配时直接复用，
@@ -81,10 +82,10 @@ export async function prepareAgentContext(
     return { success: false, error: err instanceof Error ? err.message : "获取 API Provider 失败" };
   }
 
-  // 获取 Token 预算
-  const { budget, model } = getProviderBudget();
+  // 获取 Token 预算（连同 provider 身份——发现缓存要按它分家，R3-20）
+  const { config, budget, model } = getProviderBudget();
 
-  return { success: true, novel, provider, budget, modelName: model };
+  return { success: true, novel, provider, budget, modelName: model, providerId: config?.id ?? "" };
 }
 
 /**
@@ -252,9 +253,9 @@ export async function executeAgentTask(
  * 在 context_length 错误时自愈重试（最多重试一次）
  *
  * 流程：attempt 抛出的 context_length 错误 → 从错误信息提取真实上下文长度
- * → 写回发现缓存（keyed by modelName）→ 用新预算重新执行 attempt（重新裁剪、重建 prompt）
+ * → 写回发现缓存（键＝provider 身份 + 模型名，R3-20）→ 用新预算重新执行 attempt（重新裁剪、重建 prompt）
  *
- * @param env Agent 运行环境（含 modelName）
+ * @param env Agent 运行环境（含 modelName 与 providerId）
  * @param attempt 接收最新预算的执行函数；内部应根据 budget 重新裁剪 + 构建并返回 chat 响应
  * @returns 首次成功或重试成功的响应
  */
@@ -270,13 +271,13 @@ export async function chatWithContextRetry(
       const raw = err.originalBody || err.message || "";
       const real = extractContextLength(raw);
       if (real && real > 0) {
-        setDiscoveredContextWindow(env.modelName, real);
+        setDiscoveredContextWindow(env.modelName, real, env.providerId);
         // 只换上下文窗口：输出上限连同"这是不是用户亲手填的"一起原样带过去。
         // 直接 getTokenBudget(modelName) 会把它抹回表里的默认值，重试反而更容易截断；
         // 而把 `maxOutputTokens` 当作用户值回灌，会让重试那一发误以为"用户显式要过这么大"、
         // 从而顶掉任务默认预算（章节摘要从 1024 变 16384），比第一次要得更多。
         budget = {
-          ...getTokenBudget(env.modelName, undefined, env.budget.userMaxOutputTokens),
+          ...getTokenBudget(env.modelName, undefined, env.budget.userMaxOutputTokens, env.providerId),
           maxOutputTokens: env.budget.maxOutputTokens,
         };
         // 用新预算重试一次（重新裁剪 + 重建 prompt）
@@ -301,10 +302,10 @@ export async function chatWithContextRetry(
         console.warn("[budget] 算不出这一发实际要了多少（窗口过小），原样抛出厂商那句:", e instanceof Error ? e.message : e);
       }
       if (learned && learned < asked) {
-        setDiscoveredMaxOutput(env.modelName, learned);
+        setDiscoveredMaxOutput(env.modelName, learned, env.providerId);
         // 重算而不是手改：`用户填的 与 刚学到的 取更小` 这一折只有 `getTokenBudget` 一个出处，
         // 在这里再 `Math.min` 一遍是重复计算（N8 那把刀摘掉它 0 红）。
-        budget = getTokenBudget(env.modelName, budget.contextWindow, budget.userMaxOutputTokens);
+        budget = getTokenBudget(env.modelName, budget.contextWindow, budget.userMaxOutputTokens, env.providerId);
         return await attempt(budget);
       }
     }

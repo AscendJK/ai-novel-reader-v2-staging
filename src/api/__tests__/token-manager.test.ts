@@ -37,7 +37,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { estimateTokens, getTokenBudget, canFitInContext, truncateToFit, extractContextLength, extractMaxOutputTokens, setDiscoveredContextWindow, setDiscoveredMaxOutput, getDiscoveredMaxOutput, computeAvailableInput, MIN_OUTPUT_RESERVE } from "../token-manager";
+import { estimateTokens, getTokenBudget, canFitInContext, truncateToFit, extractContextLength, extractMaxOutputTokens, setDiscoveredContextWindow, getDiscoveredContextWindow, setDiscoveredMaxOutput, getDiscoveredMaxOutput, computeAvailableInput, MIN_OUTPUT_RESERVE } from "../token-manager";
 
 describe("estimateTokens", () => {
   it("应该估算中文文本的 token 数", () => {
@@ -344,5 +344,35 @@ describe("truncateToFit", () => {
   it("应该处理空字符串", () => {
     const result = truncateToFit("", "gpt-4o", 1000);
     expect(result).toBe("");
+  });
+});
+
+describe("R3-20：发现缓存按 provider 分家（两家同名模型不互相串味）", () => {
+  /**
+   * 病根：`discoveredContextWindows` / `discoveredMaxOutputs` 只按模型名做键。两家 provider 都叫
+   * `gpt-4o` 时，先撞 400 的那家把窗口（或输出上限）压低，另一家跟着被过度截断——缓存是模块级、
+   * 会话内不过期，所以一旦串味就一直错到刷新页面。
+   * 修法：键里带上 provider 身份（第四参 `scope`，产品侧传 `ProviderConfig.id`）；不传 scope 的
+   * 调用点维持老口径（"没有身份"＝同一张表），免得测试与旧调用面一起红。
+   * 每格各用独占的模型名与 scope：这两张表是模块级 Map，共用键会让用例互相串。
+   */
+  it("窗口：A 家学到 8192 之后，B 家同名模型仍按表里的窗口算", () => {
+    setDiscoveredContextWindow("r320-model", 8192, "r320-provider-A");
+    expect(getDiscoveredContextWindow("r320-model", "r320-provider-A")).toBe(8192);
+    expect(getDiscoveredContextWindow("r320-model", "r320-provider-B")).toBeUndefined();
+    expect(getTokenBudget("r320-model", undefined, undefined, "r320-provider-B").contextWindow).toBe(128000);
+    expect(getTokenBudget("r320-model", undefined, undefined, "r320-provider-A").contextWindow).toBe(8192);
+  });
+
+  it("输出上限：A 家学到 3072 不压 B 家", () => {
+    setDiscoveredMaxOutput("r320-out", 3072, "r320-provider-A");
+    expect(getTokenBudget("r320-out", undefined, undefined, "r320-provider-A").maxOutputTokens).toBe(3072);
+    expect(getTokenBudget("r320-out", undefined, undefined, "r320-provider-B").maxOutputTokens).toBeUndefined();
+  });
+
+  it("不给 scope 时维持老口径（没有身份＝同一张表）", () => {
+    setDiscoveredMaxOutput("r320-legacy", 4096);
+    expect(getDiscoveredMaxOutput("r320-legacy")).toBe(4096);
+    expect(getTokenBudget("r320-legacy").maxOutputTokens).toBe(4096);
   });
 });
