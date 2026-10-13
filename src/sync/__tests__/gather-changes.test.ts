@@ -10,7 +10,7 @@
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { gatherChanges, type GatherResult } from "../sync-bridge";
-import { setCurrentUser, deleteUserDB, getUserDB } from "@/db/database";
+import { setCurrentUser, deleteUserDB, getUserDB, sharedDB } from "@/db/database";
 
 const USER = "cursor-tester";
 const BATCH = 50;
@@ -58,6 +58,35 @@ beforeEach(async () => {
 afterEach(async () => {
   await deleteUserDB(USER).catch(() => {});
   localStorage.removeItem("sync-username");
+});
+
+/**
+ * R3-10（第三轮对抗式复审，P2）：推设置时遍历的是**整张 `sharedDB.settings`**（只滤敏感键与
+ * character-graph），不按用户分。同一台浏览器住着两个本机用户时，A 的一推会把 B 的非敏感设置
+ * 送到 A 的后端账号上，落库侧还会长成 `key:B:A` 这种没人读的键。
+ */
+describe("推设置只带自己那一份（R3-10）", () => {
+  it("别人名下的设置不许跟着这一趟上到我的后端账号", async () => {
+    try {
+      localStorage.setItem("novel-reader-local-users", JSON.stringify([USER, "bystander"]));
+      await sharedDB.settings.bulkPut([
+        { key: "theme", value: "dark" },
+        { key: `reading-theme:${USER}`, value: "sepia" },
+        { key: "reading-theme:bystander", value: "别人的口味" },
+        { key: `api-providers:${USER}`, value: [{ apiKey: "sk-绝不外流" }] },
+      ]);
+
+      const r = await gatherChanges(0);
+      const s = r.data.settings ?? {};
+      expect(s["theme"], "不带用户后缀的照旧要推").toBe("dark");
+      expect(s[`reading-theme:${USER}`], "我自己那一份照旧要推").toBe("sepia");
+      expect(s["reading-theme:bystander"], "别人的那一份不许上到我的账号").toBeUndefined();
+      expect(s[`api-providers:${USER}`], "钥匙那条老规矩还在").toBeUndefined();
+    } finally {
+      await sharedDB.settings.clear();
+      localStorage.removeItem("novel-reader-local-users");
+    }
+  });
 });
 
 describe("gatherChanges 分批游标不变量", () => {

@@ -4,7 +4,8 @@ import type { Collection, Table } from "dexie";
 import { sharedDB, getUserDB } from "@/db/database";
 import { useAPIStore } from "@/stores/api-store";
 import { useNovelStore } from "@/stores/novel-store";
-import { userKey, isSensitiveSettingKey } from "@/lib/user-utils";
+import { userKeyFor, getCurrentUsername, isSensitiveSettingKey } from "@/lib/user-utils";
+import { getLocalUsers } from "@/db/repositories";
 import { showToast } from "@/lib/toast-store";
 
 // 每批同步的最大记录数
@@ -83,14 +84,21 @@ export async function gatherChanges(
     console.log(`[sync] graphs batch: ${graphs.length}+ (可能还有更多)`);
   }
 
+  // 身份在这一刻钉住（R3-8）：这一趟读的进度键、下面给它加前缀的设置，都按同一个身份算
+  const username = getCurrentUsername();
+
   // Gather settings (RAG) — never sync API keys, character graphs moved to UserDB
   const settings: Record<string, unknown> = {};
   try {
+    // 本机可能住着好几个账号：别人的那一份设置**不许**跟着这一趟上到"我"的后端账号上，
+    // 那既把 B 的设置塞进 A 的名下，落库侧还会长成 `key:B:A` 这种没人读的键（R3-10）。
+    const otherUsers = getLocalUsers().filter((u) => u !== username);
     const allSettings = await sharedDB.settings.toArray();
     for (const s of allSettings) {
       if (isSensitiveSettingKey(s.key)) continue;
       // character-graph 已迁移到 UserDB.graphs，不再通过 settings 同步
       if (s.key.startsWith("character-graph:")) continue;
+      if (otherUsers.some((u) => s.key.endsWith(`:${u}`))) continue;
       settings[s.key] = s.value;
     }
   } catch (e) { console.warn("[sync] 读取 settings 失败:", e); }
@@ -99,8 +107,8 @@ export async function gatherChanges(
   let readingPositions = {};
   let lastOpened = {};
   try {
-    readingPositions = JSON.parse(localStorage.getItem(userKey("novel-reader-positions")) || "{}");
-    lastOpened = JSON.parse(localStorage.getItem(userKey("novel-reader-last-opened")) || "{}");
+    readingPositions = JSON.parse(localStorage.getItem(userKeyFor("novel-reader-positions", username)) || "{}");
+    lastOpened = JSON.parse(localStorage.getItem(userKeyFor("novel-reader-last-opened", username)) || "{}");
   } catch (e) { console.warn("[sync] 读取阅读进度失败:", e); }
 
   // 调试日志
@@ -144,6 +152,9 @@ export async function gatherChanges(
 
 /** Apply server data to local storage (after sync pull) */
 export async function applyServerData(data: SyncData): Promise<void> {
+  // 与上面几张表用的 `udb` 同一个身份（R3-8）：设置键的前缀与进度键的读数都按入口这一刻算，
+  // 否则这一趟落在半路、别的标签页换了身份时，上一位的设置前缀与进度键会写进下一位的命名空间
+  const username = getCurrentUsername();
   const udb = getUserDB();
   /**
    * 哪几张表**没落住**（#363 审查 R2-2）。
@@ -213,7 +224,6 @@ export async function applyServerData(data: SyncData): Promise<void> {
 
   // Settings (shared database) — prefix with username for isolation
   if (data.settings) {
-    const username = localStorage.getItem("sync-username");
     const incoming = Object.entries(data.settings).filter(([, v]) => v !== null && v !== undefined);
     // 服务器也不许往这台机器写 API 配置：钥匙与"请求发去哪"只能由用户自己在界面上填。
     // 正常后端不会下发（它那两份 SENSITIVE_PREFIXES 从不入库），走到这一步说明那头
@@ -241,11 +251,11 @@ export async function applyServerData(data: SyncData): Promise<void> {
     } catch { /* ok */ }
   }
 
-  // Progress (per-user localStorage)
+  // Progress (per-user localStorage)——键按入口钉住的身份算（R3-8）
   if (data.progress) {
     try {
       if (data.progress.readingPositions) {
-        const existing = JSON.parse(localStorage.getItem(userKey("novel-reader-positions")) || "{}");
+        const existing = JSON.parse(localStorage.getItem(userKeyFor("novel-reader-positions", username)) || "{}");
         const merged = { ...existing };
         for (const [novelId, serverPos] of Object.entries(data.progress.readingPositions)) {
           const existingPos = existing[novelId];
@@ -254,7 +264,7 @@ export async function applyServerData(data: SyncData): Promise<void> {
             merged[novelId] = { ...existingPos, ...serverPos };
           }
         }
-        localStorage.setItem(userKey("novel-reader-positions"), JSON.stringify(merged));
+        localStorage.setItem(userKeyFor("novel-reader-positions", username), JSON.stringify(merged));
         // 修复：服务器进度写入 localStorage 后，立即同步到 store，避免后续
         // setCurrentNovel/saveReadingPosition 因 store 无进度而回落第一章 0
         try {
@@ -264,8 +274,8 @@ export async function applyServerData(data: SyncData): Promise<void> {
         }
       }
       if (data.progress.lastOpened) {
-        const existing = JSON.parse(localStorage.getItem(userKey("novel-reader-last-opened")) || "{}");
-        localStorage.setItem(userKey("novel-reader-last-opened"),
+        const existing = JSON.parse(localStorage.getItem(userKeyFor("novel-reader-last-opened", username)) || "{}");
+        localStorage.setItem(userKeyFor("novel-reader-last-opened", username),
           JSON.stringify({ ...existing, ...data.progress.lastOpened }));
       }
     } catch (e) { console.warn("[sync] 应用阅读进度失败:", e); }

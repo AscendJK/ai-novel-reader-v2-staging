@@ -858,6 +858,16 @@ export function BookSelect() {
       console.warn("[BookSelect] 读不出这一本的内容指纹（不影响删除）:", err);
     }
     if (!hash && /^[0-9a-f]{64}$/.test(novelId)) hash = novelId;
+    // #363 审查 R2-1：本机那份到底删掉没有**必须看返回值**——旧形状里 `deleteNovel` 把异常吞掉，
+    // 于是事务失败时卡片照样消失、回执照样说"摘掉 N 格"，而库里那几行还在（刷新后又回来）。
+    const localOk = await deleteNovel(novelId);
+    if (!localOk) {
+      setNotice(`本机这份没删掉：《${title}》还在书架上（这台机器的浏览器存储拒绝了这次写入——无痕模式或空间不足时常见）。再试一次；要是还不行，换个窗口或先清出一点空间。`);
+      return;
+    }
+    // ⚠ 对账号说话的两件事（记账 ＋ 后端 `leave`）必须排在 `localOk` 之后（R3-7）：
+    // 排在前面的旧形状里，本机这一份没删掉就直接 return，可后端名单已经划掉、待办账也留了行——
+    // 用户看到"还在书架上"，实际账号级已经退了这本，下一趟同步照着账把云上那五格摘掉。中止不是中止。
     // 两半句先记账再说（`pending-leave.ts`：说完的划掉、没说完的留着下次同步再说，两半都说完整行才消失）。
     // 云开关没开时不记云上那半句——此刻这台没有替这个账号决定「云上那五格不要了」的授权。
     enqueuePendingLeave(novelId, cloudCfg?.enabled === true ? hash : "");
@@ -872,13 +882,6 @@ export function BookSelect() {
       .catch((err) => {
         console.warn("[BookSelect] leave novel failed，已加入补发队列:", err);
       });
-    // #363 审查 R2-1：本机那份到底删掉没有**必须看返回值**——旧形状里 `deleteNovel` 把异常吞掉，
-    // 于是事务失败时卡片照样消失、回执照样说"摘掉 N 格"，而库里那几行还在（刷新后又回来）。
-    const localOk = await deleteNovel(novelId);
-    if (!localOk) {
-      setNotice(`本机这份没删掉：《${title}》还在书架上（这台机器的浏览器存储拒绝了这次写入——无痕模式或空间不足时常见）。再试一次；要是还不行，换个窗口或先清出一点空间。`);
-      return;
-    }
     // 云上那半句：当场打一发，**按那一枚指纹**（㊁ 不按书架——「这台没有」永远不等于「这个人不要」）。
     // `retreatCloudBook` 自己不许抛：五类各走各的，红了收进 summary。它是删除的尾巴，
     // 送不到就留在待办账上，下一次同步由 `replayRetreats` 替这台把话说完。

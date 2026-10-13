@@ -139,6 +139,9 @@ beforeEach(() => {
   useBuildStore.setState({ builds: new Map() });
   vi.mocked(loadAllNovelMeta).mockReset().mockResolvedValue([]);
   vi.mocked(deleteNovel).mockClear();
+  // 待办账那两只也要逐条清干净：上一支用例打过一次，漏清会把"这一支压根没记账"读成"记了"
+  vi.mocked(enqueuePendingLeave).mockReset();
+  vi.mocked(clearPendingLeave).mockReset();
   vi.mocked(ensureModelReady).mockReset().mockResolvedValue(true);
   const dlResult = { cacheKey: `n1-${ENGINE}`, chunkCount: 3, dim: 512 };
   vi.mocked(buildAndPollRAGIndex).mockReset().mockResolvedValue(dlResult);
@@ -353,7 +356,11 @@ describe("BookSelect：删除与 join 那两步", () => {
   it("本机那份没删掉（事务失败）⇒ 卡片不许消失，而且要给一句实话", async () => {
     vi.mocked(loadAllNovelMeta).mockResolvedValue([meta({ id: "n1", title: "洛阳旧事" })]);
     vi.mocked(deleteNovel).mockResolvedValue(false); // 新契约：false＝本机那行没删掉
-    vi.mocked(apiFetch).mockImplementation(async () => ({ ok: false, status: 404, json: async () => ({}) }) as unknown as Response);
+    const urls: string[] = [];
+    vi.mocked(apiFetch).mockImplementation(async (url) => {
+      urls.push(String(url));
+      return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+    });
     render(<BookSelect />);
     await screen.findByText("《洛阳旧事》");
     vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -365,6 +372,11 @@ describe("BookSelect：删除与 join 那两步", () => {
     expect(screen.queryByText("《洛阳旧事》"), "本机那行还在，卡片就不许消失").not.toBeNull();
     const notice = document.querySelector("[data-notice]")?.textContent ?? "";
     expect(notice, "没删掉就要说没删掉，不许沉默、也不许说摘了几格").toContain("没删掉");
+    // R3-7：本机这一份都没删掉＝这趟不算数，**对账号说话的两件事一件都不许发出去**。
+    // 旧形状里这两步排在上面那道 return 之前：用户看到"还在书架上"，而后端名单已经划掉、
+    // 待办账也留了行，下一趟同步照着账把云上那五格摘掉——中止不是中止。
+    expect(urls.some((u) => u.includes("/leave")), "本机没删掉却替账号把后端名单划掉了").toBe(false);
+    expect(enqueuePendingLeave, "本机没删掉却留下了待办账").not.toHaveBeenCalled();
   });
 
   it("章节没取回来就不许把书挂上书架（半截 join 比不响应更糟）", async () => {

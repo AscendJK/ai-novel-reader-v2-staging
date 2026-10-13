@@ -121,6 +121,9 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       const serverNovelIds = new Set(list.map((n) => n.id));
 
       const safeGetDB = () => {
+        // 身份换过（别的标签页登了别人）⇒ 这一趟整个作废（R3-9）：下面每落到一处都要重新取库，
+        // 不夹这道闸的话，在飞的那一圈会把**上一位的书**写进新用户的库与书架。
+        if (localStorage.getItem("sync-username") !== username) return null;
         try {
           const db = getUserDB();
           if (!db.isOpen()) return null;
