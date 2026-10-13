@@ -176,6 +176,28 @@ try {
   const stillAlive = await push("bob", "c-bob-1", bobToken, null);
   check("bob 的会话在两次推送之后仍然可用", stillAlive.status === 200, `status=${stillAlive.status}`);
 
+  // ── 跨设备比戳：水位是**推的那台**的墙钟，而服务端存的是**写的那台**的钟（R3-3）──
+  // 症状：A 的钟比 B 快 ⇒ A 推完把水位写成"A 的现在"，B 那些戳着"B 的现在"的记录被
+  // `updated_at > since` 永远滤掉，两边都只看到成功。这里用"两小时前写的记录"当慢钟设备，
+  // 拿"此刻"当水位去拉——收得到才算这条腿对称（云上那条腿早就有 24h 离谱钟闸）。
+  const bookId = "b".repeat(64);
+  const up = await api("POST", "/api/novels", {
+    novel: { id: bookId, title: "跨设备比戳台架", chapterCount: 1 },
+    chapters: [{ id: `${bookId}-ch0`, index: 0, title: "第一章", content: "正文", startOffset: 0, endOffset: 2 }],
+  }, bobToken);
+  check("前置条件：台架那本书传上去了（摘要要挂在一本真实存在的书上）", up.status === 200,
+    `status=${up.status} novelId=${up.json?.novelId}`);
+  const SLOW_CLOCK_ROW = "slow-clock-row-1";
+  const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+  const slow = await push("bob", "c-bob-1", bobToken, {
+    summaries: [{ id: SLOW_CLOCK_ROW, novelId: bookId, chapterId: `${bookId}-ch0`, chapterTitle: "第一章", content: "慢钟那台写的", type: "chapter", updatedAt: twoHoursAgo }],
+  });
+  check("前置条件：慢钟那条推上去了", slow.status === 200, `status=${slow.status}`);
+  const pulledNow = await push("bob", "c-bob-1", bobToken, null, Date.now());
+  const gotBack = (pulledNow.json?.data?.summaries ?? []).find((s) => s.id === SLOW_CLOCK_ROW);
+  check("拿本机\"现在\"当水位拉，慢钟设备两小时前写的那条也要收得到（不许按本机钟把它滤掉）",
+    !!gotBack, `拿回来的摘要条数=${(pulledNow.json?.data?.summaries ?? []).length}`);
+
   // ── 入参守卫：这几条一旦被"顺手放宽"，症状是静默少校验而不是立刻报错 ──
   const hbNoClient = await heartbeat("bob", undefined, bobToken);
   check("heartbeat 少带 clientId 时 400", hbNoClient.status === 400, `status=${hbNoClient.status}`);

@@ -511,14 +511,23 @@ export function setSetting(username, key, value) {
 
 // ── Sync: gather all user data for push (return camelCase for client) ──
 
+/**
+ * 跨设备比戳的容差（R3-3）。`since` 是**推的那台**的墙钟，而 `updated_at` 存的是**写的那台**的钟——
+ * 两台差一点，慢钟那台的记录就会被 `updated_at > since` 永远滤掉，两侧却都只看到成功。
+ * 这里把下界按 24 小时放宽：最多把一天内的行重发一遍，合并在客户端是 LWW 幂等的，代价只是带宽。
+ * 云上那条腿早就有同职的 24h 离谱钟闸（`effectiveProgressTime`），后端这条腿一直缺。
+ */
+const SYNC_SINCE_SKEW_MS = 24 * 60 * 60 * 1000;
 export function gatherSyncData(username, since = 0) {
+  // 只在"增量"这一支放宽（`since > 0` 仍是增量与全量的分界），比较时用放宽后的下界
+  const floor = since > 0 ? Math.max(0, since - SYNC_SINCE_SKEW_MS) : 0;
   const summaries = since > 0
     ? db.prepare(`
         SELECT id, novel_id AS "novelId", chapter_id AS "chapterId", chapter_title AS "chapterTitle",
                username, content, tokens_used AS "tokensUsed", created_at AS "createdAt", updated_at AS "updatedAt", type,
                deleted, used_fallback AS "usedFallback", truncated
         FROM summaries WHERE username = ? AND updated_at > ?
-      `).all(username, since)
+      `).all(username, floor)
     : db.prepare(`
         SELECT id, novel_id AS "novelId", chapter_id AS "chapterId", chapter_title AS "chapterTitle",
                username, content, tokens_used AS "tokensUsed", created_at AS "createdAt", updated_at AS "updatedAt", type,
@@ -531,7 +540,7 @@ export function gatherSyncData(username, since = 0) {
         SELECT id, novel_id AS "novelId", chapter_id AS "chapterId", chapter_title AS "chapterTitle",
                username, content, source, source_label AS "sourceLabel", created_at AS "createdAt", updated_at AS "updatedAt", deleted
         FROM notes WHERE username = ? AND updated_at > ?
-      `).all(username, since)
+      `).all(username, floor)
     : db.prepare(`
         SELECT id, novel_id AS "novelId", chapter_id AS "chapterId", chapter_title AS "chapterTitle",
                username, content, source, source_label AS "sourceLabel", created_at AS "createdAt", updated_at AS "updatedAt", deleted
@@ -542,7 +551,7 @@ export function gatherSyncData(username, since = 0) {
     ? db.prepare(`
         SELECT id, novel_id AS "novelId", username, data, created_at AS "createdAt", updated_at AS "updatedAt", deleted
         FROM maps WHERE username = ? AND updated_at > ?
-      `).all(username, since)
+      `).all(username, floor)
     : db.prepare(`
         SELECT id, novel_id AS "novelId", username, data, created_at AS "createdAt", updated_at AS "updatedAt", deleted
         FROM maps WHERE username = ? AND (deleted IS NULL OR deleted = 0)
@@ -552,7 +561,7 @@ export function gatherSyncData(username, since = 0) {
     ? db.prepare(`
         SELECT id, novel_id AS "novelId", username, data, created_at AS "createdAt", updated_at AS "updatedAt", deleted
         FROM graphs WHERE username = ? AND updated_at > ?
-      `).all(username, since)
+      `).all(username, floor)
     : db.prepare(`
         SELECT id, novel_id AS "novelId", username, data, created_at AS "createdAt", updated_at AS "updatedAt", deleted
         FROM graphs WHERE username = ? AND (deleted IS NULL OR deleted = 0)
