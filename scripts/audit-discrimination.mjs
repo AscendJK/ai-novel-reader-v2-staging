@@ -242,6 +242,9 @@ for (const [i, file] of changed.entries()) {
 }
 
 console.log(`\n明细：${report}`);
-const naked = rows.filter((r) => r.status === "★ 无保护");
+// 用 `startsWith`：这一列有**两种**写法——"★ 无保护（既无探针映射，也无测试可达）"（上面那个 `continue` 支）
+// 与 "★ 无保护"（跑完判据 0 红那一支）。原先这里是 `=== "★ 无保护"`，于是底部这行**永远报 0**，
+// 而头顶那张逐文件清单里明明列着裸奔的文件（10-13 实测：exact=0 / startsWith=2）。
+const naked = rows.filter((r) => r.status.startsWith("★ 无保护"));
 console.log(`\n无保护文件 ${naked.length} / ${rows.length}：`);
-for (const n of naked) console.log(`  ${n.file}`);
+for (const n of naked) console.log(`  ${n.file} — ${n.status}`);
