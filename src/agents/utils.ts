@@ -292,7 +292,14 @@ export async function chatWithContextRetry(
       const learned = extractMaxOutputTokens(raw);
       // 这一发实际要了多少：与 `resolveOutputReserve` 同一算法，只是把"任务预设"换成"无穷大"，
       // 于是取到的就是"用户填的/学到的"与"窗口允许"里更小的那个。
-      const asked = resolveOutputReserve(budget, Number.MAX_SAFE_INTEGER);
+      // 它**可能自己抛**（窗口小到连输出预留都放不下，R3-23）：那一刻我们还没学到任何东西，
+      // 让这发抛异常等于把厂商那句"你要得太多了"换成一句我们算不出来的闲话——原样抛回去吧。
+      let asked = 0;
+      try {
+        asked = resolveOutputReserve(budget, Number.MAX_SAFE_INTEGER);
+      } catch (e) {
+        console.warn("[budget] 算不出这一发实际要了多少（窗口过小），原样抛出厂商那句:", e instanceof Error ? e.message : e);
+      }
       if (learned && learned < asked) {
         setDiscoveredMaxOutput(env.modelName, learned);
         // 重算而不是手改：`用户填的 与 刚学到的 取更小` 这一折只有 `getTokenBudget` 一个出处，
