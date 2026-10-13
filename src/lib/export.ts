@@ -107,6 +107,8 @@ export async function importFromJSON(file: File): Promise<{
   novels: number; chapters: number; summaries: number; notes: number; maps: number; graphs: number;
   /** 被丢掉的 API 配置条数（备份/同步都不许携带钥匙，界面要据此提示用户重填） */
   ignoredSettings: number;
+  /** 主数据已落地、但设置没能写进库的条数（配额满等）——界面要说实话，别整趟报"导入失败" */
+  failedSettings: number;
 }> {
   const udb = getUserDB();
   const text = await file.text();
@@ -139,9 +141,16 @@ export async function importFromJSON(file: File): Promise<{
   // 旧备份里躺着的是导入那一刻现造的随机 UUID，硬灌进来会变成"书在书架上、笔记挂在另一本上"的孤儿行——
   // 那种半吞半吐比直接拒更坏，所以这里整包拒，且**在校验阶段就拒**（下面那一发事务还没开，一个字节都没动）。
   // 单本导出那份（`novel` 单数）也查：它的章节引用的是同一个 id。
+  // 子表的 `novelId` 一起查（R3-14）：只查书名行的话，"novels 新、子表还引用旧 UUID"的
+  // 混合备份能过闸，写进库就是一堆 novelId 指向不存在书名行的孤儿行——同样那种半吞半吐。
+  const childRows = [
+    ...(data.chapters ?? []), ...(data.summaries ?? []), ...(data.notes ?? []),
+    ...(data.maps ?? []), ...(data.graphs ?? []),
+  ];
   const legacy = [
     ...(data.novels ?? []).map((n) => String(n.id ?? "")),
     ...(data.novel ? [String((data.novel as { id?: unknown }).id ?? "")] : []),
+    ...childRows.map((r) => String(r.novelId ?? "")),
   ].filter((id) => !/^[0-9a-f]{64}$/.test(id));
   if (legacy.length > 0) {
     throw new Error(
@@ -196,11 +205,19 @@ export async function importFromJSON(file: File): Promise<{
   // Settings go to shared DB —— 但 API 配置不许进来：一份别人给的备份就能往这台机器
   // 灌一把 Key 加 baseUrl，之后所有 AI 请求的去向由给文件的人说了算。丢弃要数得出来，
   // 不许静默（用户会以为"恢复了却找不到自己的服务商"是这功能坏了）。
+  // 这一手在六表事务之外，而上面那几本书**已经落地了**：任一 put 抛出去，整趟会以异常收场、
+  // 界面报"导入失败"，用户以为白导一遍转头再来——回执与事实相反（R3-11）。逐条兜住、数出条数。
   let ignoredSettings = 0;
+  let failedSettings = 0;
   if (data.settings?.length) {
     for (const s of data.settings) {
       if (isSensitiveSettingKey(s.key)) { ignoredSettings++; continue; }
-      await sharedDB.settings.put(s);
+      try {
+        await sharedDB.settings.put(s);
+      } catch (e) {
+        failedSettings++;
+        console.warn(`[import] 设置写入失败（主数据已导入）: ${s.key}`, e);
+      }
     }
     if (ignoredSettings > 0) {
       console.warn(`[import] 已忽略 ${ignoredSettings} 条 API 配置（钥匙只由本机自己填，备份与同步都不携带）`);
@@ -225,5 +242,5 @@ export async function importFromJSON(file: File): Promise<{
     } catch { /* 配额满时忽略，不影响主数据 */ }
   }
 
-  return { novels: novelCount, chapters: chapterCount, summaries: summaryCount, notes: noteCount, maps: mapCount, graphs: graphCount, ignoredSettings };
+  return { novels: novelCount, chapters: chapterCount, summaries: summaryCount, notes: noteCount, maps: mapCount, graphs: graphCount, ignoredSettings, failedSettings };
 }

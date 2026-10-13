@@ -6,11 +6,12 @@ import type { ChapterRecord, MapRecord, GraphRecord } from "./database";
 import { useRAGStore } from "@/stores/rag-store";
 import { clearCache } from "@/rag/index";
 import { withQuotaRetry } from "@/lib/quota-guard";
-import { userKey } from "@/lib/user-utils";
+import { userKey, userKeyFor, getCurrentUsername } from "@/lib/user-utils";
 // 期末③甲之后口味也是按人一把键，删用户那一趟要按名带走（名单见 `deleteUserData` 第 5 步）
 import { prefsUserKeys } from "@/lib/prefs";
 // 只拿云端水位那一格（`cloud/marks.ts` 不 import 库，起不成循环依赖）
 import { cloudCellMarks, CLOUD_CELL_MARK_KEY, dropCellMarks } from "@/cloud/marks";
+import { PENDING_LEAVE_KEY } from "@/sync/pending-leave";
 import type { GraphData } from "@/hooks/useSummarizer";
 
 export type { MapRecord, GraphRecord };
@@ -345,6 +346,9 @@ async function findOtherLocalUserKeepingNovel(novelId: string): Promise<string |
  * "摘掉 N 格"，而库里那几行一条没少（刷新后又回来）。**要说"删掉了"必须先拿到 `true`。**
  */
 export async function deleteNovel(novelId: string): Promise<boolean> {
+  // 入口就把"这本属于谁"钉住（R3-13）：库按这个身份取，下面顺手清 localStorage 的那几把键
+  // 也按这个身份算。否则删除途中另一标签页换了身份，会变成"删甲的库、却去清乙的进度键"。
+  const user = getCurrentUsername();
   const udb = getUserDB();
   try {
     // Dexie TS 重载最多支持 4 表参数，运行时支持更多，用类型断言绕过
@@ -383,15 +387,15 @@ export async function deleteNovel(novelId: string): Promise<boolean> {
     }
 
     try {
-      const user = localStorage.getItem("sync-username");
-      const posKey = user ? `novel-reader-positions:${user}` : "novel-reader-positions";
+      // `user` 是入口钉住的那一个（R3-13），不在这里重读 sync-username
+      const posKey = userKeyFor("novel-reader-positions", user);
       const stored = localStorage.getItem(posKey);
       if (stored) {
         const positions = JSON.parse(stored);
         delete positions[novelId];
         localStorage.setItem(posKey, JSON.stringify(positions));
       }
-      const openedKey = user ? `novel-reader-last-opened:${user}` : "novel-reader-last-opened";
+      const openedKey = userKeyFor("novel-reader-last-opened", user);
       const opened = localStorage.getItem(openedKey);
       if (opened) {
         const map = JSON.parse(opened);
@@ -400,7 +404,7 @@ export async function deleteNovel(novelId: string): Promise<boolean> {
       }
       // 清理 TTS 朗读断点（若指向被删小说）：隔离键（当前用户）+ 历史版本全局键
       try {
-        for (const key of [userKey("novel-reader-tts-position"), "novel-reader-tts-position"]) {
+        for (const key of [userKeyFor("novel-reader-tts-position", user), "novel-reader-tts-position"]) {
           const ttsPosRaw = localStorage.getItem(key);
           if (!ttsPosRaw) continue;
           const ttsPos = JSON.parse(ttsPosRaw);
@@ -913,6 +917,9 @@ export async function deleteUserData(username: string) {
     `novel-reader-last-push-time:${username}`, // GC 同步水位（sync-client 写入）
     `${CLOUD_CELL_MARK_KEY}:${username}`, // 二期云端水位（cloud/marks.ts 写入）——留着＝下一个人拿上一台的账判"已上云"
     `novel-reader-tts-position:${username}`, // TTS 朗读断点（按用户隔离）
+    // 退书待办账（`src/sync/pending-leave.ts` 写入）：留着＝下一个用同名登录的人一同步就
+    // 替他这个账号把后端那六张表硬删（R3-12）。键名从那边导出，不在这里再抄一遍字面量
+    `${PENDING_LEAVE_KEY}:${username}`,
     // 期末③甲之后口味也是**按人一把键**（十二格＋本机那把钟＋被换掉那套的留手）：
     // 名单漏一格的后果与进度键漏掉一样——下一个用同名登录的人直接继承上一个的字号与朗读参数
     ...prefsUserKeys(username),

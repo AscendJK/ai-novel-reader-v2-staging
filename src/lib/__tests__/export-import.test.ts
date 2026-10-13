@@ -129,14 +129,15 @@ describe("备份导入：坏输入不许留下半成品库", () => {
     );
     // 整份返回形状钉死（toEqual 不是 matchObject）：新加一个计数字段时这里必须一起改，
     // 否则"界面拿不到那个字段"会静默通过
-    expect(counts).toEqual({ novels: 1, chapters: 1, summaries: 1, notes: 1, maps: 1, graphs: 1, ignoredSettings: 0 });
+    expect(counts).toEqual({ novels: 1, chapters: 1, summaries: 1, notes: 1, maps: 1, graphs: 1, ignoredSettings: 0, failedSettings: 0 });
     for (const [table, id] of [["summaries", "s1"], ["notes", "n1"], ["maps", "m1"], ["graphs", "g1"]] as const) {
       const row = await udb[table].get(id);
       expect(typeof row?.updatedAt, `${table} 的 updatedAt`).toBe("number");
     }
-    // 备份里已带 updatedAt 的不许被覆盖成"现在"（`novels: []` 是为了过"既没书也没章节"那道闸）
+    // 备份里已带 updatedAt 的不许被覆盖成"现在"（`novels: []` 是为了过"既没书也没章节"那道闸；
+    // 这里 `novelId` 用真指数字节——R3-14 之后子表的 novelId 也要过同一道身份闸）
     const stamp = 1_600_000_000_000;
-    await importFromJSON(jsonFile({ novels: [], maps: [{ id: "m2", novelId: "b1", updatedAt: stamp }] }));
+    await importFromJSON(jsonFile({ novels: [], maps: [{ id: "m2", novelId: hex64("b1"), updatedAt: stamp }] }));
     expect((await udb.maps.get("m2"))?.updatedAt).toBe(stamp);
   });
 
@@ -266,5 +267,71 @@ describe("单本导出的那一份能原样导入回来（R3-1）", () => {
     expect(r.novels, "回执说导入了几本小说").toBe(1);
     expect((await udb.novels.get(id))?.title, "那本书本身要回得来").toBe("被导出的那一本");
     expect(await udb.chapters.where("novelId").equals(id).count(), "章节要挂在这本书上").toBe(1);
+  });
+});
+
+/**
+ * R3-14（第三轮对抗式复审，P2）：旧身份那道闸**只查书的 id**，不查子表的 `novelId`。
+ *
+ * 于是"novels 那份是新身份（64 位指纹）、子表那份还引用旧随机 UUID"的混合备份能过闸，
+ * 写进库就是一堆 `novelId` 指向不存在书名行的孤儿行——正是口径丁要整包拒的那种半吞半吐。
+ */
+describe("备份导入：子表身份也查（R3-14）", () => {
+  const OLD = "0f1c9b37-4a2e-4c1d-9b7a-6f2f0d3e4a5b";
+
+  it("novels 新、子表旧 的混合备份照样整包拒，库里一个字节没动", async () => {
+    const id = hex64("d14");
+    await expect(importFromJSON(jsonFile({
+      novels: [{ id, title: "新身份的书" }],
+      chapters: [{ id: `${id}-ch0`, novelId: OLD, index: 0, title: "第一章", content: "正文" }],
+      notes: [{ id: "n-mix", novelId: OLD, chapterId: `${id}-ch0`, content: "笔记" }],
+    }))).rejects.toThrow(/旧身份/);
+    expect(await getUserDB().novels.count()).toBe(0);
+    expect(await getUserDB().chapters.count()).toBe(0);
+    expect(await getUserDB().notes.count()).toBe(0);
+  });
+
+  it("对照臂：子表也全是 64 位指纹的那份照旧进得来", async () => {
+    const id = hex64("d14b");
+    const r = await importFromJSON(jsonFile({
+      novels: [{ id, title: "书" }],
+      chapters: [{ id: `${id}-ch0`, novelId: id, index: 0, title: "第一章", content: "正文" }],
+      notes: [{ id: "n-ok", novelId: id, chapterId: `${id}-ch0`, content: "笔记" }],
+    }));
+    expect(r.chapters).toBe(1);
+    expect(r.notes).toBe(1);
+    expect(await getUserDB().notes.count()).toBe(1);
+  });
+});
+
+/**
+ * R3-11（第三轮对抗式复审，P2）：六表事务提交之后，写 `sharedDB.settings` 那一段**裸奔在事务外**
+ * 且没有 try/catch ⇒ 本机存储配额满时主数据已经落地，整趟却抛出去让界面说"导入失败"——
+ * 与那句"未改动任何数据"自相矛盾，用户会以为书架没变、转头再导一次。
+ */
+describe("备份导入：设置写不进去不算整趟失败（R3-11）", () => {
+  it("设置那条 put 抛（配额满）时：主数据已落地，回执如实数出失败条数", async () => {
+    const id = hex64("e11");
+    const spy = vi.spyOn(sharedDB.settings, "put").mockRejectedValue(new Error("QuotaExceededError"));
+    try {
+      const r = await importFromJSON(jsonFile({
+        novels: [{ id, title: "书" }],
+        settings: [{ key: "reading-theme", value: "dark" }],
+      }));
+      expect(r.novels, "主数据在设置之前就已经落地").toBe(1);
+      expect(r.failedSettings, "写失败的条数要数得出来").toBe(1);
+      expect((await getUserDB().novels.get(id))?.title).toBe("书");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("对照臂：设置写得进去时 failedSettings 是 0，且设置真的进库", async () => {
+    const r = await importFromJSON(jsonFile({
+      novels: [{ id: hex64("e11b"), title: "书" }],
+      settings: [{ key: "reading-theme", value: "dark" }],
+    }));
+    expect(r.failedSettings).toBe(0);
+    expect((await sharedDB.settings.get("reading-theme"))?.value).toBe("dark");
   });
 });

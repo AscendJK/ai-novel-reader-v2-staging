@@ -21,7 +21,8 @@
 import { apiFetch } from "@/lib/api-client";
 import { userKey } from "@/lib/user-utils";
 
-const PENDING_LEAVE_KEY = "novel-reader-pending-leave";
+/** 存进 localStorage 的基名（按用户加后缀，见 `userKey`）。导出给 `deleteUserData` 那份"要清哪些键"的名单共用，避免两处各写一个字面量 */
+export const PENDING_LEAVE_KEY = "novel-reader-pending-leave";
 
 /** 一行＝"这台退掉了这一本，还有哪半句没说完" */
 export interface PendingRetreat {

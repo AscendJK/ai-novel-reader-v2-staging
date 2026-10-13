@@ -33,7 +33,11 @@ export function ExportPanel() {
       const ignored = result.ignoredSettings > 0
         ? `；已忽略 ${result.ignoredSettings} 条 API 配置（备份不携带钥匙，请重新填写）`
         : "";
-      setImportResult(`导入成功：${result.novels} 本小说，${result.chapters} 个章节，${result.summaries} 条摘要，${result.notes} 条笔记，${result.maps} 张地图，${result.graphs} 份人物图谱${ignored}`);
+      // 书已经进库了，设置没写进去（本机存储空间不足）——不能整趟说"导入失败"，但也不能装作没发生
+      const failed = result.failedSettings > 0
+        ? `；另有 ${result.failedSettings} 条设置没能写入（本机存储空间不足，书与章节已导入、设置会保持原样）`
+        : "";
+      setImportResult(`导入成功：${result.novels} 本小说，${result.chapters} 个章节，${result.summaries} 条摘要，${result.notes} 条笔记，${result.maps} 张地图，${result.graphs} 份人物图谱${ignored}${failed}`);
       loadAllNovelMeta().then(setNovels);
     } catch (e) {
       setImportResult(`导入失败：${e instanceof Error ? e.message : "文件格式错误"}`);

@@ -79,3 +79,23 @@ describe("删用户时把那个人的口味键一起带走", () => {
     expect(localStorage.getItem("novel-reader-theme"), "设备那把是这台自己的，删谁都不该动").toBe("light");
   });
 });
+
+/**
+ * R3-12（第三轮对抗式复审，P2）：第 5 步那份名单里**独缺退书待办账**
+ * （`novel-reader-pending-leave:<user>`，由 `src/sync/pending-leave.ts` 写入）。
+ *
+ * 留着它的症状不是"多一行垃圾"：下一个**用同名登录**的人一同步，`flushPendingLeaves`
+ * 就会替他这个账号把后端那六张表硬删——上一任没说完的那句话，由下一位替他付账，且全程无人问。
+ */
+describe("删用户时把退书待办账一起带走（R3-12）", () => {
+  it("本人那本账清掉；旁观者那份原样留着（它记的是别人还没说出口的话）", async () => {
+    const row = (novelId: string) => JSON.stringify([{ novelId, contentHash: "", leaveSent: false, cloudSent: true }]);
+    localStorage.setItem(`novel-reader-pending-leave:${VICTIM}`, row("n1"));
+    localStorage.setItem(`novel-reader-pending-leave:${BYSTANDER}`, row("n2"));
+
+    await deleteUserData(VICTIM);
+
+    expect(localStorage.getItem(`novel-reader-pending-leave:${VICTIM}`), "留着＝下一位同名登录者替上一任退书").toBeNull();
+    expect(localStorage.getItem(`novel-reader-pending-leave:${BYSTANDER}`), "别人的待办账不许动").not.toBeNull();
+  });
+});
