@@ -74,6 +74,22 @@ const scanBtn = (page: Page) => page.locator("#cloud-scan");
 const pullBtn = (page: Page, hash = CLOUD_HASH) => page.locator(`[data-cloud-pull="${hash}"]`);
 
 /**
+ * 刷一次＝放一趟新的开机同步。**云端那一趟是异步的，落在界面渲染之后**，所以"等按钮出现就立刻查"
+ * 会查早——而且下一趟 `reload` 会把还在飞的那一发掐掉，于是三趟一起白等。
+ * 2026-10-14 在 Linux 上量到的就是这个形状：BC34／BC35 两条红，同一棵树在 Windows 上快得刚好落在
+ * 那个窗里，所以只有 Linux 露出来。给它一个上限，落地了就不再刷（上限内没落地才继续下一趟）。
+ */
+async function 等到<T>(读: () => Promise<T>, 要: T, 上限毫秒 = 30_000): Promise<T> {
+  const 起 = Date.now();
+  let 值 = await 读();
+  while (值 !== 要 && Date.now() - 起 < 上限毫秒) {
+    await new Promise((r) => setTimeout(r, 500));
+    值 = await 读();
+  }
+  return 值;
+}
+
+/**
  * 一期＝进度之后，一颗「读取云端书库」出去的是**两发** GET：列目录（`cloud_books`）＋进度那一格（`cloud_data`）。
  * 下面这几条判的是"列目录不许白打第二遍"，所以一律按表数——拿 `/rest/v1/` 总数判会把这一族
  * 悄悄退化成"两发都算目录"，第二遍白打的目录就再也抓不住了（改口径不许顺手把牙磨掉）。
@@ -1924,7 +1940,7 @@ test.describe("㊁ 批次 10：卡上那一本没点任何东西就带着那五�
     for (let 趟 = 0; 趟 < 3 && !搬到; 趟 += 1) {
       await page.reload();
       await expect(sel.folderImportButton(page)).toBeVisible({ timeout: 30_000 });
-      搬到 = await 进度已并入();
+      搬到 = await 等到(进度已并入, true);
     }
     expect(搬到, "三趟开机同步都没把那格并进来＝那一发压根没挂在同步那一趟上").toBe(true);
 
@@ -1982,7 +1998,7 @@ test.describe("㊁ 批次 10：卡上那一本没点任何东西就带着那五�
     for (let 趟 = 0; 趟 < 3 && 第一趟 !== 0; 趟 += 1) {
       await page.reload();
       await expect(sel.folderImportButton(page)).toBeVisible({ timeout: 30_000 });
-      第一趟 = await 本机读到();
+      第一趟 = await 等到(本机读到, 0);
     }
     expect(第一趟, "三趟开机同步都没把云上那格并进来＝那一发压根没挂在同步那一趟上").toBe(0);
 
@@ -1996,7 +2012,7 @@ test.describe("㊁ 批次 10：卡上那一本没点任何东西就带着那五�
     for (let 趟 = 0; 趟 < 3 && 第二趟 !== 2; 趟 += 1) {
       await page.reload();
       await expect(sel.folderImportButton(page)).toBeVisible({ timeout: 30_000 });
-      第二趟 = await 本机读到();
+      第二趟 = await 等到(本机读到, 2);
     }
     expect(第二趟, "架上全有那一趟没把云上那格换进来＝甲那发（开机就拉）压根没挂上").toBe(2);
 
