@@ -252,6 +252,36 @@ describe("R-41 Kokoro resume：AudioContext 挂起时必须放弃而非静默卡
     manager.destroy();
   }, 15000);
 
+  /**
+   * R4-4：`playBuffer` 入口那次 resume 成功、紧接着浏览器又把 ctx 挂起 ⇒ `playOneBuffer`
+   * 里那次 resume 被拒（resolve 了但状态仍 suspended）。旧形状里**报了错照样走 `onEnd`**：
+   * 整章被"读"过去（每句都失败、每句都发一句错），而消息里那句「点一下页面任意处再继续」
+   * 没有对应的停点 —— 同一件事在两层里两种行为（上面那条入口失败的路径是 `return`，会停）。
+   */
+  it("R4-4 报错那一层：没出声就得停下，不许照样推进下一句", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    // 制造那一形：`playBuffer` 入口看到 running（tryResumeContext 直接 true，不调 resume），
+    // 紧接着 onPlay 里浏览器把 ctx 挂起 ⇒ `playOneBuffer` 里那次 resume 被拒。
+    cb.onPlay.mockImplementation(() => {
+      ctxState.state = "suspended";
+      ctxState.resumeBehavior = "stay-suspended";
+    });
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(120);
+
+    expect(cb.onError, "这一句没出声必须报出来").toHaveBeenCalled();
+    expect(String(cb.onError.mock.calls[0][0])).toContain("音频被浏览器按住");
+    expect(cb.onChunkEnd, "报了错还照样推进：消息里那句『点一下再继续』没有对应的停点").not.toHaveBeenCalled();
+    expect(cb.onEnd).not.toHaveBeenCalled();
+
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+
   it("暂停期间 stop() → 迟到的 resume 不得继续出声", async () => {
     const manager = new TTSManager();
     manager.setEngine("zipvoice");

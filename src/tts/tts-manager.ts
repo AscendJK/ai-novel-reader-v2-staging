@@ -345,7 +345,9 @@ export class ZipVoiceTTSEngine {
   protected startedAt = 0;
   protected currentBuffer: AudioBuffer | null = null;
   protected voice = "45";
-  protected pendingPlayResolve: (() => void) | null = null;
+  // 值是"这一句到底出声没有"：`playBuffer` 靠它决定要不要走 `onEnd`（R4-4）。
+  // 暂停分支那只 resolve 属于另一条 promise（`playBuffer` 里自己 new 的），不传值。
+  protected pendingPlayResolve: ((played?: boolean) => void) | null = null;
   // resume() 在飞行中（等待 ctx.resume）：并发调用合并到这一轮，避免各建一个 source 混播
   private resumeInFlight: Promise<boolean> | null = null;
   // 段落追踪状态（基于音频播放时间的线性估算）
@@ -472,7 +474,8 @@ export class ZipVoiceTTSEngine {
     }
   }
 
-  private playOneBuffer(buffer: AudioBuffer, onError?: (msg: string) => void): Promise<void> {
+  /** 返回值＝**这一句到底出声没有**：没出声时 `playBuffer` 不许走 `onEnd`（R4-4） */
+  private playOneBuffer(buffer: AudioBuffer, onError?: (msg: string) => void): Promise<boolean> {
     return new Promise((resolve) => {
       const ctx = this.getAudioContext();
       const startPlayback = () => {
@@ -485,7 +488,7 @@ export class ZipVoiceTTSEngine {
           // 自动播放策略要的是用户手势，自己重试三次也抓不到那个手势。
           console.warn("[TTS] AudioContext 无法恢复（自动播放策略），这一句没出声");
           onError?.("音频被浏览器按住（自动播放策略）：这一句没能出声。点一下页面任意处再继续。");
-          resolve();
+          resolve(false);
           return;
         }
         const source = ctx.createBufferSource();
@@ -501,10 +504,10 @@ export class ZipVoiceTTSEngine {
         source.onended = () => {
           this.currentSource = null;
           this.stopParagraphTracking();
-          if (!this.paused) { this.currentBuffer = null; this.pendingPlayResolve = null; resolve(); }
+          if (!this.paused) { this.currentBuffer = null; this.pendingPlayResolve = null; resolve(true); }
         };
-        try { source.start(); } catch { resolve(); } // context 已关闭等异常时不要卡死
-        this.pendingPlayResolve = resolve;
+        try { source.start(); } catch { resolve(false); } // context 已关闭等异常时不要卡死
+        this.pendingPlayResolve = (played?: boolean) => resolve(played ?? false);
       };
       if (ctx.state === "suspended") {
         void this.tryResumeContext(ctx).then((running) => {
@@ -512,7 +515,7 @@ export class ZipVoiceTTSEngine {
           else {
             console.warn("[TTS] AudioContext.resume 后仍非 running，这一句没出声");
             onError?.("音频被浏览器按住（自动播放策略）：这一句没能出声。点一下页面任意处再继续。");
-            resolve();
+            resolve(false);
           }
         });
       } else startPlayback();
@@ -569,7 +572,7 @@ export class ZipVoiceTTSEngine {
       if (text && paragraphBreaks && paragraphIndices && paragraphIndices.length > 1 && onParagraphChange) {
         this.startParagraphTracking(buffer, text, paragraphBreaks, paragraphIndices, onParagraphChange);
       }
-      await new Promise<void>((resolve) => { this.pendingPlayResolve = resolve; });
+      await new Promise<void>((resolve) => { this.pendingPlayResolve = () => resolve(); });
       // stop() 会 resolve 该 promise 并置 stopped；resume() 播放完本段后 resolve
       if (this.stopped || isCancelled?.()) return;
       callbacks.onPlay?.();
@@ -586,8 +589,13 @@ export class ZipVoiceTTSEngine {
     if (text && paragraphBreaks && paragraphIndices && paragraphIndices.length > 1 && onParagraphChange) {
       this.startParagraphTracking(buffer, text, paragraphBreaks, paragraphIndices, onParagraphChange);
     }
-    await this.playOneBuffer(buffer, (msg) => callbacks.onError?.(msg));
-    if (!this.stopped && !isCancelled?.()) callbacks.onEnd?.();
+    await this.playOneBuffer(buffer, (msg) => callbacks.onError?.(msg)).then((played) => {
+      // 没出声（自动播放被按住）就不许往下推（R4-4）：旧形状里照走 onEnd，整章会被"读"过去——
+      // 每句都失败、每句都发一句错，而消息里那句「点一下页面任意处再继续」没有对应的停点。
+      // 停在原地之后，消费者侧那几次重试会等用户的手势（`useAudioPlayer` 的 onError 那条路）。
+      if (!played) return;
+      if (!this.stopped && !isCancelled?.()) callbacks.onEnd?.();
+    });
   }
 
   /** 生成并播放一段（便捷方法：generateBuffer + playBuffer） */
@@ -666,7 +674,8 @@ export class ZipVoiceTTSEngine {
     source.onended = () => {
       this.currentSource = null;
       this.stopParagraphTracking();
-      if (!this.paused) { this.currentBuffer = null; this.pendingPlayResolve = null; resolve?.(); }
+      // 这一句真播完了 ⇒ `playBuffer` 该推进（`true`）。漏传会让恢复后的这一句永远不推进
+      if (!this.paused) { this.currentBuffer = null; this.pendingPlayResolve = null; resolve?.(true); }
     };
     this.currentSource = source;
     this.startedAt = ctx.currentTime - this.pausedAt;
@@ -677,7 +686,7 @@ export class ZipVoiceTTSEngine {
       this.currentSource = null;
       this.currentBuffer = null;
       this.pendingPlayResolve = null;
-      resolve?.();
+      resolve?.(false);   // 没起来就没出声，别让 `playBuffer` 当它播完了
       return false;
     }
     // 恢复播放：重启段落追踪（startedAt 已修正，进度从暂停点继续）
