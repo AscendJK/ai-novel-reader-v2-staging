@@ -566,7 +566,9 @@ export function useSummarizer() {
             // 输出预算只算一次：它既是发出去的 max_tokens，也是输入侧要扣掉的量，
             // 分两处算就会一个 2048 一个 4096（`map-agent.ts` 注释里警告的那次 400）。
             const RANGE_OUTPUT_TOKENS = 2048;
-            const budget = getTokenBudget(provider.model, provider.contextWindow, provider.maxTokens);
+            // 第 4 参是 provider 身份（R4-1）：两张发现缓存按它分家，agent 路径从那句 400 里
+            // 学回来的真实窗口／输出上限，只有带上它才读得到——不带就是在读"没有身份"那张空表
+            const budget = getTokenBudget(provider.model, provider.contextWindow, provider.maxTokens, provider.id);
             const rangeReserve = resolveOutputReserve(budget, RANGE_OUTPUT_TOKENS, "范围总结");
             // 可用输入 = 上下文 - 输出预留 - 安全余量
             const maxTokens = requireUsableInput(budget, rangeReserve, "范围总结");
@@ -669,7 +671,8 @@ ${combinedText}${omittedChapters > 0 ? `\n\n注意：请求范围内的后 ${omi
       // （`askWithThinkingFallback`）；**窗口与输出上限那两条 400 自愈这两条路仍然没有**，
       // 原因是它们的 prompt 是在调用之前一次性装配好的，学到新预算也来不及重拼。
       const QA_OUTPUT_TOKENS = 2048;
-      const budget = getTokenBudget(provider.model, provider.contextWindow, provider.maxTokens);
+      // 第 4 参是 provider 身份（R4-1），与范围总结那一处同一个理由
+      const budget = getTokenBudget(provider.model, provider.contextWindow, provider.maxTokens, provider.id);
       // 预留与请求值同一个数；两件事都发生在入队之前（round 3 R-73）：`resolveOutputReserve`
       // 与 `requireUsableInput` 都可能抛，一次"上下文窗口不足"若落在任务已经记账之后，
       // 那本书的槽位就会被它占住。
