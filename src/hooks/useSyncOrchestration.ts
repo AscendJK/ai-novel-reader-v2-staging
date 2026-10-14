@@ -10,6 +10,7 @@ import { getUserDB, setCurrentUser, deleteUserDB } from "@/db/database";
 import { shouldDownloadNovel, shouldDeleteLocalNovel, rekeyNovelOwnedRows } from "@/sync/novel-reconciliation";
 import { syncClient } from "@/sync/sync-client";
 import { flushPendingLeaves, getPendingCloudHalves, markCloudDelivered } from "@/sync/pending-leave";
+import { isRetired, pruneRetired } from "@/sync/retired-books";
 import { replayRetreats } from "@/cloud/reconcile";
 import { getLiveSession, loadCloudConfig } from "@/cloud/auth";
 import { pullCloudProgress } from "@/cloud/progress";
@@ -119,6 +120,12 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       const list: Array<{ id: string; title: string; author?: string; fileName: string; fileFormat: string; totalChars: number; chapterCount: number; contentHash?: string | null; createdAt: number; updatedAt: number; joined?: boolean }> = await resp.json();
 
       const serverNovelIds = new Set(list.map((n) => n.id));
+
+      // 拿到成功名单之后收一次「这台退过」那本账（R4-5）：只留"服务器仍说这本 joined"的那些。
+      // 名单里没有它（**管理页把书从书库硬删掉**就是这一形）或名单里说 `joined=false`（`leave` 已落地）
+      // ⇒ 那条记录没有职责了，划掉。否则它会变成没人清的孤儿——而它的键是 `novelId`＝内容 sha256，
+      // 留着就会挡住"用户自己再把同一份字节导入回来"。
+      pruneRetired(new Set(list.filter((n) => n.joined === true).map((n) => n.id)));
 
       const safeGetDB = () => {
         // 身份换过（别的标签页登了别人）⇒ 这一趟整个作废（R3-9）：下面每落到一处都要重新取库，
@@ -266,6 +273,10 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
 
       for (const sn of list) {
         if (!sn.joined) continue;
+        // 这台退过这本就别搬（R4-5）：删除那一发的 `leave` 是 fire-and-forget，而这份名单是**这趟开头**
+        // 拉的 —— 删除落在这趟中间时名单还写着 `joined: true`，不夹这道闸就会把刚删掉的书下载回来，
+        // 紧接着下面"`!joined` 且本机有 ⇒ 恢复 join"那条又把它在服务器上重新 join（真后端台架 R-B4）。
+        if (isRetired(sn.id)) continue;
         udb = safeGetDB();
         if (!udb) break;
         const existing = await udb.novels.get(sn.id).catch(() => null);

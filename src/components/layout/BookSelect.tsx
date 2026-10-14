@@ -32,6 +32,7 @@ import { apiFetch } from "@/lib/api-client";
 import { buildAndPollRAGIndex, downloadAndCacheIndex } from "@/rag/build-index";
 import { onCacheEviction } from "@/rag/rag-cache-utils";
 import { enqueuePendingLeave, clearPendingLeave, markCloudDelivered } from "@/sync/pending-leave";
+import { markRetired } from "@/sync/retired-books";
 import { NovelBuildWindow } from "@/components/common/NovelBuildWindow";
 import { NovelCard } from "./NovelCard";
 import {
@@ -868,6 +869,10 @@ export function BookSelect() {
     // ⚠ 对账号说话的两件事（记账 ＋ 后端 `leave`）必须排在 `localOk` 之后（R3-7）：
     // 排在前面的旧形状里，本机这一份没删掉就直接 return，可后端名单已经划掉、待办账也留了行——
     // 用户看到"还在书架上"，实际账号级已经退了这本，下一趟同步照着账把云上那五格摘掉。中止不是中止。
+    // ⚠ 这台刚退掉这本，先记一笔（R4-5）：同步那一趟的服务器名单可能是**删除前**拉的，
+    // 不记这一笔它就会把这本当"本机缺的 joined 书"重新下载回来（真后端台架 R-B4 那一形）。
+    // 与下面那本"还没说出口"的账同一时刻、同一处——都必须排在 `localOk` 之后。
+    markRetired(novelId);
     // 两半句先记账再说（`pending-leave.ts`：说完的划掉、没说完的留着下次同步再说，两半都说完整行才消失）。
     // 云开关没开时不记云上那半句——此刻这台没有替这个账号决定「云上那五格不要了」的授权。
     enqueuePendingLeave(novelId, cloudCfg?.enabled === true ? hash : "");

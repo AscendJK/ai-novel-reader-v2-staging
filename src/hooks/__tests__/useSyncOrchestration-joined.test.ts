@@ -39,6 +39,7 @@ vi.mock("@/stores/api-store", () => ({
 import { useSyncOrchestration } from "@/hooks/useSyncOrchestration";
 import { getUserDB, setCurrentUser } from "@/db/database";
 import { useNovelStore } from "@/stores/novel-store";
+import { markRetired, isRetired } from "@/sync/retired-books";
 
 const USER = "orch-joined-user";
 const CHAPTER = (id: string, index: number, extra: Record<string, unknown> = {}) => ({
@@ -278,3 +279,60 @@ describe("字节指纹（content_hash）跟着这条腿走", () => {
     expect(body.novel.contentHash, "不送指纹 ⇒ 后端那一副本永远没有身份，自愈时也带不回来").toBe(HASH_LOCAL);
   });
 });
+
+/**
+ * R4-5（第四轮复审，P1）：这台刚退掉的那一本，同步那一趟不许把它搬回来。
+ *
+ * 症状（真后端台架 `R-B4` 同顺序 2/2 红、只单跑绿）：删除那一发的 `leave` 是 fire-and-forget，
+ * 而 `syncJoinedNovels` 那一趟的服务器名单是**它开头**拉的 —— 删除落在这一趟中间时，名单还写着
+ * `joined: true` ⇒ 那本被重新下载回本机，紧接着"`!joined` 且本机有 ⇒ 恢复 join"那条又把它在服务器上
+ * 重新 join。**删除是可以被撤销的。**
+ *
+ * 四条：① 退过的书不许搬回来（立红那条）；② 对照臂 —— 没退过的照旧搬（这条判据不是"同步什么都不搬"）；
+ * ③④ 服务器不再说它 `joined` 时，那条记录自己消失（**管理页把书从书库硬删掉**就是③那一形）。
+ */
+describe("R4-5 这台刚退过的书，同步那一趟不许搬回来", () => {
+  const srvRow = (id: string, joined: boolean) => ({
+    id, title: "刚退掉的那本", fileName: "g.txt", fileFormat: "txt", totalChars: 60,
+    chapterCount: 2, createdAt: 1, joined,
+  });
+
+  it("① 这台退过、名单还写着 joined ⇒ 不许下载、不许上屏", async () => {
+    const db = getUserDB();
+    markRetired("srv-30");
+    serve([srvRow("srv-30", true)], { "srv-30": [CHAPTER("srv-30-ch0", 0, { novelId: "srv-30" })] });
+
+    await run();
+
+    expect(await db.novels.get("srv-30"), "退过的书被同步搬回来了（删除被撤销）").toBeUndefined();
+    expect(useNovelStore.getState().novels.map((n) => n.id), "退过的书又上了屏").not.toContain("srv-30");
+  });
+
+  it("② 对照臂：没退过的那一本照旧搬下来（不许把判据写成「同步什么都不搬」）", async () => {
+    const db = getUserDB();
+    serve([srvRow("srv-31", true)], { "srv-31": [CHAPTER("srv-31-ch0", 0, { novelId: "srv-31" })] });
+
+    await run();
+
+    expect(await db.novels.get("srv-31"), "没退过的书也不搬＝把新设备自动搬整架整条打死了").toBeTruthy();
+  });
+
+  it("③ 服务器说 joined=false ⇒ 那条记录自己消失（不会变成没人清的孤儿）", async () => {
+    markRetired("srv-32");
+    serve([srvRow("srv-32", false)]);
+
+    await run();
+
+    expect(isRetired("srv-32"), "服务器都不认这本 joined 了，记录还留着＝死数据").toBe(false);
+  });
+
+  it("④ 管理页把书从书库删掉（名单里压根没有这本）⇒ 记录同样自己消失", async () => {
+    markRetired("srv-33");
+    serve([]);
+
+    await run();
+
+    expect(isRetired("srv-33"), "服务器那份已经硬删了，这台那条记录没人清").toBe(false);
+  });
+});
+

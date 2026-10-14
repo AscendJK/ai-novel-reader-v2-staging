@@ -12,6 +12,7 @@ import { prefsUserKeys } from "@/lib/prefs";
 // 只拿云端水位那一格（`cloud/marks.ts` 不 import 库，起不成循环依赖）
 import { cloudCellMarks, CLOUD_CELL_MARK_KEY, dropCellMarks } from "@/cloud/marks";
 import { PENDING_LEAVE_KEY } from "@/sync/pending-leave";
+import { RETIRED_BOOKS_KEY } from "@/sync/retired-books";
 import type { GraphData } from "@/hooks/useSummarizer";
 
 export type { MapRecord, GraphRecord };
@@ -920,6 +921,9 @@ export async function deleteUserData(username: string) {
     // 退书待办账（`src/sync/pending-leave.ts` 写入）：留着＝下一个用同名登录的人一同步就
     // 替他这个账号把后端那六张表硬删（R3-12）。键名从那边导出，不在这里再抄一遍字面量
     `${PENDING_LEAVE_KEY}:${username}`,
+    // 「这台退过哪几本」（`src/sync/retired-books.ts` 写入，R4-5）：留着＝下一个用同名登录的人
+    // 一同步就替上一台把这几本**跳过**（他明明没退过），而那一头服务器还认为 joined
+    `${RETIRED_BOOKS_KEY}:${username}`,
     // 期末③甲之后口味也是**按人一把键**（十二格＋本机那把钟＋被换掉那套的留手）：
     // 名单漏一格的后果与进度键漏掉一样——下一个用同名登录的人直接继承上一个的字号与朗读参数
     ...prefsUserKeys(username),

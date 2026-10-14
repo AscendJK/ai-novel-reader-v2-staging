@@ -12,6 +12,7 @@ import { clearCache } from "@/rag/index";
 import { cloudReceiptText, pushBookToCloud } from "@/cloud/write";
 import { sha256HexOfBlob } from "@/cloud/content-hash";
 import { loadCloudConfig } from "@/cloud/auth";
+import { clearRetired } from "@/sync/retired-books";
 import type { Novel } from "@/parsers/types";
 
 // 文件大小限制
@@ -215,6 +216,10 @@ export function useFileParser() {
       }
 
       setProgress(100);
+      // 用户自己把这本弄回来了 ⇒ 那笔"这台退过它"作废（R4-5）。不做的话，这一本的键
+      // （`novelId`＝内容 sha256，同一个文件永远是同一个键）会被自己那条记录挡着，
+      // 之后同步那一趟再也不会把它搬回来（连"本地章节缺失 ⇒ 从服务器自愈重下"那条路也一起挡住）。
+      clearRetired(novel.id);
       addNovel(novel);
       // 通知同浏览器的其他标签页重读书架：它们内存里那份列表是各自开机时读的，
       // 不喊一声就一直停在"还没有这本书"（本地库是同一份，缺的只是重读）
