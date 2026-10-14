@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { sharedDB } from "@/db/database";
 import { deleteUserData } from "@/db/repositories";
 import { PREFS_SYNCED_KEYS, prefsUserKeys } from "@/lib/prefs";
+import { RETIRED_BOOKS_KEY } from "@/sync/retired-books";
 
 const VICTIM = "cloud-victim";
 const BYSTANDER = "cloud-bystander";
@@ -97,5 +98,24 @@ describe("删用户时把退书待办账一起带走（R3-12）", () => {
 
     expect(localStorage.getItem(`novel-reader-pending-leave:${VICTIM}`), "留着＝下一位同名登录者替上一任退书").toBeNull();
     expect(localStorage.getItem(`novel-reader-pending-leave:${BYSTANDER}`), "别人的待办账不许动").not.toBeNull();
+  });
+});
+
+/**
+ * R4-5（第四轮复审）：同一发修法在 `deleteUserData` 那份名单里加的**那枚键**也要有牙。
+ *
+ * 与 R3-12 同族。这本账记的是"**这台**退过哪几本"（`src/sync/retired-books.ts` 写入），
+ * 下一个用同名登录的人一同步就照着它把这几本**跳过**——他明明没退过，而服务器那头
+ * 还认为 `joined`，于是那几本在他眼前永远搬不下来，且没有任何一处会告诉他为什么。
+ */
+describe("删用户时把这台「退过哪几本」的记号一起带走（R4-5）", () => {
+  it("本人那份清掉；旁观者那份原样留着（它记的是另一份登录的账）", async () => {
+    localStorage.setItem(`${RETIRED_BOOKS_KEY}:${VICTIM}`, JSON.stringify(["n1"]));
+    localStorage.setItem(`${RETIRED_BOOKS_KEY}:${BYSTANDER}`, JSON.stringify(["n2"]));
+
+    await deleteUserData(VICTIM);
+
+    expect(localStorage.getItem(`${RETIRED_BOOKS_KEY}:${VICTIM}`), "留着＝下一位同名登录者替他跳过那几本，全程没人告诉他").toBeNull();
+    expect(localStorage.getItem(`${RETIRED_BOOKS_KEY}:${BYSTANDER}`), "别人的记号不许动").not.toBeNull();
   });
 });

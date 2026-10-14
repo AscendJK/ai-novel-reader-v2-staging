@@ -44,6 +44,7 @@ import { isQuotaError } from "@/lib/quota-guard";
 import { apiFetch } from "@/lib/api-client";
 import { showToast } from "@/lib/toast-store";
 import { broadcast } from "@/lib/broadcast";
+import { markRetired, isRetired, RETIRED_BOOKS_KEY } from "@/sync/retired-books";
 
 const parsed = {
   title: "测试书",
@@ -483,5 +484,47 @@ describe("导入那一发要把身份一起送上去", () => {
     const body = JSON.parse(upload![1]!.body!) as { novel: { id?: string; contentHash?: string } };
     expect(body.novel.contentHash, "不送指纹 ⇒ 后端那一副本永远空着那一格，别的腿再来也补不上第一次").toBe("a".repeat(64));
     expect(body.novel.id, "一格新格旧＝两台各认各的身份").toBe(body.novel.contentHash);
+  });
+});
+
+/**
+ * R4-5 的另一半：用户**自己**把这本弄回来时，那笔"这台退过它"必须当场作废。
+ *
+ * 主判据（`useSyncOrchestration-joined`）只钉了"退过的书同步那一趟不许搬回来"，而
+ * `useFileParser` 落地那一刻那句 `clearRetired` **摘掉没有任何一条用例会红** —— 于是这条出口
+ * 是死的：键是内容 sha256（同一个文件永远是同一个键），那本从此既不会被同步搬回来，
+ * 连"本地章节缺失 ⇒ 从服务器自愈重下"那条路也一起被挡着，而用户手里明明有这本书。
+ */
+describe("R4-5：自己把书导回来 ⇒ 那笔「这台退过它」当场作废", () => {
+  beforeEach(() => {
+    localStorage.removeItem(RETIRED_BOOKS_KEY);
+  });
+
+  it("再导入同一份字节（同一个键）⇒ 记号消失", async () => {
+    const HASH = "a".repeat(64);
+    markRetired(HASH);
+    expect(isRetired(HASH), "前置：记号得先真的记下了，否则下面那条绿是空的").toBe(true);
+
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("弄回来了.txt", MB));
+    });
+
+    expect(addNovel, "前置：这一本得真的走到上架那一段（作废就是写在那一段里的）").toHaveBeenCalledTimes(1);
+    expect(addNovel.mock.calls[0][0].id).toBe(HASH);
+    expect(isRetired(HASH), "自己弄回来的书还被自己那条记号挡着：同步与自愈重下两条路一起是死的").toBe(false);
+  });
+
+  it("导入的是另一本：这一台其它记号一枚都不许动（不许写成「一导书就全清」）", async () => {
+    const OTHER = "b".repeat(64);
+    markRetired(OTHER);
+
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("另一本.txt", MB));
+    });
+
+    expect(addNovel.mock.calls[0][0].id).toBe("a".repeat(64));
+    expect(isRetired(OTHER), "清错对象＝刚退过的那几本又会被同步搬回来（正是 R4-5 要挡的事）").toBe(true);
   });
 });
