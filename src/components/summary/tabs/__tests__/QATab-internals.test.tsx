@@ -253,3 +253,49 @@ describe("QATab 输入框的可访问名", () => {
     expect(box.placeholder).toBe("输入问题，支持追问...");
   });
 });
+
+/**
+ * 这一屏 2026-10-15 改过形状（制作人：像他用惯的 AI 工具那样——上面是流、输入框钉在下面、
+ * 回答从上往下读）。判在 jsdom 这一层能判到的是**结构**：谁包着谁、DOM 里谁在前谁在后；
+ * "钉住不跟着滚"那种布局手感在浏览器层判（`c-ai-generate.spec.ts` 的 C28）。
+ */
+describe("QATab 是一屏聊天：流在上、操作区钉在下", () => {
+  const stream = () => document.querySelector("[data-qa-stream]") as HTMLElement;
+  const composer = () => document.querySelector("[data-qa-composer]") as HTMLElement;
+
+  it("流里旧的在上、新的在下（数据层仍是「新在前」存的，翻的是显示这一层）", () => {
+    // hook 存的就是这个顺序：`addMessage` 往数组前面插（`useQA.ts`），别照显示顺序去改数据
+    renderTab(makeHook({
+      qaMessages: [msg("m2", "assistant", "第二答"), msg("m1", "user", "第一问")],
+    }));
+    const text = stream().textContent ?? "";
+    expect(text.indexOf("第一问")).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf("第二答"), "新的必须排在旧的下面").toBeGreaterThan(text.indexOf("第一问"));
+  });
+
+  it("范围总结那两个输入框与提问框在**同一块**操作区里——「融进提问框」说的就是这个", () => {
+    renderTab(makeHook());
+    const box = composer();
+    expect(box, "操作区得有个记号，不然这条判据只能靠猜布局").toBeTruthy();
+    expect(box.contains(screen.getByLabelText("起始章节"))).toBe(true);
+    expect(box.contains(screen.getByRole("button", { name: "生成" }))).toBe(true);
+    expect(box.contains(screen.getByRole("textbox", { name: "提问" }))).toBe(true);
+    expect(box.contains(screen.getByRole("button", { name: /发送/ }))).toBe(true);
+  });
+
+  it("操作区排在流的后面，范围结果落在流的尾巴上（不在流头）", () => {
+    renderTab(makeHook({ qaMessages: [msg("m1", "assistant", "第一答")] }));
+    // DOCUMENT_POSITION_FOLLOWING(4)：操作区必须排在流的后面
+    expect(stream().compareDocumentPosition(composer()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const text = stream().textContent ?? "";
+    expect(text.indexOf("第一答")).toBeLessThan(text.indexOf("范围甲"));
+    expect(text.indexOf("范围甲")).toBeLessThan(text.indexOf("范围乙"));
+  });
+
+  it("等待中的那一答也落在流尾（在已有气泡与范围结果之下），不插在中间", () => {
+    renderTab(makeHook({ qaLoading: true, qaMessages: [msg("m1", "assistant", "上一答还在")] }));
+    const pending = stream().querySelector("[data-qa-pending]");
+    expect(pending).toBeTruthy();
+    expect(stream().lastElementChild, "转圈要待在流的最下面，答案就往那儿长").toBe(pending);
+  });
+});

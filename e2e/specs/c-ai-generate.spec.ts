@@ -618,11 +618,12 @@ test("C19 收藏 AI 回答：「本章」和「全书」落的不是同一个地
     await panel.button(page, "发送").click();
     await expect(panel.text(page, answer)).toBeVisible({ timeout: 20_000 });
   };
-  // 消息列表是"最新在上"，所以每问完一答立刻点第一枚就是刚那一答（两问之后会有两枚同名按钮）
+  // 消息列表是"旧的在上、新的在下"（2026-10-15 改成聊天工具那样：操作区钉底、新的落在最下面），
+  // 所以每问完一答点的是**最后一枚**同名按钮——两问之后有两枚，`.first()` 会点到上一答上去
   await ask("那条船等了多久？", A1);
-  await panel.button(page, "收藏到全书").first().click();
+  await panel.button(page, "收藏到全书").last().click();
   await ask("后来有人上山吗？", A2);
-  await panel.button(page, "收藏到本章").first().click();
+  await panel.button(page, "收藏到本章").last().click();
 
   await panel.tab(page, "笔记").click();
   await panel.button(page, "全书笔记").click();
@@ -892,4 +893,56 @@ test("C26 批量确认框：「取消」一发都不许多，「全部重新生�
   await panel.button(page, "全部重新生成").click();
   await expect.poll(fired, { timeout: 60_000, message: "三章等不到重烧的三发" }).toBe(4);
   await expect(panel.button(page, "批量")).toBeVisible({ timeout: 30_000 });
+});
+
+/**
+ * C28：问答那一格的形状（2026-10-15 制作人：像他用惯的 AI 工具那样——输入框钉在底部、回答从上往下）。
+ *
+ * 这一条只能在浏览器里判：jsdom 那一层（`QATab-internals` 的"流在上、操作区钉在下"）量的是
+ * **DOM 结构**（谁包着谁），量不到**布局手感**——"提问框不跟着流滚"要真排版才看得出来。
+ * 判法：把流滚到最上面，再量提问框的纵坐标有没有动（旧形状里提问框长在流里面，一滚就走）。
+ */
+test("C28 提问框钉在底部不跟着流滚；新的答案落在最下面；发完自动滚到底", async ({ page }) => {
+  test.setTimeout(90_000);
+  const A1MARK = "第一答的尾巴";
+  const A2MARK = "第二答的尾巴";
+  // 答案写长一点：流得真能滚起来，否则"不跟着滚"与"滚到底"两条都是空判
+  // 两答必须**不一样**（各自带自己的记号），不然"新的排在旧的下面"量的是同一段文字的两个副本
+  let call = 0;
+  await readyWithBook(page, vendorTable(() => {
+    call += 1;
+    return { content: (call === 1 ? "甲".repeat(400) + A1MARK : "乙".repeat(400) + A2MARK), usage: { input: 800, output: 40 } };
+  }));
+
+  const ask = async (q: string, mark: string) => {
+    await panel.tab(page, "问答").click();
+    await panel.root(page).locator("#qa-input").fill(q);
+    await panel.button(page, "发送").click();
+    await expect(panel.text(page, mark)).toBeVisible({ timeout: 20_000 });
+  };
+  await ask("第一问：这条船等了多久？", A1MARK);
+  await ask("第二问：后来有人上山吗？", A2MARK);
+
+  const input = panel.root(page).locator("#qa-input");
+  const stream = panel.root(page).locator("[data-qa-stream]");
+
+  // ① 新的答案排在旧的下面（从上往下读）
+  const b1 = await panel.text(page, A1MARK).boundingBox();
+  const b2 = await panel.text(page, A2MARK).boundingBox();
+  expect(b1 && b2, "两答都得摆出来才量得到上下").toBeTruthy();
+  expect(b2!.y, "新的答案要排在旧的下面").toBeGreaterThan(b1!.y);
+
+  // ② 发完自动滚到底：流自己的滚动条在最底下
+  const gap = await stream.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  expect(gap, "发完没滚到底：最新那一答可能还在屏幕外").toBeLessThanOrEqual(2);
+
+  // ③ 前提：流真的溢出过、真的滚起来过——不然下面那条是空判
+  const scrolled = await stream.evaluate((el) => el.scrollTop);
+  expect(scrolled, "流没滚起来（内容不够高）：下面那条「不跟着滚」就成了空判").toBeGreaterThan(0);
+
+  // ④ 提问框钉住：把流滚回最上面，它的纵坐标一个字都不许动
+  const yBefore = (await input.boundingBox())!.y;
+  await stream.evaluate((el) => { el.scrollTop = 0; });
+  const yAfter = (await input.boundingBox())!.y;
+  expect(Math.abs(yAfter - yBefore), "提问框跟着流滚了——那它就没钉在底部").toBeLessThan(1);
 });

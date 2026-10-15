@@ -380,18 +380,23 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
           </TabsList>
         </div>
 
-        <ScrollArea className="flex-1">
-          {/* ====== 问答 Tab ====== */}
-          <TabsContent value="qa" className="m-0">
-            <QATab
-              qaHook={qaHook}
-              loading={loading}
-              chapterCount={currentNovel.chapters.length}
-              selectedChapterId={selectedChapterId}
-              onBookmark={handleBookmarkAI}
-            />
-          </TabsContent>
+        {/*
+          问答那一格**不共用下面那只 ScrollArea**（制作人 2026-10-15）：它自己是一条"流 + 钉底操作区"
+          的竖排——提问框要像他用惯的那些 AI 工具那样钉在面板底部，而共用那只滚动区会让整块一起滚、
+          输入框跟着飘走。所以这一格是 Tabs 的直系子节点；另一只滚动区在它活着时**收起来**
+          （给 `hidden` 而不是 `flex-1`：留着会白占掉一半高度，里面那四格本来也是不挂载的）。
+        */}
+        <TabsContent value="qa" className="m-0 flex-1 min-h-0 flex flex-col">
+          <QATab
+            qaHook={qaHook}
+            loading={loading}
+            chapterCount={currentNovel.chapters.length}
+            selectedChapterId={selectedChapterId}
+            onBookmark={handleBookmarkAI}
+          />
+        </TabsContent>
 
+        <ScrollArea className={tabValue === "qa" ? "hidden" : "flex-1"}>
           {/* ====== 本章分析 Tab ====== */}
           <TabsContent value="chapter" className="m-0">
             <ChapterTab
