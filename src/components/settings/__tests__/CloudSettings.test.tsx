@@ -153,7 +153,7 @@ describe("「检查」那三行读数不许合成一句假话", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /检查/ }));
     await waitFor(() => expect(screen.getByText(/读得到目录：0 本/)).toBeTruthy());
-    expect(screen.getByText(/这一版只验/)).toBeTruthy();
+    expect(screen.getByText(/这一颗只验/)).toBeTruthy();
   });
 
   /**

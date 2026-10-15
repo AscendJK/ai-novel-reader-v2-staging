@@ -332,8 +332,12 @@ export function CloudSettings() {
               <li>{probe.reachable ? "✅ 云端有回话（地址能打通）" : "❌ 云端没有回话"}</li>
               <li>{probe.signedIn ? "✅ 有云端会话" : "⚠ 没有云端会话（下面的列表会是空的）"}</li>
               <li>{probe.readable ? `✅ 读得到目录：${probe.rows} 本` : `❌ ${errorText(probe.error)}`}</li>
-              {/* 「写得进去吗」这一问属于写入那一版（P2）。今天不许让这颗按钮说它验过了。 */}
-              <li className="text-muted-foreground">ℹ 这一版只验"读得到吗"，写入那一格要等上传功能上线</li>
+              {/*
+                这一颗**只答「读得到吗」**，写入那一格不在它的判据里（那一问要走导入／补发那条真路）。
+                ⚠ 别再写成"写入要等上传功能上线"——那句从 P2 之后就是假话了：导入即推上云、
+                没成的挂「还没上云 N 本」＋「补发」、指认原文件时连原文一起传，全都在跑。
+              */}
+              <li className="text-muted-foreground">ℹ 这一颗只验「读得到吗」；上传成不成看导入那一步的回执</li>
             </ul>
           )}
         </div>

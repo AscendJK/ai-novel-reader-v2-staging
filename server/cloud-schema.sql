@@ -21,8 +21,16 @@
 --
 -- 策略形状里那几个"看着奇怪"的取舍，一句话版本（详解在 README 云端那一节）：
 --   · 书目录与原文**读放开给同一朵云里所有登录的人**＝"全家共用一份"的字面含义；
---   · 两张表的 delete 都**不给家人**，只给 admin ⇒ 应用里压根没有"从云端删除"那颗按钮；
+--   · `cloud_books` 与桶里那份原文的 delete **只给 admin**（应用里压根没有"把原文从池子里删掉"那颗按钮）；
 --   · insert 永远只认自己那把 sub ⇒ 管理员不能替任何人上传，只能让那个人在自己设备上点「补发」。
+--
+-- ⚠ 一句必须留着、别顺手"收紧"的话：**`cloud_data`（六类小数据）的 delete 必须给本人。**
+--   写成 admin-only 看着更安全，实际是把应用弄坏 —— 书架上点「删除」的那一台会在同一刻替这个账号
+--   摘掉它名下那五格（进度／笔记／摘要／地图／图谱），而那一发走的是**普通用户会话**：
+--   `src/cloud/reconcile.ts` 的 `retreatCloudBook` → `dropCloudCells`（`src/cloud/client.ts`），
+--   发起人手上一把管理员章都没有。收窄这条策略＝读者的「删除」当场 403，那半句挂进待办账、
+--   下一趟同步再试，永远试不成（真云与本机的读数都指向这一形；改这一句之前先读这两只文件）。
+--   "应用里没有删除"指的是**池子里那份原文与目录那一行**——那两样照旧只归 admin。
 -- ============================================================================
 
 -- ── 1. 书目录：一张表，主键就是那份原文的 sha256 ────────────────────────────
@@ -141,7 +149,7 @@ create trigger cloud_data_arrived
   before insert or update on public.cloud_data
   for each row execute function public.cloud_data_stamp();
 
--- ── 5. 跑完必复验（这四发都是只读，列在这是为了让照做的人能自己核）──────────
+-- ── 5. 跑完必复验（这几发都是只读，列在这是为了让照做的人能自己核）──────────
 -- 八条表侧策略＋四条桶侧策略，判据＝12 条：
 --   select schemaname||'.'||tablename||' | '||policyname||' | '||cmd||' | '||coalesce(qual,'-')||' | '||coalesce(with_check,'-')
 --     from pg_policies
@@ -151,10 +159,15 @@ create trigger cloud_data_arrived
 -- 两张表的列数与主键，判据＝12 列／7 列：
 --   select table_name, count(*) from information_schema.columns
 --     where table_schema='public' and table_name in ('cloud_books','cloud_data') group by table_name;
--- 桶在、且是私有：
+-- 桶在、且是私有（`file_size_limit` 为空＝没设桶级上限，单只文件的上限跟着本项目的全局值走）：
 --   select id, public, file_size_limit from storage.buckets where id='library';
 -- 触发器与函数各一只：
 --   select tgname from pg_trigger where tgrelid='public.cloud_data'::regclass and not tgisinternal;
+-- ⑤ 桶策略认的是哪一列（上面四条桶侧策略用的是 `owner`）。**只在第一次上传被拒、回话说 not allowed 时才需要**：
+--   跑下面这两发看这个项目上该认哪一列，再回来改那四条策略里的 `owner`（两列并存的项目上，可能只有一列有值）：
+--   select column_name from information_schema.columns
+--     where table_schema='storage' and table_name='objects' and column_name in ('owner','owner_id') order by 1;
+--   select owner, owner_id from storage.objects where bucket_id='library' limit 1;   -- 传过一本之后再跑
 --
 -- 撤（只有你自己要清场时用；这份脚本本身不含任何 drop table / drop bucket）：
 --   drop trigger if exists cloud_data_arrived on public.cloud_data;
