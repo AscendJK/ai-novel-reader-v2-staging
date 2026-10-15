@@ -106,6 +106,11 @@ describe("每一处云端请求出口都得先过总开关那道闸", () => {
     // 这一跑**实扫 23 处**（地板 18 那时已经绿着跑到 23，所以 18 不再跟着出口＝地板落后于事实，抬到实测值）：
     // 界 23 绿，抬到 24 当场红（同一根句式的读数）。**这一支漏闸的症状比读腿贵一档**：
     // 它挂在**每次同步**上，开关关着也会变成每趟开机五发公网。
+    // 第五轮「补指纹升级」再 **+1 → 24**（地板留在 23，只增不减）：书架那一栏里那只手整只搬进共用组件
+    // `components/settings/HashBackfill.tsx`（本档少一处 `pushNovelProgress`），而那一只组件里
+    // `pushNovelProgress` 与块 3 的 `pushBookToCloud` **各一处**（这一跑**实扫 24 处**，两界都量回来了：
+    // 24 绿，抬到 25 当场红）。它那一支漏闸的症状＝"云关着也往云上推那五格"，
+    // 而"本机与后端那两格照走"是设计（补指纹与云无关），所以闸只圈住云那几发、不早退整个函数。
     // ⚠ 这一条**抓不到"摘掉 `handleCloudImport` 顶上那道闸"**（刀 KP4a 实测：摘掉之后 7 条全绿）。
     // 原因在上面那句"往上看最近的函数起手"：`handleCloudImport` 的起手是 `const x = useCallback(async (…) =>`，
     // `FUNC_START` 认不出那种形状 ⇒ 窗一路够到上面 `scanCloud` 第 488 行那句 `enabled !== true`，白借了别人的闸。
@@ -149,6 +154,12 @@ describe("四层的写腿门轴各自一只（`cell.ts`／`stack.ts`／`prefs.ts
     // 期末甲那一记的出口：它拿的是 `restoreSupersededPrefs`（换回被整包换掉那套口味）与那句提示的文案，
     // 与 `CloudStackNotice` 同一格位置——自己不发公网，那一发过的是 `pushPrefs` 自己的闸。
     "components/settings/CloudSettings.tsx",
+    // 第五轮「补指纹升级」块 1：老书补指纹那只共用组件（书架那一栏与设置页那只工具是**同一只**）。
+    // 它拿的是 `pushNovelProgress` ＋ `pushNovelCell`／`pushNovelStack`（便宜件：补完指纹顺手把那五格各推一发）
+    // 与 `pushBookToCloud`（块 3：顺手把原文那份字节也送上云）。**闸在它自己函数体开头**那句
+    // `const cloudOn = cloudCfg?.enabled === true;` 上（上面那条扫描判得到它，实扫 24 处全绿），
+    // 而"本机那一格与后端那一格"**照走**——补指纹这件事本身与云无关，这正是这一块要解开的结。
+    "components/settings/HashBackfill.tsx",
   ];
   const hits: string[] = [];
   for (const file of walk(SRC)) {
@@ -171,6 +182,7 @@ describe("四层的写腿门轴各自一只（`cell.ts`／`stack.ts`／`prefs.ts
     // ⇒ 不跟着搬书那一圈跑，「新设备自动搬」搬回来的就是一本空书。牙在 `shelf-auto-move-cloud-legs`（T3）。
     expect(importersOf("stack")).toEqual([
       "components/layout/BookSelect.tsx",
+      "components/settings/HashBackfill.tsx",
       "components/summary/shared/CloudStackNotice.tsx",
       "hooks/useCloudCellSync.ts",
       "hooks/useSyncOrchestration.ts",

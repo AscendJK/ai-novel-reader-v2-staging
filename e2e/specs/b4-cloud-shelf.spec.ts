@@ -915,14 +915,17 @@ async function importWhileOff(page: Page, cloud: CloudStub): Promise<void> {
 }
 
 test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () => {
-  test("BC21：开云端之后界面上点名「进度上不了云」；指认同一只文件 ⇒ 那一格落住、恰好一发、`key` 是那只文件的指纹", async ({ page }) => {
+  test("BC21：开云端之后界面上点名（那几本没有指纹）；指认同一只文件 ⇒ 那一格落住、进度恰好一发、`key` 是那只文件的指纹", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [] });
     await importWhileOff(page, cloud);
     await signInCloudAndBack(page, cloud);
 
     await expect(noHashPanel(page)).toBeVisible();
-    // 「上不了云」那句挂在**栏目标题**上（每一行是书名＋文件名＋那只手），所以按栏判而不是按行判
-    await expect(noHashPanel(page)).toContainText("上不了云");
+    // 文案与云解耦（第五轮块 1）：这句说的是"指纹是什么、为什么要你指认"，不再写"它们的阅读进度上不了云"
+    // ——那句在云关着时读不通，正是那一块要解开的结（云关也能补那一半在设置页那只工具上判）。
+    // 判的是**栏目标题**上那句总述（每一行是书名＋文件名＋那只手），所以按栏判而不是按行判
+    await expect(noHashPanel(page)).toContainText("没有指纹");
+    await expect(noHashPanel(page)).not.toContainText("上不了云");
     await expect(noHashRow(page, "没指纹那本")).toContainText("没指纹那本.txt");
     expect(dataWrites(cloud), "名单只读本机列表，出现它不该多打一发").toHaveLength(0);
 
@@ -940,6 +943,13 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
     expect(row.key, "key 必须是那只文件的字节指纹，不是本机那枚 novelId").toBe(H_HASH);
     expect((row.json as Record<string, unknown>).chapterIndex, "翻到第 3 章那一条要跟着上去").toBe(2);
     expect(row.json, "本机章 id 不许上云").not.toHaveProperty("chapterId");
+    // 第五轮块 3：指认顺手把**原文那份字节**也送上云（云上那份原先只有"导入那一刻"送过，老书从来没送过）
+    await expect
+      .poll(() => cloud.objectHits().length, { timeout: 20_000, message: "指认之后原文那一发要真打出去" })
+      .toBeGreaterThan(0);
+    expect(cloud.objectHits().at(-1)?.path, "送上云的就是用户刚指认的那份字节").toBe(
+      `/cloud/storage/v1/object/library/novels/${H_HASH}.txt`,
+    );
     // 闭环：补完之后这本从名单里消失
     await expect(noHashRow(page, "没指纹那本")).toHaveCount(0);
   });

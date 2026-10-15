@@ -21,7 +21,8 @@ const PAGE = path.join(ROOT, "server", "admin.html");
 const PORT = Number(process.env.E2E_ADMIN_PORT ?? 5276);
 
 const seed = () => [
-  { id: "nv-01", title: "《萧十一郎》", author: "古龙", fileFormat: "txt", chapterCount: 1, totalChars: 703145, joinCount: 2, createdAt: Date.parse("2026-03-01"), ragIndices: [{ engine: "Xenova/bge-small-zh-v1.5", status: "ready", chunkCount: 1200, dim: 512, buildTime: 41000 }] },
+  // nv-01 带指纹、nv-02／nv-03 不带：块 4 那一行只读盘点要有个"有带、有不带"的对照（全带或全不带都判不出分不分）
+  { id: "nv-01", title: "《萧十一郎》", author: "古龙", fileFormat: "txt", chapterCount: 1, totalChars: 703145, joinCount: 2, contentHash: HASH_A, createdAt: Date.parse("2026-03-01"), ragIndices: [{ engine: "Xenova/bge-small-zh-v1.5", status: "ready", chunkCount: 1200, dim: 512, buildTime: 41000 }] },
   { id: "nv-02", title: "测试书乙", author: null, fileFormat: "epub", chapterCount: 12, totalChars: 2097152, joinCount: 0, createdAt: Date.parse("2026-04-02"), ragIndices: [{ engine: "tfidf", status: "building", chunkCount: 0 }] },
   { id: "nv-03", title: "测试书丙", author: "某人", fileFormat: "txt", chapterCount: 30, totalChars: 51200, joinCount: 1, createdAt: Date.parse("2026-05-03"), ragIndices: [] },
 ];
@@ -269,6 +270,10 @@ const server = http.createServer(async (req, res) => {
 
   if (api === "/stats") return json(res, 200, { userCount: 3, novelCount: R.novels.length, summaryCount: 7, mapCount: 1, graphCount: 1, dbSizeMB: 12.5 });
   if (api === "/novels" && req.method === "GET") return json(res, 200, R.novels);
+  // 块 4：只读盘点那一行读的是这一发（真后端那一只由 `server/admin.js` 的 SQL 算，形状照它写）
+  if (api === "/novels/stats" && req.method === "GET") {
+    return json(res, 200, { total: R.novels.length, noHash: R.novels.filter((n) => !n.contentHash).length });
+  }
   if (api === "/users" && req.method === "GET") return json(res, 200, [{ username: "甲", novelCount: 2, lastSeen: Date.now() }]);
   if (api === "/settings" && req.method === "GET") return json(res, 200, { timeout: { perChunkMs: 400, minMs: 60000, maxMs: 900000 } });
   if (api === "/settings/mirror") return json(res, 200, { mirrorHost: "", options: [] });

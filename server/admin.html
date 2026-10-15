@@ -175,7 +175,9 @@ async function delUser(name) {
 
 // Novels
 async function loadNovels() {
-  const novels = await get("/novels");
+  // 只读盘点（第五轮块 4）：单独一发 `/novels/stats`，**不往上面那张表加列**——
+  // AD2 逐字钉着表头十列（加列就红）。这一行只说"还有几本没办身份证"。
+  const [novels, stats] = await Promise.all([get("/novels"), get("/novels/stats")]);
   const tbody = document.createElement("tbody");
   for (const n of novels) {
     const tr = document.createElement("tr");
@@ -207,7 +209,8 @@ async function loadNovels() {
     btn.addEventListener("click", () => delNovel(n.id));
     td.appendChild(btn); tr.appendChild(td); tbody.appendChild(tr);
   }
-  document.getElementById("content").innerHTML = `<table><thead><tr><th>标题</th><th>作者</th><th>格式</th><th>章节</th><th>大小</th><th>字节指纹</th><th>加入</th><th>索引构建</th><th>上传</th><th>操作</th></tr></thead></table>`;
+  document.getElementById("content").innerHTML = `<p style="color:#888;font-size:12px" data-nohash-tally>共 ${stats.total} 本，其中 ${stats.noHash} 本没有指纹${stats.noHash > 0 ? "（没有指纹的书在云端挂不住那五格：进度／笔记／摘要／地图／图谱；本机与后端都不留原文那份字节，所以要读者在应用里重新指认一次原文件）" : ""}</p>`
+    + `<table><thead><tr><th>标题</th><th>作者</th><th>格式</th><th>章节</th><th>大小</th><th>字节指纹</th><th>加入</th><th>索引构建</th><th>上传</th><th>操作</th></tr></thead></table>`;
   document.getElementById("content").querySelector("table").appendChild(tbody);
 }
 

@@ -48,8 +48,15 @@ test("AD2 切到「小说」：表头十列逐字，行数＝端点给的书数"
   await expect(rows(page).first()).toContainText("《萧十一郎》");
 });
 
-test("AD3 删小说给一次确认，原文逐字；点【取消】则那一发 DELETE 一个字节都不许出去", async ({ page }) => {
+test("AD9 小说那一页有一行只读盘点：共几本、其中几本没有指纹（第五轮块 4）", async ({ page }) => {
   await tab(page, "小说").click();
+  // 现场是"一本带指纹、两本不带"（`serve-admin.mjs` 的 seed），所以这一句能分开"数对了"与"恒报 0"
+  await expect(page.locator("[data-nohash-tally]")).toContainText("共 3 本，其中 2 本没有指纹");
+  // 盘点归盘点，**表还是那十列**（上面 AD2 逐字钉着；这一句判的是"没顺手往表里塞一列汇总"）
+  await expect(page.locator("#content thead th")).toHaveCount(10);
+});
+
+test("AD3 删小说给一次确认，原文逐字；点【取消】则那一发 DELETE 一个字节都不许出去", async ({ page }) => {  await tab(page, "小说").click();
   await expect(rows(page)).toHaveCount(3);
   let seen = "";
   page.once("dialog", (d) => { seen = d.message(); void d.dismiss(); });

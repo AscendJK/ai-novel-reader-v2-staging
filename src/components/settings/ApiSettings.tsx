@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useAPIStore } from "@/stores/api-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,7 +9,7 @@ import { Separator } from "@/components/ui/separator";
 import { ProviderSelect } from "./ProviderSelect";
 import type { ProviderConfig, ProviderFormat } from "@/api/types";
 import { getMatchedModelInfo } from "@/api/token-manager";
-import { Key, Trash2, ArrowLeft, Plus, WifiOff, Wifi, Keyboard, Edit2, BookOpen } from "lucide-react";
+import { Key, Trash2, ArrowLeft, Plus, WifiOff, Wifi, Keyboard, Edit2, BookOpen, Fingerprint } from "lucide-react";
 import { useUIStore } from "@/stores/ui-store";
 import { syncClient } from "@/sync/sync-client";
 import { APP_VERSION } from "@/config/version";
@@ -18,6 +18,9 @@ import { TTSSettings } from "./TTSSettings";
 import { CloudSettings } from "./CloudSettings";
 import { ExportPanel } from "./ExportPanel";
 import { StorageManager } from "./StorageManager";
+import { HashBackfill } from "./HashBackfill";
+import { loadAllNovelMeta } from "@/db/repositories";
+import type { NovelMeta } from "@/parsers/types";
 
 function newId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -33,6 +36,28 @@ export function ApiSettings({ onBack }: { onBack?: () => void }) {
   const setOfflineMode = useUIStore((s) => s.setOfflineMode);
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
   const modelInfo = editing?.model ? getMatchedModelInfo(editing.model) : null;
+
+  /**
+   * 「补齐指纹」那只工具的数据源：本机书架（**只读本机**，不发任何请求）。
+   * 为什么要它在这儿：老书（指纹功能上线之前导的）在云端挂不住那五格，而补指纹**与云无关**——
+   * 以前那只手长在书架「云端书库」那一块里，云不开就看不见、点了也白点（第五轮块 1 解开的正是这个结）。
+   * `seenTool` 那枚闩：最后一本补完之后名单会空，但**回执不能跟着一起没**（用户刚点完得看得见结果）。
+   */
+  const [shelfNovels, setShelfNovels] = useState<NovelMeta[]>([]);
+  const [seenTool, setSeenTool] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    // 读不出（没登录／库被别的标签页锁住）就当"没有"：这一格是顺手的工具，不许把设置页顶掉
+    loadAllNovelMeta()
+      .then((rows) => {
+        if (!alive) return;
+        setShelfNovels(rows);
+        // 闩只在**真见过**没指纹的书时才落下（不是"读完了就落"），免得给新用户平白多挂一张空卡片
+        if (rows.some((n) => !n.contentHash)) setSeenTool(true);
+      })
+      .catch(() => { /* 当没有 */ });
+    return () => { alive = false; };
+  }, []);
 
   const handleAdd = () => {
     setEditing({
@@ -391,6 +416,35 @@ export function ApiSettings({ onBack }: { onBack?: () => void }) {
       <Separator />
 
       <StorageManager />
+
+      <Separator />
+
+      {/*
+        补齐指纹：与云**无关**的一只手（第五轮块 1）。老书（指纹功能上线之前导的）在本机与后端两处
+        都没有那一格，而它是云端五格与别的设备按内容认出这本的唯一凭据。补法只有一种：请你重新指认
+        同一只文件（指纹＝导入那一刻原文字节的 sha256，本机与后端都不留那份字节）。
+        位置说明：与「存储管理」「导出备份」同属"本机数据"那一组，所以排在它们中间。
+      */}
+      {seenTool && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Fingerprint className="h-4 w-4" />补齐旧书的指纹
+            </CardTitle>
+            <CardDescription>
+              导入较早的书没有内容指纹。补上之后，它们的阅读进度／笔记／摘要／地图／图谱在云端才有身份可挂；
+              这件事不需要开云端书库，随时可以补。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <HashBackfill
+              novels={shelfNovels}
+              onAttached={(novelId, hash) =>
+                setShelfNovels((prev) => prev.map((n) => (n.id === novelId ? { ...n, contentHash: hash } : n)))}
+            />
+          </CardContent>
+        </Card>
+      )}
 
       <Separator />
 

@@ -16,6 +16,7 @@ import { getLiveSession, loadCloudConfig } from "@/cloud/auth";
 import { pullCloudProgress } from "@/cloud/progress";
 import { pullCloudCells } from "@/cloud/cell";
 import { pullCloudStacks } from "@/cloud/stack";
+import { resetCloudSchedules } from "@/cloud/reset-schedules";
 import { gatherChanges, applyServerData } from "@/sync/sync-bridge";
 import type { SyncData } from "@/sync/types";
 import { apiFetch, getEffectiveServerUrl } from "@/lib/api-client";
@@ -228,6 +229,11 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
             }),
           });
           if (uploadResp.ok) {
+            // 后端收下了这本、但没能把内容指纹记下（形状不对⇒落 NULL）时要说出来（2026-10-15 审查 E9）：
+            // 静默丢等于这本在云端永远挂不住那一格，而界面上一个字都没有
+            let hashDropped = false;
+            try { hashDropped = (await uploadResp.json())?.hashDropped === true; } catch { /* 桩/空体：不问 */ }
+            if (hashDropped) showToast(`《${local.title}》已上传到后端，但内容指纹没被收下——它在云端那一格会挂不上`, "warn");
             await apiFetch(`/api/novels/${local.id}/join`, { method: "POST" }).catch(() => {});
           }
         } catch { /* upload failed, will retry next sync */ }
@@ -452,6 +458,7 @@ const applySyncData = useCallback(async (data: SyncData) => {
     // 换绑定之前先把 AI 活儿作废：任务的生命周期已经不在组件手里（折叠面板不再中断它），
     // 而落库读的是「当前绑定的那个库」——留着它在飞，下一位用户就会看见不属于他的结果
     cancelAllAiTasks();
+    resetCloudSchedules();
     setCurrentUser(newUsername);
     localStorage.setItem("sync-username", newUsername);
     renameUserScopedKeys(oldUsername, newUsername);
@@ -610,6 +617,7 @@ const applySyncData = useCallback(async (data: SyncData) => {
     localStorage.setItem("sync-username", username);
     // 同一条理由：本标签页换身份不走 reload，在飞的 AI 任务必须跟着旧身份一起结束
     cancelAllAiTasks();
+    resetCloudSchedules();
     setCurrentUser(username);
     addLocalUser(username);
     setLocalUsers(getLocalUsers());
@@ -740,6 +748,7 @@ const applySyncData = useCallback(async (data: SyncData) => {
           localStorage.setItem("sync-username", prevUsername);
           // 回滚也是一次换绑定：以被拒用户名发起的任务同样不许留给上一位
           cancelAllAiTasks();
+          resetCloudSchedules();
           setCurrentUser(prevUsername);
           useNovelStore.getState().reloadReadingPositions();
           broadcast.send("user-switched", prevUsername);

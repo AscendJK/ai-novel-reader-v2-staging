@@ -96,7 +96,8 @@ export async function gatherChanges(
     const allSettings = await sharedDB.settings.toArray();
     for (const s of allSettings) {
       if (isSensitiveSettingKey(s.key)) continue;
-      // character-graph 已迁移到 UserDB.graphs，不再通过 settings 同步
+      // character-graph 归 `UserDB.graphs`（按用户那张表），不再通过 settings 同步；
+      // 注意那只治"不再上行"，**旧版留在 settings 里的那份不搬**（见 database.ts 的 v4 注释）
       if (s.key.startsWith("character-graph:")) continue;
       if (otherUsers.some((u) => s.key.endsWith(`:${u}`))) continue;
       settings[s.key] = s.value;

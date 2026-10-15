@@ -192,7 +192,12 @@ class UserDB extends Dexie {
       notes: "id, novelId, chapterId, source, createdAt, updatedAt, deleted",
       maps: "id, novelId, updatedAt, deleted",
     });
-    // 添加 graphs 表（人物图谱，从 sharedDB.settings 迁移至此实现用户隔离）
+    // 添加 graphs 表（人物图谱，按用户隔离）。
+    // **不搬旧数据**：旧版存在 `sharedDB.settings["character-graph:<用户>"]` 的那一份不会被读出来
+    // 写进这张表（这里没有 `upgrade()`），`loadGraph` 也只查这张表、没有回退（`repositories.ts`）
+    // ⇒ 从"图谱还在 settings 里"那个版本直接升上来的存档读不到那份图谱。
+    // 本仓库产出的存档不受影响（这张表自首个提交就在），所以这一格只把口径写成实话、不补迁移
+    // （2026-10-15 审查 E8：原注释"从 sharedDB.settings 迁移至此"在代码里找不到对应动作）。
     this.version(4).stores({
       novels: "id, createdAt",
       chapters: "id, novelId, index",

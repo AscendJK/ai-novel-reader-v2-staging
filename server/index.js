@@ -113,8 +113,19 @@ if (isFullMode) {
 // ── Global error handler ────────────────────────────────────
 
 app.use((err, req, res, _next) => {
-  console.error("[server] unhandled error:", err);
-  res.status(500).json({ error: "服务器内部错误" });
+  // 透传上游给的状态码（`express.json` 的超限 413、畸形 JSON 400 都带 err.status）：
+  // 一律回 500 会让客户端把"这一发太大了／格式错了"读成"服务端崩了"（2026-10-15 审查 E11）
+  const status = Number(err?.status || err?.statusCode) || 500;
+  if (status >= 500) console.error("[server] unhandled error:", err);
+  else console.warn(`[server] ${status} ${err?.type ?? ""}`.trim());
+  const message = err?.type === "entity.too.large"
+    ? "上传内容超过上限（50MB）"
+    : err?.type === "entity.parse.failed"
+      ? "请求体不是合法 JSON"
+      : status >= 500
+        ? "服务器内部错误"
+        : String(err?.message ?? "请求无效").slice(0, 200);
+  res.status(status).json({ error: message });
 });
 
 // ── Start server ────────────────────────────────────────────
@@ -164,8 +175,13 @@ async function generateCert() {
   // Use mkcert to generate trusted certificate
   try {
     execSync("mkcert --version", { stdio: "pipe" });
-    console.log("[ssl] Using mkcert to generate trusted certificate...");
-    execSync(`mkcert -install -cert-file "${certPath}" -key-file "${keyPath}" ${ips.join(" ")}`, {
+    // **默认不改系统信任库**（2026-10-15 审查）：`-install` 会把 mkcert 的根证书装进本机信任库——
+    // 那是项目目录之外的副作用，而证书缺失/过期/换网都会走到这里（等于悄悄装）。想恢复旧行为就设
+    // `ANR_MKCERT_INSTALL=1`。要 HTTPS 那条腿被浏览器信任，自己跑一次 `mkcert -install` 即可
+    // （mkcert 文档本来就这么要求，装一次管很久；不装只是那条腿会带证书告警）。
+    const installFlag = process.env.ANR_MKCERT_INSTALL === "1" ? "-install " : "";
+    console.log(installFlag ? "[ssl] Using mkcert (会装根证书到系统信任库，ANR_MKCERT_INSTALL=1)..." : "[ssl] 生成证书（不改系统信任库；浏览器若提示不受信，自己跑一次 mkcert -install）...");
+    execSync(`mkcert ${installFlag}-cert-file "${certPath}" -key-file "${keyPath}" ${ips.join(" ")}`, {
       cwd: dataDir,
       stdio: "pipe",
     });

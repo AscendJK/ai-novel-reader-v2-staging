@@ -46,14 +46,29 @@
 
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 
 const m = vi.hoisted(() => ({
-  panes: { rag: 0, tts: 0, storage: 0, export: 0, provider: 0 },
+  panes: { rag: 0, tts: 0, storage: 0, export: 0, provider: 0, hashbackfill: 0 },
   resetCalls: 0,
   offlineAtReset: null as boolean | null,
   readOffline: null as null | (() => boolean),
 }));
+
+/**
+ * 「补齐旧书的指纹」那一块（第五轮块 1）：只判**这一屏有没有把它挂上、把哪份列表交给它**——
+ * 那只手自己的行为（云关也能补、五格各发、原文上云）在
+ * `__tests__/HashBackfill.test.tsx` 里判。挂载与内容分开判，红了才分得清是"没挂上"还是"挂上了但坏了"。
+ */
+vi.mock("../HashBackfill", () => ({
+  HashBackfill: (props: { novels: unknown[] }) => {
+    m.panes.hashbackfill++;
+    return <div data-hash-tool>{props.novels.length}</div>;
+  },
+}));
+
+/** 这一屏原先不读本机书架；那一块出现之后它读了（`loadAllNovelMeta`）⇒ 整只换成桩，别拖 Dexie 进来 */
+vi.mock("@/db/repositories", () => ({ loadAllNovelMeta: vi.fn() }));
 
 vi.mock("../RAGSettings", () => ({
   RAGSettings: () => { m.panes.rag++; return null; },
@@ -83,6 +98,8 @@ import { ApiSettings } from "../ApiSettings";
 import { useAPIStore } from "@/stores/api-store";
 import { useUIStore } from "@/stores/ui-store";
 import { getMatchedModelInfo } from "@/api/token-manager";
+import { loadAllNovelMeta } from "@/db/repositories";
+import type { NovelMeta } from "@/parsers/types";
 import type { ProviderConfig } from "@/api/types";
 
 function provider(over: Partial<ProviderConfig> & { id: string }): ProviderConfig {
@@ -110,12 +127,14 @@ function fillKey(value: string) {
 }
 
 beforeEach(() => {
-  m.panes = { rag: 0, tts: 0, storage: 0, export: 0, provider: 0 };
+  m.panes = { rag: 0, tts: 0, storage: 0, export: 0, provider: 0, hashbackfill: 0 };
   m.resetCalls = 0;
   m.offlineAtReset = null;
   m.readOffline = () => useUIStore.getState().offlineMode;
   useAPIStore.setState({ providers: [], activeProviderId: null, loaded: true });
   useUIStore.setState({ offlineMode: false });
+  // 默认"本机一本书都没有"：既有的那十一条判据都建立在这个前提上（那一块于是不出现）
+  vi.mocked(loadAllNovelMeta).mockReset().mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -540,7 +559,33 @@ describe("离线模式那一格", () => {
 describe("这一屏的整块出口", () => {
   it("RAG / TTS / 存储 / 导出四块各挂一次", () => {
     render(<ApiSettings />);
-    expect(m.panes).toEqual({ rag: 1, tts: 1, storage: 1, export: 1, provider: 0 });
+    expect(m.panes).toEqual({ rag: 1, tts: 1, storage: 1, export: 1, provider: 0, hashbackfill: 0 });
+  });
+});
+
+describe("补齐旧书的指纹那一块（第五轮块 1：与云无关的那只手）", () => {
+  const shelfBook = (over: Partial<NovelMeta>) => ({
+    id: "n1", title: "老书", author: "", fileName: "老书.txt", fileFormat: "txt",
+    totalChars: 3, chapterCount: 1, createdAt: 1, updatedAt: 2, ...over,
+  } as NovelMeta);
+
+  it("书架上有没指纹的书 ⇒ 那一块出现，并把本机那份列表交给它", async () => {
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([shelfBook({})]);
+    render(<ApiSettings />);
+    expect(await screen.findByText("补齐旧书的指纹")).toBeInTheDocument();
+    expect(m.panes.hashbackfill, "挂的必须是真组件（这一屏少了整功能是坏的形状）").toBe(1);
+    // 交过去的正是本机那份列表（两处各读一次就会漂，所以列表由这一屏读、组件只收）
+    await screen.findByText("1");
+  });
+
+  it("对照臂：每本都有指纹 ⇒ 那一块压根不出现（新用户不该被多挂一张空卡片）", async () => {
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([shelfBook({ contentHash: "a".repeat(64) })]);
+    render(<ApiSettings />);
+    // 先把异步那一步等落定，再断言"不在"——拿首帧当"没有"是空判（坑：判界面说没说先等任务落定）
+    await waitFor(() => expect(vi.mocked(loadAllNovelMeta)).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText("补齐旧书的指纹")).toBeNull();
+    expect(m.panes.hashbackfill).toBe(0);
   });
 });
 

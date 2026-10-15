@@ -194,6 +194,13 @@ export function useFileParser() {
               if (attempt < retries) await new Promise(r => setTimeout(r, 2000));
               continue;
             }
+            // 后端收下了这本、但没能把指纹记下（形状不对 ⇒ 落 NULL）时要说出来（2026-10-15 审查 E9）：
+            // 静默丢等于这本在云端永远挂不住那一格，而界面上一个字都没有。
+            // ⚠ 这一腿才是**正常导入**的上传路径（同步那一腿只管"本机有、服务器名单里没有"的补传）
+            // ——真浏览器复演抓到：只挂在同步那一腿上时，正常导入的用户永远看不到这句话。
+            if (data.hashDropped) {
+              showToast(`《${novel.title}》已上传到后端，但内容指纹没被收下——它在云端那一格会挂不上`, "warn");
+            }
             // Auto-join
             try {
               const jr = await apiFetch(`/api/novels/${nid}/join`, { method: "POST" });

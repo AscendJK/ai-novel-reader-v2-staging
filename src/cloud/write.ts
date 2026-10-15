@@ -160,7 +160,11 @@ async function pushTarget(
     }
 
     const usage = await fetchCloudUsageBytes(cfg, session, deps);
-    if (usage.usedBytes + buffer.length > CLOUD_FILE_BLOCK_BYTES) {
+    // 没记录大小的行不能当 0 算（2026-10-15 审查 E3）：按"已记录的那些里最大的一本"估，
+    // 一手都没记录时用这一本的体积当单位——够粗，但方向是保守的（宁可拒写，不许悄悄越过免费档）
+    const unknownUnit = Math.max(usage.maxKnownBytes, buffer.length);
+    const projected = usage.usedBytes + usage.unknownSize * unknownUnit + buffer.length;
+    if (projected > CLOUD_FILE_BLOCK_BYTES) {
       const outcome = await fail("quota");
       return outcome.status === "queued"
         ? { ...outcome, usedBytes: usage.usedBytes, unknownSize: usage.unknownSize }
@@ -271,7 +275,7 @@ export function cloudReceiptText(outcome: CloudWriteOutcome, title: string): str
       if (outcome.reason === "quota") {
         const used = outcome.usedBytes !== undefined ? formatBytes(outcome.usedBytes) : "接近上限";
         // 有行没记录大小时这个数算不准：说出来，别让人拿一个偏小的数去决定"还能装几本"（R2-5）
-        const unsure = outcome.unknownSize ? `（另有 ${outcome.unknownSize} 本云端没记录大小）` : "";
+        const unsure = outcome.unknownSize ? `（另有 ${outcome.unknownSize} 本云端没记录大小，按已记录的最大一本估）` : "";
         return `《${title}》先不传：云端文件已用 ${used}/${formatBytes(CLOUD_FREE_TIER_FILE_BYTES)}${unsure}，到 ${formatBytes(CLOUD_FILE_BLOCK_BYTES)} 就停手——云上清过再点「补发」`;
       }
       return `《${title}》还没上云：${outcome.reason === "bytes_gone" ? "原文不在这台机器上了" : CLOUD_ERROR_TEXT[outcome.reason]}——云端那一栏点「补发」`;

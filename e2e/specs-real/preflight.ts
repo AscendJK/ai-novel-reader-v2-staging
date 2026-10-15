@@ -40,7 +40,11 @@ function fail(msg: string): never {
   throw new Error(`[真后端台架] ${msg}`);
 }
 
-/** 从 PATH 里剥掉 mkcert 所在目录：`generateCert()` 会跑 `mkcert -install`，那是改系统信任根。 */
+/**
+ * 从 PATH 里剥掉 mkcert 所在目录：`generateCert()` 曾经会跑 `mkcert -install`（改系统信任根）；
+ * 2026-10-15 起 `-install` 默认不再带（除非显式设 `ANR_MKCERT_INSTALL=1`），这一剥照旧留着
+ * ——台架不该有改写本机信任库的能力，哪怕是手滑设了那个 env。
+ */
 function pathWithoutMkcert(p: string): string {
   const kept = p.split(path.delimiter).filter((d) => {
     if (!d) return false;

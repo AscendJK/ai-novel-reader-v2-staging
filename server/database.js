@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import path from "node:path";
 import fs from "node:fs";
-import { dataPath } from "./lib/data-paths.mjs";
+import { dataPath, resolveDataDir } from "./lib/data-paths.mjs";
 
 // 支持通过环境变量覆盖 DB 路径（测试时可用 ":memory:" 避免污染生产库）
 const DB_PATH = process.env.NOVEL_READER_DB_PATH || dataPath("novels.db");
@@ -19,7 +19,7 @@ export { db };
 
 // ── Schema ──────────────────────────────────────────────────
 
-db.exec(`
+const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS novels (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -115,7 +115,8 @@ db.exec(`
     PRIMARY KEY (novel_id, engine),
     FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE
   );
-`);
+`;
+db.exec(SCHEMA_SQL);
 
 // ── Migration: add updated_at to summaries/notes ──────────
 try { db.exec("ALTER TABLE summaries ADD COLUMN updated_at INTEGER DEFAULT 0"); } catch {}
@@ -235,6 +236,39 @@ migrateUserScopedKeys();
   }
 }
 
+// ── 启动自检：CREATE 里声明的列，实际表里必须都在（2026-10-15 审查 E13）──────
+// schema 是「CREATE TABLE IF NOT EXISTS ＋ 挑着 ALTER」：往 CREATE 里加一列却忘了配 ALTER 时，
+// 新库一切正常、老库会在**某一条 SELECT** 上 500，而这条链上没有东西会提前红
+// （复演量到的形状：`no such column: chapter_count`）。这里把"声明"与"实有"比一遍：
+// 缺了就点名，能安全补的顺手补（带 NOT NULL 又没 DEFAULT 的 SQLite 本来就加不进去，只点名）。
+function ensureDeclaredColumns(sql) {
+  const tables = new Map();
+  const re = /CREATE TABLE IF NOT EXISTS\s+(\w+)\s*\(([\s\S]*?)\n\s{2}\);/g;
+  let m;
+  while ((m = re.exec(sql))) tables.set(m[1], m[2]);
+  for (const [table, body] of tables) {
+    const declared = body.split("\n")
+      .map((line) => line.trim().replace(/,$/, ""))
+      .filter((line) => line && !/^(PRIMARY KEY|FOREIGN KEY|UNIQUE|CHECK|CONSTRAINT)\b/i.test(line))
+      .map((line) => line.match(/^(\w+)\s+([\s\S]+)$/))
+      .filter(Boolean)
+      .map((x) => ({ name: x[1], decl: x[2] }));
+    const actual = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    for (const col of declared) {
+      if (actual.has(col.name)) continue;
+      console.warn(`[db] ⚠️ 老库缺列 ${table}.${col.name}：CREATE 里有、实际表里没有（少了一次 ALTER 迁移）`);
+      if (/NOT NULL/i.test(col.decl) && !/DEFAULT/i.test(col.decl)) continue;
+      try {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${col.name} ${col.decl}`);
+        console.log(`[db] 已补列 ${table}.${col.name}`);
+      } catch (e) {
+        console.error(`[db] 补列 ${table}.${col.name} 失败:`, e.message);
+      }
+    }
+  }
+}
+ensureDeclaredColumns(SCHEMA_SQL);
+
 // ── Prepared statements ─────────────────────────────────────
 
 // ── Novels (shared library) ──
@@ -265,15 +299,55 @@ export function insertNovel(novel) {
   return stmt.run({ ...novel, contentHash: novel.contentHash ?? null });
 }
 
+/**
+ * 落这一本的章节。**全量替换语义**：传进来的这一批就是那本书的**全部**章节 ⇒
+ * 先把同书旧章摘掉再插。少了这一步，"同一本重传、章集合变了"会在服务器上留下
+ * 新旧混合（2026-10-15 复演量到：3 章重传成 1 章后 `GET /:id/chapters` 仍数到 3 条，
+ * 别的设备取回／本机"章节缺失自愈重下"都会拿到这份混合体）。
+ */
 export function insertChapters(chapters) {
   const stmt = db.prepare(`
     INSERT OR REPLACE INTO chapters (id, novel_id, index_num, title, content, start_offset, end_offset)
     VALUES (@id, @novelId, @index, @title, @content, @startOffset, @endOffset)
   `);
+  const del = db.prepare("DELETE FROM chapters WHERE novel_id = ?");
   const tx = db.transaction((chaps) => {
+    for (const novelId of new Set(chaps.map((c) => c.novelId).filter(Boolean))) del.run(novelId);
     for (const c of chaps) stmt.run(c);
   });
   tx(chapters);
+}
+
+/**
+ * 上传那一发的唯一入口：novel 那一行与它的章节**要么都落、要么都不落**。
+ * 分开调两次时，章那一发抛错（缺命名参数之类）会留下"书在、0 章"的半截行
+ * （2026-10-15 审查 E1）。
+ */
+export function upsertNovelWithChapters(novel, chapters) {
+  return db.transaction(() => {
+    insertNovel(novel);
+    insertChapters(chapters);
+  })();
+}
+
+/**
+ * 给**老书**补上那一格 `content_hash`（第五轮「补指纹升级」块 2；本机那只手是
+ * `src/db/repositories.ts` 的 `setNovelContentHash`，这里是它的服务端那一半）。
+ *
+ * 为什么要有这一只手：老书（指纹功能上线之前导的）在本机与后端两处都没有这一格，
+ * 而它正是**别的设备**按内容认出这本、以及管理页那一栏的唯一凭据；客户端指认原文件之后
+ * 只补得动自己那一行，后端这一行没人补就永远是空的。
+ *
+ * **fill-once**：与 `insertNovel` 里那句 `COALESCE(novels.content_hash, @contentHash)` 同一口径——
+ * 一记下就不许被后来的补写改写（它是"这一份字节"的历史身份，改写等于把别人按它挂着的那几格甩掉）。
+ * 返回 true＝真改了（原来空着）；false＝原来已经有一枚（路由那边已经先 404 掉不存在的 id，
+ * 所以 false 只会是"已有一枚"这一种，客户端据此如实说"没改写"）。
+ */
+export function setNovelContentHash(novelId, contentHash) {
+  const info = db.prepare(
+    "UPDATE novels SET content_hash = ? WHERE id = ? AND (content_hash IS NULL OR content_hash = '')"
+  ).run(contentHash, novelId);
+  return info.changes > 0;
 }
 
 export function listNovels() {
@@ -607,29 +681,6 @@ export function gatherSyncData(username, since = 0) {
   return { summaries, notes, maps, graphs, settings, progress, joinedNovelIds };
 }
 
-// ── Sync: apply merged data from server ──
-
-export function applySyncData(username, summaries, notes, settings, progress) {
-  db.transaction(() => {
-    if (summaries?.length) {
-      for (const s of summaries) { s.username = username; upsertSummary(s); }
-    }
-    if (notes?.length) {
-      for (const n of notes) { n.username = username; upsertNote(n); }
-    }
-    if (settings) {
-      for (const [key, value] of Object.entries(settings)) {
-        setSetting(username, key, value);
-      }
-    }
-    if (progress?.readingPositions) {
-      for (const [novelId, pos] of Object.entries(progress.readingPositions)) {
-        saveProgress(username, novelId, pos.chapterId, pos.chapterIndex);
-      }
-    }
-  })();
-}
-
 // ── Backup & maintenance ────────────────────────────────────
 
 export function checkpointWAL() {
@@ -639,9 +690,14 @@ export function checkpointWAL() {
 // ── Backup management ──
 
 // 备份目录跟随 DB 所在目录（此前硬编码 server/data/backups，与 NOVEL_READER_DB_PATH
-// 指向别处的场景不一致，也让备份/恢复无法在临时目录里做隔离测试）
-const BACKUP_DIR = process.env.NOVEL_READER_BACKUP_DIR || path.join(dataDir, "backups");
-const BACKUP_CONFIG_FILE = path.join(dataDir, "backup-config.json");
+// 指向别处的场景不一致，也让备份/恢复无法在临时目录里做隔离测试）。
+// ⚠ 但"跟随 dirname(DB_PATH)"对 `:memory:`／相对路径这种**不是文件系统位置**的值不成立：
+// `path.dirname(":memory:")` 是 "."，备份会落到进程的 cwd 里（2026-10-15 审查 E14）。
+// 那种形状退回 `resolveDataDir()`；**不改成一律用它**——那会把上面那条"临时目录里做隔离测试"
+// 的能力一起撤掉（十只探针正是靠它把落盘全部退到临时目录）。
+const backupBaseDir = DB_PATH === ":memory:" || !path.isAbsolute(DB_PATH) ? resolveDataDir() : dataDir;
+const BACKUP_DIR = process.env.NOVEL_READER_BACKUP_DIR || path.join(backupBaseDir, "backups");
+const BACKUP_CONFIG_FILE = path.join(backupBaseDir, "backup-config.json");
 
 const DEFAULT_BACKUP_CONFIG = {
   maxCount: 5,

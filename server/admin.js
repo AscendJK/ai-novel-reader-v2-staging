@@ -117,6 +117,17 @@ export function mountAdminRoutes(app, hooks = {}) {
     })));
   });
 
+  // GET /api/admin/novels/stats — 只读盘点：一共几本、其中几本没有指纹（第五轮「补指纹升级」块 4）
+  // 为什么要有它：老书（指纹功能上线之前导的）在本机与后端两处都没有 `content_hash`，
+  // 而那是云端五格与别的设备按内容认出这本的凭据 ⇒ 运营面得先看得见"还有几本没办身份证"。
+  // ⚠ **绝不往上面那张小说表加列**：`e2e/specs-admin/admin-page.spec.ts` 的 AD2 逐字钉着表头十列。
+  app.get("/api/admin/novels/stats", (req, res) => {
+    if (!auth(req, res)) return;
+    const total = db.db.prepare("SELECT COUNT(*) AS n FROM novels").get().n;
+    const noHash = db.db.prepare("SELECT COUNT(*) AS n FROM novels WHERE content_hash IS NULL OR content_hash = ''").get().n;
+    res.json({ total, noHash });
+  });
+
   app.delete("/api/admin/novels/:id", (req, res) => {
     if (!auth(req, res)) return;
     try {

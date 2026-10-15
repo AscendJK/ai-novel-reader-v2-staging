@@ -20,8 +20,41 @@
  *   N8b leave 改成 deleteNovel               29/31  E4＋E5 红（跨用户红线＋书被连带删）
  *   N9  对照：加一行注释                     31/31  0 红（不是写坏的都算保护）
  *
+ * 2026-10-15 第四轮补：判据 31 → **39**（F 组八条），基线换成 server/routes/novels.js
+ * 6879 字节 / git-hash-object `a94cf745b566…`（内容变了，旧基线 `77827a5e8277…` 作废）＋
+ * server/database.js 的 `insertChapters` 改成全量替换、`server/index.js` 的错误处理器透传状态码
+ * 与"默认不改系统信任库"。
+ * ⚠ 同一批把 **E3／E4 的读法改了**：列表路由不再认 `?username=`（身份只认 token），而那两条原来
+ * 就是靠不登录读别人的 joined 位做的判据 ⇒ 现在各带自己的令牌（跟着新口径走，不是放宽判据）。
+ * 追加的刀账（每把都跑完按字节还原并核 sha 逐字相同）：
+ *   KE1 `insertChapters` 摘掉"先删该书旧章"那一句（单独下）→ **F1 红**（36/37）
+ *   KE2 `/chapters` 摘掉那一次 `db.getNovel` 存在性判断 ┐
+ *   KE3 全局错误处理器改回 `res.status(500)`            │ 四把**一起**下 ⇒
+ *   KE4 上传回执去掉 `hashDropped` 那一格               │ 恰好 **F2／F3／F5／F6 红**（33/37），
+ *   KE5 上传路由摘掉 `rateLimit(120)`                   ┘ 其余（含 F5b 对照臂）照绿
+ *   KF7 上传路由改回"采纳客户端章节 id"（单独下）→ **只 F7 红**（38/39）
+ *   KF8 列表路由改回认 `req.query.username`（单独下）→ **E3＋E4＋F8 红**（36/39；那三条同一口径）
+ *   （KE2..KE5 是合并下的、不是逐把隔离；KF7／KF8 逐把隔离过）
+ *
  * 全程临时库 + 空闲端口，`NOVEL_READER_DATA_DIR` 指到临时目录，绝不碰 server/data。
  * 用法：node scripts/probe-novels-http.mjs
+ *
+ * 2026-10-15 第五轮「补指纹升级」块 2 再补：判据 39 → **42**（G 组三条，`PATCH /api/novels/:id/hash`）。
+ * 基线换成 server/routes/novels.js 8565 字节 / git-hash-object `1bc040810a13…`
+ * （内容变了，旧基线 `a94cf745b566…` 作废）。
+ * 追加的刀账（逐把单独下、跑完按字节还原并核 sha 逐字相同）：
+ *   KG1 `database.js` 的 `setNovelContentHash` 摘掉 fill-once 那半边 WHERE（单独下）→ **只 G2 红**（41/42）
+ *   KG2 路由里把 `sanitizeContentHash(...)` 换成原样收下        （单独下）→ **只 G1 红**（41/42）
+ *   KG3 路由里摘掉 `if (!authNovel(req, res)) return;`          （单独下）→ **只 G3 红**（41/42）
+ * ⚠ G1 与 G2 各自用一本书：同一本上先落一枚脏值会把 G2 那一幕的起点带坏（KG2 实测 G1／G2 一起红）。
+ *
+ * 同日块 4 再补：判据 42 → **43**（H1，`GET /api/admin/novels/stats` 那句 SQL）。
+ * 这一格为什么落在这支探针里：管理页那一档 e2e 伺服的是**假管理端点**（`e2e/serve-admin.mjs`），
+ * 它判得到"页面那一行摆出来没有"，判不到真后端那句 SQL。口令走 `NOVEL_READER_ADMIN_TOKEN_FILE`
+ * （`server/admin.js` 里那只 env 本来就是给探针用的），探针先自己写一个已知值再起服务。
+ *   KG4 把那句 `WHERE content_hash IS NULL OR content_hash = ''` 换成 `WHERE 1=1`（单独下）→ **只 H1 红**（42/43）
+ * ⚠ 下刀别用 `sed -i` 打**没匹配上**的模式：它照样重写整个文件，把 CRLF 静默换成 LF ⇒
+ *   语义没变、sha 却变了，"还原后核 sha 逐字相同"当场判不出来（本轮真踩到一次，靠换回 CRLF 复原）。
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -34,6 +67,13 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "anr-novels-http-"));
 const HTTP_PORT = Number(process.env.PROBE_PORT || 0) || await freePort();
 const results = [];
+/**
+ * 管理面那把口令：`server/admin.js` 的 `NOVEL_READER_ADMIN_TOKEN_FILE` 就是给探针用的
+ * （免得碰真的 `.admin_token`）。这里先自己写一个已知值，起完服务拿它打管理端点。
+ */
+const ADMIN_TOKEN = "probe-admin-token";
+const adminTokenFile = path.join(workDir, "admin-token");
+fs.writeFileSync(adminTokenFile, ADMIN_TOKEN, "utf-8");
 
 function check(name, ok, detail = "") {
   results.push({ name, ok });
@@ -49,6 +89,7 @@ const server = spawn(process.execPath, [path.join(repoRoot, "server", "index.js"
     HTTPS_PORT: String(await freePort()),
     // 一只 env 退掉全部落盘位置（DB / 备份 / 口令 / 证书 / rag-config / tts 缓存与中转）
     NOVEL_READER_DATA_DIR: workDir,
+    NOVEL_READER_ADMIN_TOKEN_FILE: adminTokenFile,
   },
 });
 let logs = "";
@@ -215,8 +256,9 @@ try {
   check("E2 alice join 成功（200 ok:true）", joinAlice.status === 200 && joinAlice.json?.ok === true,
     `status=${joinAlice.status} body=${JSON.stringify(joinAlice.json)}`);
   const joinBob = await api("POST", `/api/novels/${BOOK_1}/join`, {}, bobToken);
-  const listAlice = (await api("GET", "/api/novels?username=probe-novels-alice")).json ?? [];
-  const listBob = (await api("GET", "/api/novels?username=probe-novels-bob")).json ?? [];
+  // 身份只认 token（2026-10-15 审查 ②）：列表路由不再认 `?username=`，所以这两发各带自己的令牌
+  const listAlice = (await api("GET", "/api/novels", undefined, aliceToken)).json ?? [];
+  const listBob = (await api("GET", "/api/novels", undefined, bobToken)).json ?? [];
   const rowOf = (arr) => arr.find((n) => n.id === BOOK_1);
   check("E3 加入是**按人**记的：alice 与 bob 各自那一发 join 只改自己那一格",
     joinBob.status === 200 && rowOf(listAlice)?.joined === true && rowOf(listBob)?.joined === true,
@@ -225,14 +267,125 @@ try {
   // N8b 刀：leave 路由 `db.leaveNovel(req._username, ...)` 改成 `db.deleteNovel(req.params.id)` → E4/E5 红
   // （跨用户红线：alice 下架不许把 bob 那一格、以及书本身一起带走）
   const leaveAlice = await api("POST", `/api/novels/${BOOK_1}/leave`, {}, aliceToken);
-  const listAlice2 = (await api("GET", "/api/novels?username=probe-novels-alice")).json ?? [];
-  const listBob2 = (await api("GET", "/api/novels?username=probe-novels-bob")).json ?? [];
+  const listAlice2 = (await api("GET", "/api/novels", undefined, aliceToken)).json ?? [];
+  const listBob2 = (await api("GET", "/api/novels", undefined, bobToken)).json ?? [];
   check("E4 alice 下架只摘自己那一格：alice.joined 变 false，bob 那格不受动",
     leaveAlice.status === 200 && rowOf(listAlice2)?.joined === false && rowOf(listBob2)?.joined === true,
     `alice.joined=${rowOf(listAlice2)?.joined} bob.joined=${rowOf(listBob2)?.joined}`);
   const stillThere = await api("GET", `/api/novels/${BOOK_1}`);
   check("E5 leave 不舍得删书：这本本身还在（别人书架上那本不许被连带干掉）",
     stillThere.status === 200, `status=${stillThere.status}`);
+
+  // ── F. 重传 / 未知 id / 错误码透传 / 限流（第四轮补，2026-10-15）──
+  // F1 刀：`insertChapters` 摘掉"先删该书旧章"那一句 → F1 红（复演读数：3 章重传成 1 章后仍数到 3 条）
+  const shrink = bookBody(BOOK_1, "缩水重传");
+  shrink.chapters = [bookBody(BOOK_1, "x").chapters[0]];
+  shrink.novel.chapterCount = 1;
+  await api("POST", "/api/novels", shrink, aliceToken);
+  const afterShrink = await api("GET", `/api/novels/${BOOK_1}/chapters`, undefined, aliceToken);
+  check("F1 同 id 重传且章变少时旧章不残留（本应只剩 1 条）",
+    Array.isArray(afterShrink.json) && afterShrink.json.length === 1,
+    `chapters=${Array.isArray(afterShrink.json) ? afterShrink.json.length : `status=${afterShrink.status}`}`);
+
+  // F2 刀：`/chapters` 里摘掉那一次 `db.getNovel` 存在性判断 → F2 红（回 200 空数组）
+  const ghostCh = await api("GET", "/api/novels/no-such-book/chapters", undefined, aliceToken);
+  check("F2 未知 id 拉正文 → 404（不是 200 空壳，别让客户端把「查无此书」读成「这本书 0 章」）",
+    ghostCh.status === 404, `status=${ghostCh.status}`);
+
+  // F3 刀：全局错误处理器改回 `res.status(500)` → F3 红
+  const badJson = await fetch(`${base}/api/novels`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${aliceToken}` },
+    body: "{",
+  });
+  check("F3 畸形 JSON 回 400（错误处理器透传 err.status，不许一律 500）",
+    badJson.status === 400, `status=${badJson.status}`);
+
+  // F4 刀：上传路由 `res.json(hashDropped ? … : …)` 改回 `res.json({ ok: true, novelId })` → F5 红
+  const junkUp = await api("POST", "/api/novels", bookBody("probe-book-junk", "坏指纹上传", { contentHash: "NOT-A-HASH" }), aliceToken);
+  check("F5 指纹没被收下时回执要带 hashDropped（不许静默丢弃）",
+    junkUp.status === 200 && junkUp.json?.hashDropped === true, `status=${junkUp.status} body=${JSON.stringify(junkUp.json)}`);
+  const goodUp = await api("POST", "/api/novels", bookBody("probe-book-good", "好指纹上传", { contentHash: HASH_B }), aliceToken);
+  check("F5b 对照：指纹收下时不带 hashDropped（不许多喊）",
+    goodUp.status === 200 && !("hashDropped" in (goodUp.json ?? {})), `body=${JSON.stringify(goodUp.json)}`);
+
+  // F7 刀：上传路由改回"采纳客户端给的章节 id"（`id: ch.id || ...`）→ F7 红
+  // （真打读数：bob 冒用 alice 那本的章节 id 上传 ⇒ alice 那本 2 章变 1 章）
+  await api("POST", "/api/novels", bookBody(BOOK_1, "被抢的那本"), aliceToken);
+  const beforeA = await api("GET", `/api/novels/${BOOK_1}/chapters`, undefined, aliceToken);
+  const stealBody = bookBody("probe-book-steal", "抢章的书");
+  stealBody.chapters = [{ ...stealBody.chapters[0], id: `${BOOK_1}-ch0` }];
+  await api("POST", "/api/novels", stealBody, bobToken);
+  const afterA = await api("GET", `/api/novels/${BOOK_1}/chapters`, undefined, aliceToken);
+  const afterSteal = await api("GET", "/api/novels/probe-book-steal/chapters", undefined, bobToken);
+  check("F7 别人拿我这本书的章节 id 上传，不许把我的章抢走（章 id 由服务端按本书生成）",
+    Array.isArray(afterA.json) && Array.isArray(beforeA.json)
+      && afterA.json.length === beforeA.json.length && afterA.json.length > 0
+      && afterSteal.json?.[0]?.id === "probe-book-steal-ch0",
+    `alice 那本 ${beforeA.json?.length}→${afterA.json?.length} 章；bob 那本首章 id=${afterSteal.json?.[0]?.id}`);
+
+  // F8 刀：列表路由改回认 `req.query.username` → F8 红
+  // （真打读数：bob 拿自己的令牌问 `?username=alice`，读回的是 alice 的 joined=true）
+  await api("POST", "/api/novels", bookBody("probe-book-lst", "只给 alice 上架的那本"), aliceToken);
+  await api("POST", "/api/novels/probe-book-lst/join", {}, aliceToken);
+  const bobPeek = await api("GET", "/api/novels?username=probe-novels-alice", undefined, bobToken);
+  const bobRow = (bobPeek.json ?? []).find((n) => n.id === "probe-book-lst");
+  const anonPeek = await api("GET", "/api/novels?username=probe-novels-alice");
+  const anonRow = (anonPeek.json ?? []).find((n) => n.id === "probe-book-lst");
+  check("F8 书架列表的身份只认 token：拿 bob 的令牌问 alice 的名字，读到的必须是 bob 的状态（false）；未登录则连 joined 位都没有",
+    bobRow?.joined === false && anonRow?.joined === undefined,
+    `bob 读到 joined=${bobRow?.joined}；未登录读到 joined=${anonRow?.joined}`);
+
+  // ── G. 补指纹那一格（PATCH /api/novels/:id/hash，2026-10-15 第五轮「补指纹升级」块 2）──
+  // 为什么要有这一条端点：老书（指纹功能上线之前导的）在本机与后端两处都没有 `content_hash`，
+  // 而这一格是**别的设备**按内容认这本的唯一凭据（客户端只在自己那一行上补得动）。
+  // 三条形状各自对应一把刀：
+  //   KG1 路由里摘掉 `AND (content_hash IS NULL OR content_hash = '')` → G2 红（fill-once 被破坏）
+  //   KG2 路由里摘掉 `sanitizeContentHash` 那道形状校验        → G1 红（脏形状落库）
+  //   KG3 路由里摘掉 `authNovel`                              → G3 红
+  // G1 与 G2 各自用一本书：同一本上先落一枚脏值会把 G2 那一幕的起点带坏
+  // （KG2 那把刀实测：脏值落进 G1 那本之后 G1／G2 一起红，账就分不清是谁的牙了）。
+  await api("POST", "/api/novels", bookBody("probe-book-nohash", "没指纹那本"), aliceToken);
+  await api("POST", "/api/novels", bookBody("probe-book-nohash2", "没指纹那本之二"), aliceToken);
+  const hashBeforePatch = (await api("GET", "/api/novels/probe-book-nohash")).json?.novel?.contentHash;
+  const junkPatch = await api("PATCH", "/api/novels/probe-book-nohash/hash", { contentHash: "NOT-A-HASH" }, aliceToken);
+  const hashAfterJunk = (await api("GET", "/api/novels/probe-book-nohash")).json?.novel?.contentHash;
+  check("G1 补指纹只收 sha256 形状：脏形状回 400，且库里那一格一个字没动（不许把半截字符串存成身份）",
+    junkPatch.status === 400 && hashBeforePatch === null && hashAfterJunk === null,
+    `status=${junkPatch.status} 补前=${hashBeforePatch} 补后=${hashAfterJunk}`);
+
+  const firstPatch = await api("PATCH", "/api/novels/probe-book-nohash2/hash", { contentHash: HASH_A }, aliceToken);
+  const hashAfterFirst = (await api("GET", "/api/novels/probe-book-nohash2")).json?.novel?.contentHash;
+  const secondPatch = await api("PATCH", "/api/novels/probe-book-nohash2/hash", { contentHash: HASH_B }, aliceToken);
+  const hashAfterSecond = (await api("GET", "/api/novels/probe-book-nohash2")).json?.novel?.contentHash;
+  check("G2 补指纹是 fill-once：空 → 补上（changed:true）；已有一枚再补另一枚不许改写（changed:false，读回还是原来那枚）",
+    firstPatch.status === 200 && firstPatch.json?.changed === true && hashAfterFirst === HASH_A
+      && secondPatch.status === 200 && secondPatch.json?.changed === false && hashAfterSecond === HASH_A,
+    `第一次=${JSON.stringify(firstPatch.json)} 读回=${hashAfterFirst}；第二次=${JSON.stringify(secondPatch.json)} 读回=${hashAfterSecond}`);
+
+  const anonPatch = await api("PATCH", "/api/novels/probe-book-nohash/hash", { contentHash: HASH_B });
+  check("G3 未登录不许补指纹（PATCH → 401）", anonPatch.status === 401, `status=${anonPatch.status}`);
+
+  // ── H. 管理页只读盘点（第五轮块 4）──
+  // 这一格为什么在这支探针里：管理页那一档 e2e（`e2e/specs-admin/`）伺服的是 `server/admin.html`
+  // ＋**假管理端点**（`e2e/serve-admin.mjs`），它判得到"页面那一行摆出来没有"，
+  // **判不到真后端那句 SQL**。所以真 SQL 在这儿判。
+  // 到这一步为止**恰好三本**有指纹：`probe-book-1`（C 组那次带 HASH_A 的上传）、`probe-book-good`
+  // （F5b 带 HASH_B）、`probe-book-nohash2`（G2 补上的 HASH_A）；其余（含"坏指纹"那两本）都是空的。
+  //   KG4 刀：把那句 `WHERE content_hash IS NULL OR content_hash = ''` 整句摘掉 → H1 红（noHash 变成 total）
+  const stats = await api("GET", "/api/admin/novels/stats", undefined, ADMIN_TOKEN);
+  check("H1 管理页只读盘点：共 N 本、其中 M 本没有指纹（M 只数那一格空着的，不许把有指纹的算进去）",
+    stats.status === 200 && stats.json?.total >= 9 && stats.json?.noHash === stats.json.total - 3,
+    `status=${stats.status} total=${stats.json?.total} noHash=${stats.json?.noHash}（这一步应当恰好三本有指纹）`);
+
+  // F6 刀：上传路由摘掉 `rateLimit(...)` → F6 红。§局域网自用模型下它只是"防跑飞"，不是安全闸。
+  // （排在最后：这一发会把本 IP 的名额打满，之后的 POST 都会 429）
+  let saw429 = false;
+  for (let i = 0; i < 135; i++) {
+    const r = await api("POST", "/api/novels", {}, aliceToken); // 空体 ⇒ 400，不写库，只占限流名额
+    if (r.status === 429) { saw429 = true; break; }
+  }
+  check("F6 上传端点有每分钟上限（连打会收到 429）", saw429);
 } catch (e) {
   check("探针自身没有抛出", false, String(e && e.message ? e.message : e));
 } finally {

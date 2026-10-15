@@ -229,6 +229,20 @@ export type CloudFetch = (input: string, init?: RequestInit) => Promise<Response
  * ㉚㉜ 要的那一版（全家共用池子）在第 4 步的策略 SQL 落地之后才成立——那一发不改这里的任何代码，
  * 只是这里回的行从"我名下那几本"变成"全家那几本"。所以界面上每本都带 `owner_id` 那个标签。
  */
+/**
+ * 读回来的正文必须是**一个 JSON 数组**。空正文（`""`）不是"没有数据"：真云无行时回的是 `[]`
+ * （非空正文），"200 却一个字节都没有"是这一发没拿到东西。以前写成 `JSON.parse(text || "[]")`
+ * 把这两件事合成一件，于是下游把"没拿到"读成"云上没有"——退仓那条链据此把从没执行的摘格
+ * 记成"已送达"、那句"下次同步再说一遍"从此永不兑现（2026-10-15 审查 E2）。
+ */
+function parseArrayBody(text: string, status: number): unknown[] {
+  if (!text.trim()) throw new CloudError("server", status, "云端回了空正文");
+  let rows: unknown;
+  try { rows = JSON.parse(text); } catch { throw new CloudError("server", status, text); }
+  if (!Array.isArray(rows)) throw new CloudError("server", status, text);
+  return rows;
+}
+
 export async function listCloudBooks(
   cfg: CloudConfig,
   session: CloudSession | null,
@@ -249,15 +263,7 @@ export async function listCloudBooks(
   }
   const text = await res.text().catch(() => "");
   if (!res.ok) throw new CloudError(classifyCloudResponse(res.status, text, !!session), res.status, text);
-
-  let rows: unknown;
-  try {
-    rows = JSON.parse(text || "[]");
-  } catch {
-    throw new CloudError("server", res.status, text);
-  }
-  if (!Array.isArray(rows)) throw new CloudError("server", res.status, text);
-  return rows as CloudListRow[];
+  return parseArrayBody(text, res.status) as CloudListRow[];
 }
 
 /** 取一本的原文字节。**成功判据是字节数，不是"没报错"**（坑账 85：回 `error:null` 也可能什么都没拿到） */
@@ -372,7 +378,10 @@ export async function findCloudBookByHash(
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
   assertSendable(cfg);
   const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
-  const query = `select=*&content_hash=eq.${encodeURIComponent(contentHash)}&limit=1`;
+  // `status=eq.ok` 与 `listCloudBooks`（书架读的那一发）同口径：不问这一格的话，一行"下架"
+  // 的云端行会让这一手回"已有"，写腿据此回「没重传」，而书架上看不见它——用户拿到一句
+  // 「云端已有」却怎么都读不到那本（2026-10-15 审查 E4）
+  const query = `select=*&content_hash=eq.${encodeURIComponent(contentHash)}&status=eq.ok&limit=1`;
   let res: Response;
   try {
     res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_BOOKS, query), { headers: cloudHeaders(cfg, session), signal: AbortSignal.timeout(timeoutMs) });
@@ -381,13 +390,8 @@ export async function findCloudBookByHash(
   }
   const text = await res.text().catch(() => "");
   if (!res.ok) throw new CloudError(classifyCloudResponse(res.status, text, !!session), res.status, text);
-  let rows: unknown;
-  try {
-    rows = JSON.parse(text || "[]");
-  } catch {
-    throw new CloudError("server", res.status, text);
-  }
-  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const rows = parseArrayBody(text, res.status);
+  if (rows.length === 0) return null;
   return rows[0] as CloudListRow;
 }
 
@@ -467,13 +471,8 @@ export async function upsertCloudBook(
   }
   const text = await res.text().catch(() => "");
   if (!res.ok) throw new CloudError(classifyCloudResponse(res.status, text, !!session), res.status, text);
-  let rows: unknown;
-  try {
-    rows = JSON.parse(text || "[]");
-  } catch {
-    throw new CloudError("server", res.status, text);
-  }
-  const written = Array.isArray(rows) ? (rows as CloudListRow[]).find((r) => r.content_hash === row.content_hash) : undefined;
+  const rows = parseArrayBody(text, res.status) as CloudListRow[];
+  const written = rows.find((r) => r.content_hash === row.content_hash);
   if (!written) throw new CloudError("server", res.status, `云端没把那一行还回来（写了 ${row.content_hash} 却说没有）：${text.slice(0, 200)}`);
   if (written.storage_path !== row.storage_path) {
     throw new CloudError("server", res.status, `云端那一行的对象路径与送上去的不一致：${written.storage_path}`);
@@ -487,12 +486,15 @@ export async function upsertCloudBook(
  * `unknownSize` 是「有几行的 `size_bytes` 是空的」（R2-5）：那一列可以缺（管理页／旧数据／
  * 手工插的行），把它当 0 算会让界面那句「已用 X/Y」偏小、闸门也拦不住——**算不准要说出来，
  * 不许静默报一个小数**。调用方据此在回执里点名。
+ *
+ * `maxKnownBytes` 是"已经记了大小的那些行里最大的一本"：闸门把每一行没记大小的行按它估
+ * （2026-10-15 审查 E3——只报不说是不够的，闸门自己也得把这一份算进去）。
  */
 export async function fetchCloudUsageBytes(
   cfg: CloudConfig,
   session: CloudSession | null,
   deps: WriteDeps = {},
-): Promise<{ usedBytes: number; rows: number; unknownSize: number }> {
+): Promise<{ usedBytes: number; rows: number; unknownSize: number; maxKnownBytes: number }> {
   const baseUrl = normalizeCloudUrl(cfg.baseUrl);
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
   assertSendable(cfg);
@@ -505,22 +507,19 @@ export async function fetchCloudUsageBytes(
   }
   const text = await res.text().catch(() => "");
   if (!res.ok) throw new CloudError(classifyCloudResponse(res.status, text, !!session), res.status, text);
-  let rows: unknown;
-  try {
-    rows = JSON.parse(text || "[]");
-  } catch {
-    throw new CloudError("server", res.status, text);
-  }
-  if (!Array.isArray(rows)) throw new CloudError("server", res.status, text);
-  const list = rows as Array<{ size_bytes?: number | string | null }>;
+  const list = parseArrayBody(text, res.status) as Array<{ size_bytes?: number | string | null }>;
   let usedBytes = 0;
   let unknownSize = 0;
+  let maxKnownBytes = 0;
   for (const r of list) {
     const n = Number(r.size_bytes);
     if (r.size_bytes === null || r.size_bytes === undefined || !Number.isFinite(n)) unknownSize += 1;
-    else usedBytes += n;
+    else {
+      usedBytes += n;
+      if (n > maxKnownBytes) maxKnownBytes = n;
+    }
   }
-  return { usedBytes, rows: list.length, unknownSize };
+  return { usedBytes, rows: list.length, unknownSize, maxKnownBytes };
 }
 
 // 2026-10-09 口径 ㉝：这里原来有**两支删除网络原语**（删桶里那一份原文、删目录那一行），
@@ -648,14 +647,7 @@ export async function listCloudData(
   }
   const text = await res.text().catch(() => "");
   if (!res.ok) throw new CloudError(classifyDataResponse(res.status, text, true), res.status, text);
-  let rows: unknown;
-  try {
-    rows = JSON.parse(text || "[]");
-  } catch {
-    throw new CloudError("server", res.status, text);
-  }
-  if (!Array.isArray(rows)) throw new CloudError("server", res.status, text);
-  return rows as CloudDataRow[];
+  return parseArrayBody(text, res.status) as CloudDataRow[];
 }
 
 /**
@@ -703,13 +695,7 @@ export async function dropCloudCells(
     }
     const text = await res.text().catch(() => "");
     if (!res.ok) throw new CloudError(classifyDataResponse(res.status, text, true), res.status, text);
-    let rows: unknown;
-    try {
-      rows = JSON.parse(text || "[]");
-    } catch {
-      throw new CloudError("server", res.status, text);
-    }
-    if (Array.isArray(rows)) deleted.push(...(rows as CloudDataRow[]));
+    deleted.push(...(parseArrayBody(text, res.status) as CloudDataRow[]));
   }
   return deleted;
 }

@@ -59,20 +59,26 @@ const dbStub = vi.hoisted(() => ({ failNovels: false }));
  */
 const hashStore = vi.hoisted(() => new Map<string, { contentHash?: string }>());
 
-vi.mock("@/cloud/auth", () => ({
-  loadCloudConfig: vi.fn(async () => {
-    cloudStub.reads += 1;
-    return cloudStub.cfg;
-  }),
-  loadCloudSession: vi.fn(async () => {
-    cloudStub.reads += 1;
-    return cloudStub.storedSession;
-  }),
-  getLiveSession: vi.fn(async () => {
-    cloudStub.reads += 1;
-    return cloudStub.live;
-  }),
-}));
+// 只把"本机有没有配置／会话"摊成开关，其余照真身：`pending.ts` 用着 `cloudScopedKey`，
+// 整只替换会把它变成 undefined，红会落在我的桩上（第五轮块 3 之后那一趟真会走到它）
+vi.mock("@/cloud/auth", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/cloud/auth")>();
+  return {
+    ...actual,
+    loadCloudConfig: vi.fn(async () => {
+      cloudStub.reads += 1;
+      return cloudStub.cfg;
+    }),
+    loadCloudSession: vi.fn(async () => {
+      cloudStub.reads += 1;
+      return cloudStub.storedSession;
+    }),
+    getLiveSession: vi.fn(async () => {
+      cloudStub.reads += 1;
+      return cloudStub.live;
+    }),
+  };
+});
 
 vi.mock("@/db/repositories", () => ({
   loadAllNovelMeta: vi.fn().mockResolvedValue([]),
@@ -90,8 +96,25 @@ vi.mock("@/db/repositories", () => ({
   getChapterIdAt: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock("@/db/database", () => ({
-  sharedDB: { ragCache: { toArray: vi.fn().mockResolvedValue([]) } },
+vi.mock("@/db/database", () => {
+  /** 一张"什么都没有"的叠表：`cell.ts` 读 `.where().equals().toArray()`，`stack.ts` 读 `.get()` */
+  const emptyTable = () => ({
+    where: () => ({ equals: () => ({ toArray: async () => [] }) }),
+    get: async () => undefined,
+    toArray: async () => [],
+  });
+  return {
+  // 待传账（`sharedDB.settings`）与停放的原文字节（`cloudPendingBlobs`）是 `src/cloud/pending.ts` 那两张表：
+  // 第五轮块 3 之后指认那一趟会走 `pushBookToCloud`，它在"销账"那一步读它们——
+  // 不给这两张表，那一发会抛在我自己的桩上（实测：回执变成"指纹没算出来"）
+  sharedDB: {
+    ragCache: { toArray: vi.fn().mockResolvedValue([]) },
+    settings: {
+      get: vi.fn().mockResolvedValue(undefined),
+      put: vi.fn().mockResolvedValue(undefined),
+      delete: vi.fn().mockResolvedValue(undefined),
+    },
+  },
   getUserDB: () => ({
     novels: {
       put: vi.fn(),
@@ -101,9 +124,18 @@ vi.mock("@/db/database", () => ({
         return [];
       }),
     },
-    chapters: { put: vi.fn() },
+    chapters: { put: vi.fn(), where: () => ({ equals: () => ({ toArray: async () => [] }) }) },
+    // 四张叠表按"这一台什么都没有"给全：便宜件那几发于是回 `skipped:empty`（零发），
+    // 而不是抛在"表是 undefined"上——后者会让那几条判据变成"绿在桩上"（同 §43 那一簇的老坑）
+    notes: emptyTable(), summaries: emptyTable(), maps: emptyTable(), graphs: emptyTable(),
+    cloudPendingBlobs: {
+      put: vi.fn().mockResolvedValue(undefined),
+      get: vi.fn().mockResolvedValue(undefined),
+      delete: vi.fn().mockResolvedValue(undefined),
+    },
   }),
-}));
+  };
+});
 
 vi.mock("@/lib/api-client", () => ({ apiFetch: vi.fn() }));
 vi.mock("@/lib/broadcast", () => ({ broadcast: { onDataChanged: () => () => {}, send: vi.fn() } }));
@@ -192,6 +224,12 @@ beforeEach(() => {
     return true;
   });
   parser.parseFile.mockReset();
+  // 后端那一发（第五轮块 2 的 `PATCH /api/novels/:id/hash`）默认回"补上了"：
+  // 这一档判的是云端那几发与指纹怎么落，后端那格的手感由 `probe:novels-http` 的 G1..G3 真打 HTTP 判。
+  // 不装这一枚的话 `apiFetch()` 回 `undefined`，`res.ok` 当场抛，回执会多一句"后端那一格没补上"。
+  vi.mocked(apiFetch).mockReset().mockResolvedValue({
+    ok: true, status: 200, json: async () => ({ ok: true, changed: true }),
+  } as unknown as Response);
 
   fake = createFakeCloud({ books: [fakeBook({ content_hash: "h1", title: "起风了", body: BODY })] });
   fetchBackup = globalThis.fetch;
@@ -836,9 +874,17 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
  * `server/database.js:23-33` 都只留拆好的正文、不留那份字节 ⇒ 任何"自动重算"都算不回同一枚。
  * 量到的影响面是全量（他真机 7 本／8 张格子，§43.3），所以这一只必须是界面。
  *
- * 两条要紧的牙：①指认之后**恰好一发**，`key` 是那只文件的 sha256（不是本机 novelId）；
+ * 两条要紧的牙：①指认之后 `cloud_data` 上**恰好一发**（进度那一发），`key` 是那只文件的 sha256（不是本机 novelId）；
  * ②选中的文件名与书架那本对不上时**先问一次**——按错的字节落指纹会让这本在云端认成另一本，
  * 而那一发覆写下去回不来（取消那一臂要一个字都不写、一发都不出去）。
+ *
+ * 第五轮「补指纹升级」之后这一簇多了三件事，各自在这一档判一次：
+ * - **块 3**：指认顺手把原文也送上云（落在 `cloud_books` 那一行与桶里那只对象上，**不在** `cloud_data` 上
+ *   ⇒ "恰好一发"那句数不到它，所以另判一句 `objectCalls()`）；
+ * - **便宜件**：那五格各推一发。本档四张叠表都是空的 ⇒ 那四发回 `skipped:empty`（零发），
+ *   所以 `cloud_data` 仍然只有进度那一发；"有数据时四格各发一发"那一半在
+ *   `src/components/settings/__tests__/HashBackfill.test.tsx` 判（那一档给了真表）；
+ * - **块 1**：整只工具换成了共用组件 `HashBackfill`（云中立的那一半在设置页那只上判）。
  */
 describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", () => {
   const NOHASH = "n-nohash";
@@ -900,7 +946,10 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     const list = c.querySelector("[data-hash-nohash-list]");
     expect(list, "有一本没指纹时那一栏必须出现").toBeTruthy();
     expect(list?.textContent).toContain("没有指纹");
-    expect(list?.textContent).toContain("上不了云");
+    // 文案与云解耦（第五轮块 1）：这句说的是"指纹是什么、为什么要你指认"，不再写"它们的阅读进度上不了云"
+    // ——那句在云关着时读不通，正是这一块要解开的结（云中立的那一半在设置页那只工具上判）
+    expect(list?.textContent).toContain("重新指认");
+    expect(list?.textContent).not.toContain("上不了云");
     expect(line(c, NOHASH)?.textContent).toContain("没指纹那本");
     expect(pick(c, NOHASH), "每一本都得有一只自己的手（不许只做一句总述）").toBeTruthy();
     // 对照臂：带指纹的那本必须**不**在名单里——摘掉 `!n.contentHash` 那一判，这一句先红
@@ -954,6 +1003,12 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     expect(json, "章 id 与本机 novelId 都是导入那一刻现造的 UUID，压根不许上云").not.toHaveProperty("chapterId");
     expect(json).not.toHaveProperty("novelId");
     expect(noticeOf(c)).toContain("已上云");
+    // 第五轮块 3：指认顺手把**原文那份字节**也送上云。它落在 `cloud_books` 那一行与桶里那只对象上，
+    // **不在** `cloud_data` 上——所以上面"恰好一发"那一句数不到它，两处各判一次（这里判真发出去了）
+    await waitFor(() => expect(objectCalls().length, "原文那一发要真打出去").toBeGreaterThan(0));
+    expect(objectCalls()[0].path).toBe(`/cloud/storage/v1/object/library/novels/${PICK_HASH}.txt`);
+    // 便宜件那四发在本档回 `skipped:empty`（这一台的笔记／摘要／地图／图谱都是空的），所以 `cloud_data` 仍然只有进度那一发
+    expect(dataWrites()).toHaveLength(1);
     // 补完之后这本不再出现在名单里（用户看得见的闭环）
     await waitFor(() => expect(line(c, NOHASH)).toBeNull());
   });

@@ -107,8 +107,9 @@ async function startServer({ idleMs, maxMs, envLeg }) {
       ANR_MODEL_DOWNLOAD_IDLE_MS: String(idleMs),
       ANR_MODEL_DOWNLOAD_MAX_MS: String(maxMs),
       HF_MIRROR: host(envLeg),
-      // 证书目录不存在时会触发 `mkcert -install`（动系统信任根）：把装着 mkcert 的那格从 PATH 剥掉，
-      // `generateCert` 就报"没找到"并退回 HTTP-only（这台是 WinGet 的 Links 目录）
+      // 证书目录不存在时会触发 `generateCert`：把装着 mkcert 的那格从 PATH 剥掉，它就报"没找到"、
+      // 退回 HTTP-only。**2026-10-15 起 `-install` 默认不再带**（除非显式设 `ANR_MKCERT_INSTALL=1`），
+      // 但这一剥照旧留着——探针不该有改写本机信任库的能力，哪怕是手滑设了那个 env
       PATH: (process.env.PATH || "").split(path.delimiter).filter((p) => !/[\\/](mkcert|Links)$/i.test(p)).join(path.delimiter),
     },
   });
