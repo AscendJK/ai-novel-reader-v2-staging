@@ -41,6 +41,33 @@ function errorText(kind: CloudErrorKind | undefined): string {
   return kind ? CLOUD_ERROR_TEXT[kind] : "";
 }
 
+/**
+ * 「这一格红字**该怎么修**」——一行可行动的话（2026-10-16 制作人真事：他自己撞的是 `key_bad` 那一格，
+ * 而当时的界面只说"地址或 key 不对"，没说去哪核对什么）。红字回答"哪儿不对"，这句回答"下一步做什么"。
+ * 分辨不出来时**不编**（返回 null，界面上就不出现这一行）。
+ */
+function cloudFixHint(kind: CloudErrorKind | undefined): string | null {
+  switch (kind) {
+    case "key_bad":
+      return "多半是「项目地址」与「Publishable Key」不是同一朵云，或者地址抄错了一位：到云控制台 Settings → API 里各复制一次，按「保存地址与钥匙」，再重新登录一次。";
+    case "not_signed_in":
+      return "会话过期或这台还没登录：点右边「退出云端」→ 填云端邮箱与密码 → 「登录云端」一次。";
+    case "offline":
+      return "地址没通：先把「项目地址」整串核对一遍（域名抄错一位就解析不出来），再看这台机器能不能访问外网。";
+    case "table_missing":
+    case "data_table_missing":
+    case "bucket_missing":
+    case "policy_missing":
+    case "grant_missing":
+    case "data_grant_missing":
+      return "这朵云还没建好：照 CLOUD-SETUP.md 把建库脚本跑一遍（表、桶、十二条策略缺哪一样，红字里会点名）。";
+    case "bad_credentials":
+      return "云端账号或密码不对：这个账号要在云控制台里建（应用里没有注册入口）。";
+    default:
+      return null;
+  }
+}
+
 export function CloudSettings() {
   const [cfg, setCfg] = useState<CloudConfig | null>(null);
   const [email, setEmail] = useState("");
@@ -52,6 +79,8 @@ export function CloudSettings() {
   const [busy, setBusy] = useState<"" | "save" | "login" | "probe" | "logout">("");
   const [error, setError] = useState("");
   const [probe, setProbe] = useState<CloudProbe | null>(null);
+  /** 「检查」那一格红的时候给的那句"该怎么修"（没有可行动的话时是 null，界面上就不出现那一行） */
+  const fixHint = probe && !probe.readable ? cloudFixHint(probe.error) : null;
 
   /** 把"读到的两格本机记录"摊成界面状态的唯一一份写法：`refresh` 与挂载那一趟都走它 */
   const applyState = useCallback((nextConfig: CloudConfig, session: Awaited<ReturnType<typeof loadCloudSession>>) => {
@@ -232,10 +261,17 @@ export function CloudSettings() {
 
         {phase === "on-signed-in" && (
           <div className="flex items-center justify-between gap-2 border-t pt-3">
-            <p className="text-xs text-muted-foreground">
-              已登录这台浏览器的云端账号
-              {expiresAt ? ` · 会话到 ${new Date(expiresAt).toLocaleString()} 需要重新登录` : ""}
-            </p>
+            <div className="space-y-0.5">
+              <p className="text-xs text-muted-foreground">
+                已登录这台浏览器的云端账号
+                {expiresAt ? ` · 会话到 ${new Date(expiresAt).toLocaleString()} 需要重新登录` : ""}
+              </p>
+              {/* 两个身份最容易混：书架顶上那个本地用户名跟这朵云没关系。已登录之后登录框收起来了，
+                  所以这一句在**这一支**也要写一遍（2026-10-16 制作人就是在这儿问的）。 */}
+              <p className="text-xs text-muted-foreground">
+                这个账号是你在云控制台建的那个（与书架上那个本地用户名是两件事）；要换账号或重登，点右边「退出云端」。
+              </p>
+            </div>
             <Button variant="ghost" size="sm" onClick={() => void handleLogout()} disabled={busy === "logout"}>
               <LogOut className="h-4 w-4 mr-1.5" /> 退出云端
             </Button>
@@ -268,6 +304,9 @@ export function CloudSettings() {
                 没成的挂「还没上云 N 本」＋「补发」、指认原文件时连原文一起传，全都在跑。
               */}
               <li className="text-muted-foreground">ℹ 这一颗只验「读得到吗」；上传成不成看导入那一步的回执</li>
+              {!probe.readable && fixHint && (
+                <li className="text-muted-foreground" data-cloud-fix-hint>👉 {fixHint}</li>
+              )}
             </ul>
           )}
         </div>

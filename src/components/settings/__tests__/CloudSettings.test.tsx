@@ -77,6 +77,11 @@ describe("三态（㉒）：各说各话", () => {
     expect((await sharedDB.settings.get("cloud-config:_anonymous"))?.value).toBeTruthy();
     expect((await sharedDB.settings.get("cloud-auth:_anonymous"))?.value).toBeTruthy();
 
+    // 2026-10-16 制作人在这一支问过"云端用户填在哪"：登录之后登录框收起来了，
+    // 所以这句"两个身份是两件事、要换账号点退出云端"必须在**已登录这一支**也说一遍
+    expect(screen.getByText(/与书架上那个本地用户名是两件事/)).toBeTruthy();
+    expect(screen.getByText(/点右边「退出云端」/)).toBeTruthy();
+
     fireEvent.click(screen.getByRole("button", { name: /退出云端/ }));
     await waitFor(() => expect(screen.getByText("已开启 · 未登录")).toBeTruthy());
     expect(await sharedDB.settings.get("cloud-auth:_anonymous")).toBeUndefined();
@@ -172,9 +177,31 @@ describe("「检查」那三行读数不许合成一句假话", () => {
     await waitFor(() => expect(screen.getByText(/Invalid API key/)).toBeTruthy());
     expect(screen.getByText(/云端有回话/)).toBeTruthy();
     expect(screen.queryByText(/地址与钥匙能用/)).toBeNull();
+    // 2026-10-16 加的那一行：红字只回答"哪儿不对"，还得说"下一步做什么"——
+    // 制作人当天真撞的就是这一格（界面那时只说"地址或 key 不对"，没说去哪核对什么）
+    expect(document.querySelector("[data-cloud-fix-hint]")?.textContent, "得给可行动的那一步").toMatch(/不是同一朵云|各复制一次/);
   });
 
-  /** 同上那一格，但坏在"根本没出去"：第一行必须跟着改口，不许仍然报"有回话" */
+  it("对照臂：坏在「地址根本连不上」时给的是**另一句**（不许和「钥匙不对」混成一句）", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    // 摆一份**还没过期**的会话（这样第一行不会变成"没登录"），再把 fetch 打成"连不上" ⇒ 这一格的形状就是 offline
+    await sharedDB.settings.put({
+      key: "cloud-auth:_anonymous",
+      value: { accessToken: "t", refreshToken: "r", expiresAt: Date.now() + 3_600_000, userSub: "s" },
+    });
+    globalThis.fetch = (() => { throw new TypeError("Failed to fetch"); }) as unknown as typeof fetch;
+    fireEvent.click(screen.getByRole("button", { name: /检查/ }));
+
+    await waitFor(() => expect(document.querySelector("[data-cloud-fix-hint]")).toBeTruthy());
+    const hint = document.querySelector("[data-cloud-fix-hint]")!.textContent ?? "";
+    expect(hint, "连不上要给「核对地址」那一步").toMatch(/核对|解析/);
+    expect(hint, "连不上却教人去换钥匙＝把人支错方向").not.toMatch(/不是同一朵云|各复制一次/);
+  });
+
   it("key 里有非 ASCII → 第一行不许说「有回话」，且假云零命中", async () => {
     const toggle = await renderPanel();
     fireEvent.click(toggle);
