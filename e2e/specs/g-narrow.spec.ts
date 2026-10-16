@@ -251,3 +251,48 @@ test("G5 竖屏转横屏：当前章必须还是那一章，不许回到第一�
   }, USER);
   expect(stored, "转屏之后落盘的当前章不再是第三章").toBe(2);
 });
+
+/**
+ * G6 设置页在窄屏下的几何（2026-10-16 拆页时欠的账，当晚只目验过）。
+ *
+ * 拆页后导航在窄屏收成**顶部横滑标签条**（`SettingsScreen.tsx` 的 `md:` 断点两侧同一份
+ * `PAGES` 渲染）。这一组要钉的形状：六类**一页都不少**（少一类的症状是"手机上找不到那一格
+ * 设置"，不报错）、横滑要真能滑到最后一枚、导航条不许换行（换行＝两行标签挤占内容半屏）、
+ * 每一页都不许把页面撑出横向滚动。桌面那一档的"每页挂对组件"在 `SettingsScreen.test.tsx`
+ * （jsdom）判，这里只量几何——版面是只有真浏览器量得出的那半。
+ */
+test("G6 设置页窄屏：六类 tab 横滑全摸得到、导航不换行、逐页零横向溢出", async ({ page }) => {
+  test.setTimeout(60_000);
+  await stubBackend(page, { ...idleTtsStatus });
+  await seedSession(page, { username: USER, offline: true });
+  await openApp(page);
+  await openSettings(page);
+
+  const tabs = page.locator("[data-settings-tab]");
+  await expect(tabs, "六类一页都不少").toHaveCount(6);
+
+  // 导航条必须是一行：容器比它所有 tab 加起来还高，就是折成两行了
+  const nav = page.locator("[data-settings-nav]");
+  const navBox = await nav.boundingBox();
+  const tabBox = await tabs.first().boundingBox();
+  expect(navBox && tabBox, "导航条或 tab 没有几何尺寸").toBeTruthy();
+  expect(navBox!.height, "导航条折行了（高度超过两枚 tab）").toBeLessThan(tabBox!.height * 2);
+
+  for (const tab of ["api", "sync", "voice", "search", "data", "about"] as const) {
+    await page.locator(`[data-settings-tab="${tab}"]`).click();
+    await expect(page.locator(`[data-settings-page="${tab}"]`)).toBeVisible();
+    // 每一页都不许把页面撑出横向滚动（越界元素会被点名）
+    await expectNoHorizontalOverflow(page);
+    // 返回条钉在最上：切到哪一页它都在、都摸得到（设置屏的脱身出口不能只在第一页好使）
+    await expectUnblocked(page.getByRole("button", { name: "返回" }));
+  }
+
+  // 横滑要真能滑到最后一枚：把「关于与快捷键」滚进视口后必须命中测试能摸到（命中测试
+  // 是硬的——被容器裁掉的元素照样有几何尺寸，`toBeInViewport` 之外还要 expectUnblocked）
+  const last = page.locator('[data-settings-tab="about"]');
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport();
+  await expectUnblocked(last);
+  await last.click();
+  await expect(page.locator('[data-settings-page="about"]')).toBeVisible();
+});
