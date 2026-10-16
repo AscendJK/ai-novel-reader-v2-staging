@@ -140,20 +140,23 @@ export const Header = memo(function Header({ inBook, bookTitle, onBack, onSettin
           动作都写在面板里（各自暂停／连云端一起停／恢复）——一次误点不再把同步关掉。
         */}
         <div className="relative">
+          {/*
+            一整枚按钮、**上下两行**（2026-10-16 制作人拍：横排那版太长，两行叠起来、字号收小）。
+            两行各是某一格自己的颜色：一眼能看出"哪条腿断了"。动作仍不在这一枚上——点它只开面板。
+          */}
           <button
-            className="text-xs flex items-center gap-1.5 px-1.5 py-0.5 rounded mr-1 transition-colors bg-muted/60 hover:bg-muted"
+            className="flex flex-col items-start leading-tight text-[10px] px-1.5 py-1 rounded mr-1 transition-colors bg-muted/60 hover:bg-muted"
             onClick={() => setShowPanel((v) => !v)}
             title={panelTitle}
             aria-label={panelTitle}
           >
-            <span data-leg="backend" className={`flex items-center gap-0.5 ${TONE_CLASS[backend.tone]}`}>
-              {backend.tone === "ok" ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-              <span className="hidden md:inline">{backend.label}</span>
+            <span data-leg="backend" className={`flex items-center gap-1 whitespace-nowrap ${TONE_CLASS[backend.tone]}`}>
+              {backend.tone === "ok" ? <Wifi className="h-3 w-3 shrink-0" /> : <WifiOff className="h-3 w-3 shrink-0" />}
+              {backend.label}
             </span>
-            <span className="text-muted-foreground/50 hidden md:inline">·</span>
-            <span data-leg="cloud" className={`flex items-center gap-0.5 ${TONE_CLASS[cloudLeg.tone]}`}>
-              {cloudLeg.tone === "ok" ? <Cloud className="h-3 w-3" /> : <CloudOff className="h-3 w-3" />}
-              <span className="hidden md:inline">{cloudLeg.label}</span>
+            <span data-leg="cloud" className={`flex items-center gap-1 whitespace-nowrap ${TONE_CLASS[cloudLeg.tone]}`}>
+              {cloudLeg.tone === "ok" ? <Cloud className="h-3 w-3 shrink-0" /> : <CloudOff className="h-3 w-3 shrink-0" />}
+              {cloudLeg.label}
             </span>
           </button>
 

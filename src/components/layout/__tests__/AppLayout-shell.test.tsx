@@ -73,7 +73,7 @@ vi.mock("../Header", () => ({
 }));
 vi.mock("../BookSelect", () => ({ BookSelect: panel("BookSelect")() }));
 vi.mock("@/components/reader/ReadingPanel", () => ({ ReadingPanel: panel("ReadingPanel")() }));
-vi.mock("@/components/settings/ApiSettings", () => ({ ApiSettings: panel("ApiSettings")() }));
+vi.mock("@/components/settings/SettingsScreen", () => ({ SettingsScreen: panel("SettingsScreen")() }));
 vi.mock("@/components/notes/GlobalNotes", () => ({ GlobalNotes: panel("GlobalNotes")() }));
 // 登录这块要判"外壳递出去的那句失败原因"，所以 props 每次渲染都记（同 Header 的取法）
 vi.mock("@/components/login/UsernameLogin", () => ({
@@ -245,12 +245,12 @@ describe("四块主视图谁在屏上", () => {
       useNovelStore.getState().setCurrentNovel(BOOK);
     });
     clickHeader("onSettings");
-    expect(screen.getByTestId("ApiSettings")).toBeInTheDocument();
+    expect(screen.getByTestId("SettingsScreen")).toBeInTheDocument();
     expect(screen.queryByTestId("BookSelect")).toBeNull();
     expect((screen.getByTestId("ReadingPanel").parentElement as HTMLElement).style.display,
       "设置页底下压着阅读器的话，窄屏上点设置会点到下一页").toBe("none");
     clickHeader("onBack");
-    expect(screen.queryByTestId("ApiSettings")).toBeNull();
+    expect(screen.queryByTestId("SettingsScreen")).toBeNull();
     act(() => {
       useNovelStore.getState().setCurrentNovel(null);
     });
@@ -335,12 +335,12 @@ describe("三枚全局快捷键", () => {
     act(() => {
       binding("?").action();
     });
-    expect(screen.getByTestId("ApiSettings")).toBeInTheDocument();
+    expect(screen.getByTestId("SettingsScreen")).toBeInTheDocument();
     expect(screen.getByTestId("ShortcutHelp")).toBeInTheDocument();
     act(() => {
       binding("Escape").action();
     });
-    expect(screen.queryByTestId("ApiSettings"), "Escape 只管一块的话，另一块会一直挡屏").toBeNull();
+    expect(screen.queryByTestId("SettingsScreen"), "Escape 只管一块的话，另一块会一直挡屏").toBeNull();
     expect(screen.queryByTestId("GlobalNotes")).toBeNull();
     expect(screen.queryByTestId("ShortcutHelp")).toBeNull();
   });

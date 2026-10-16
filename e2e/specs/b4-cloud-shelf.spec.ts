@@ -5,7 +5,7 @@ import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT, CLOUD_ACCOUNT_SUB, fakeBook, ty
 import { mapFixture, mapPlace } from "../fixtures/map";
 import { openApp, sel } from "../pages/app";
 import {
-  enableCloudFromUi, leaveSettings, loginThroughUi, openSettings, openSummaryPanel, signIn, signOut,
+  enableCloudFromUi, gotoSettingsPage, leaveSettings, loginThroughUi, openSettings, openSummaryPanel, signIn, signOut,
 } from "../pages/settings";
 import { panel } from "../pages/panel";
 import { chapterSection, miniNovel, importFiles, txtFile, openBook, backToShelf, navChapter, makeLegacyRow } from "../pages/shelf";
@@ -793,6 +793,7 @@ test.describe("一期：阅读进度那一格上云／下云（①②㉛㉞）",
 
     // 正臂：把云总开关关掉。会话还在（没退出登录），所以这一格唯一能拦住的只有那道开关闸。
     await openSettings(page);
+    await gotoSettingsPage(page, "sync");
     await page.locator("#cloud-enabled").click();
     await expect(page.locator("#cloud-enabled")).not.toBeChecked();
     await leaveSettings(page);

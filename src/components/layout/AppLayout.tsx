@@ -2,7 +2,7 @@ import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { Header } from "./Header";
 import { BookSelect } from "./BookSelect";
 import { ReadingPanel } from "@/components/reader/ReadingPanel";
-import { ApiSettings } from "@/components/settings/ApiSettings";
+import { SettingsScreen } from "@/components/settings/SettingsScreen";
 import { UsernameLogin } from "@/components/login/UsernameLogin";
 import { DebugPanel } from "@/components/common/DebugPanel";
 import { ShortcutHelp } from "@/components/common/ShortcutHelp";
@@ -258,12 +258,8 @@ export function AppLayout() {
             <ReadingPanel />
           </LocalErrorBoundary>
         </div>
-        {/* Settings overlay */}
-        {showSettings && (
-          <div className="h-full overflow-auto">
-            <ApiSettings onBack={() => setShowSettings(false)} />
-          </div>
-        )}
+        {/* Settings overlay —— 自己管滚动（返回带与左侧导航不许跟着滚），所以外面不再套 overflow-auto */}
+        {showSettings && <SettingsScreen onBack={() => setShowSettings(false)} />}
         {/* Notes overlay */}
         {showNotes && !currentNovel && (
           <div className="h-full overflow-auto">

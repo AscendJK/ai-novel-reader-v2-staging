@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { stubBackend, idleTtsStatus } from "../fixtures/backend";
 import { sel, expectUnblocked } from "../pages/app";
-import { addProvider, leaveSettings, openSettings, settings, signIn, signOut } from "../pages/settings";
+import { addProvider, gotoSettingsPage, leaveSettings, openSettings, settings, signIn, signOut } from "../pages/settings";
 import { importFiles, miniNovel, shelfCard, txtFile } from "../pages/shelf";
 
 /**
@@ -293,6 +293,7 @@ function storageRow(page: Page, label: string) {
 
 test("D9 存储管理：写着「可清理」的每一行都必须真有出口，点了不许毫无反应", async ({ page }) => {
   await openSettings(page);
+  await gotoSettingsPage(page, "data");
   const clean = storageRow(page, "嵌入模型").getByRole("button", { name: "清理" });
   // 前提：storage-stats 把 embedding-models 标成 cleanable，面板必然渲染出这枚按钮。
   // 这枚按钮本身有没有效才是这条判据要问的。
@@ -313,6 +314,7 @@ test("D9 存储管理：写着「可清理」的每一行都必须真有出口�
 
 test("D10 存储管理：确认框点取消不许谎报「清理完成」，点确认要有落点且按钮要放开", async ({ page }) => {
   await openSettings(page);
+  await gotoSettingsPage(page, "data");
   const clean = storageRow(page, "TTS 语音模型").getByRole("button", { name: "清理" });
   await expect(clean).toBeEnabled();
 
@@ -341,6 +343,8 @@ test("D11 备份：真浏览器里导出 JSON，正文要带得上去、钥匙�
   await expect(shelfCard(page, "备份里的书")).toBeVisible();
   await openSettings(page);
   await addProvider(page, { name: "备份里的配置", key: FAKE_KEY });
+  // 「导出 JSON」在第二页「本机数据」；addProvider 在落地页（API 配置）就办完了
+  await gotoSettingsPage(page, "data");
 
   // 前提：钥匙真已落进浏览器存储。少了这一步，下面的"不含"可能只是没写进去的空场。
   const stored = await readSharedSetting<{ apiKey?: string }[]>(page, `api-providers:${USER_A}`);
@@ -382,6 +386,7 @@ test("D12 分类明细里每一枚「清理」都要弹自己那一类的确认�
   // D9 只盯嵌入模型那一行；这一条把"清单会不会各写一份然后对不上"变成机器判据：
   // storage-stats 以后再加一类 cleanable，忘了接出口就在这儿红，不用人再去看源码。
   await openSettings(page);
+  await gotoSettingsPage(page, "data");
   // 从按钮往上找它所在的那一行（`div.rounded-lg.border` 会连包住整组的外层一起命中，
   // 那样第一"行"里就有三枚按钮，红了也说不清是哪一类没接上）
   const rows = page.locator(
@@ -423,6 +428,7 @@ test("D13 清理「嵌入模型」要真把缓存文件删掉，删完那一行�
   expect(await transformersCacheCount(page), "前提：三条都种进去了").toBe(3);
 
   await openSettings(page);
+  await gotoSettingsPage(page, "data");
   const row = storageRow(page, "嵌入模型");
   const bytes = row.locator("span.font-mono");
   await expect(bytes, "前提：这一行报的不是 0 B，否则下面的\"落回 0\"是空场").not.toHaveText("0 B");
@@ -442,6 +448,7 @@ test("D14 清理 TTS 残留：回执要报数，不许被一句「清理完成�
   // "没有发现残留文件"。用户点这枚按钮要的答案就是"清了几个"，通用文案盖掉它
   // 等于这个功能只做了一半（StorageManager 里两处 setMessage 并存的形状）。
   await openSettings(page);
+  await gotoSettingsPage(page, "data");
   page.on("dialog", (d) => void d.accept());
   await page.getByRole("button", { name: "清理残留" }).click();
   await expect(page.getByText("没有发现残留文件")).toBeVisible();
@@ -473,6 +480,7 @@ test("D15 导入别人给的备份：里面的 API 配置不许进浏览器，�
     ],
   };
   await openSettings(page);
+  await gotoSettingsPage(page, "data");
   await page.locator("#import-backup").setInputFiles({
     name: "backup.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(backup), "utf8"),
   });
@@ -533,6 +541,7 @@ test("D16 设置屏滚到底再开下拉：列表不许跑到屏幕外，最后�
   // 抬的只有这一步的等待，几何判据仍在原预算内。
   await expect(shelfCard(page, "下拉书03")).toBeVisible({ timeout: 25_000 });
   await openSettings(page);
+  await gotoSettingsPage(page, "data");
 
   const gap = await stickToBottom(page, "#export-novel");
   expect(gap, "前提：触发器得贴着视口底，不然这一条量不到「贴底往哪儿开」").toBeLessThan(140);

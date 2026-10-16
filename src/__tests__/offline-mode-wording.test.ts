@@ -14,7 +14,7 @@
  *
  * **确认框那一处不走静态**：`ApiSettings.tsx:312` 本来就有一句带「云端书库」的注释，
  * 拿 `includes("云端书库")` 去扫整只文件会**恒真**（坑 184：注释把命中喂饱了）。
- * 那一格由 `ApiSettings.test.tsx` 里那条"确认文案要点名云端"判——它读的是真的 `window.confirm` 入参。
+ * 那一格由 `SyncPage.test.tsx` 里那条"确认文案要点名云端"判——它读的是真的 `window.confirm` 入参。那格判据 2026-10-16 拆页后搬进了 `SyncPage.test.tsx`（卡片在那一页）。
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -50,7 +50,7 @@ const READ_CODE = (rel: string) => stripComments(READ(rel));
 
 describe("离线模式的话术（甲）", () => {
   it("对照臂：设置页卡片那句「已开启。」现在确实点名了云端（这条红＝扫描器活了而实话没落地）", () => {
-    const text = READ_CODE("components/settings/ApiSettings.tsx");
+    const text = READ_CODE("components/settings/pages/SyncPage.tsx");
     expect(/"已开启。[^"]*云端[^"]*"/.test(text), "卡片说明里那句「已开启。」得写成一句带「云端」的话").toBe(true);
   });
 

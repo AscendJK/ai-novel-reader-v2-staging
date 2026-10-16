@@ -20,7 +20,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { importFiles, miniNovel, openBook, shelfCard, txtFile } from "../pages/shelf";
-import { leaveSettings, openSettings } from "../pages/settings";
+import { gotoSettingsPage, leaveSettings, openSettings } from "../pages/settings";
 import { DATA_DIR, ORIGIN, RUN, signIn } from "./fixtures";
 
 const USER = `r组真听书-${RUN}`;
@@ -86,6 +86,7 @@ function pcmPeak(buf: Buffer): { peak: number; samples: number; bytes: number } 
 async function openSettingsWithEngine(page: Page, baseURL: string, label: string): Promise<void> {
   await signIn(page, baseURL, USER);
   await openSettings(page);
+  await gotoSettingsPage(page, "voice");
   await page.getByLabel(label).click();
 }
 

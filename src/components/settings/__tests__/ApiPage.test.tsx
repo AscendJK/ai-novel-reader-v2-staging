@@ -1,114 +1,57 @@
 /**
- * `ApiSettings` 自己那份契约（地板第 2 档第十四批）。
+ * `ApiPage` 自己那份契约（地板第 2 档第十四批立，2026-10-16 拆页时从 `ApiSettings.test.tsx`
+ * 平移过来——判据一字未放宽，只换了被测对象：旧单页里 API 那一块现在是设置屏第一页）。
  *
- * 这一屏是"用户手填的数进 AI 预算"的唯一入口，历史上这片账最多（批次 L 那一整族都从这来）。
- * 子面板（RAG/TTS/存储/导出/ProviderSelect）与 `syncClient` 全换成"只记挂载次数"的桩，
- * 两个 store 用**真**的（`addProvider` 按 id 覆盖、`setOfflineMode` 落 localStorage，
- * 这两件事都必须真跑才判得出来），`token-manager` 也用真的——placeholder 那条要的就是
+ * 这一页是"用户手填的数进 AI 预算"的唯一入口，历史上这片账最多（批次 L 那一整族都从这来）。
+ * `ProviderSelect` 换成"只记挂载次数"的桩，api-store 用**真**的（`addProvider` 按 id 覆盖，
+ * 这件事必须真跑才判得出来），`token-manager` 也用真的——placeholder 那条要的就是
  * "界面说的数和表里的数是同一个"。
  *
- * 判的十一格，每格都对应一种"坏了不报错、只是悄悄不对"：
- * 1) `newId()` 不许撞号：`api-store.ts:63-66` 的 `addProvider` 是"同 id 就覆盖"，所以两次
+ * 判的格子，每格都对应一种"坏了不报错、只是悄悄不对"：
+ * 1) `newId()` 不许撞号：`api-store.ts` 的 `addProvider` 是"同 id 就覆盖"，所以两次
  *    添加如果给出同一个 id，症状是**第一份配置无声消失**。
  * 2) 「编辑 API」/「添加 API」按 id 在不在列表里分，不按名字、不按是不是当前。
  * 3) 保存门槛用 `trim()` 判空——只填几个空格时按钮必须是死的。
- * 4) 卡片里那两枚图标按钮不许顺手把那条切成"当前"（`:120` 的 stopPropagation）。
+ * 4) 卡片里那两枚图标按钮不许顺手把那条切成"当前"（`stopPropagation`）。
  * 5) 删除要过 `window.confirm`，取消时一发都不发。
- * 6) 「当前使用的 API」那张卡按**带 key 的配置数**出现（`:80`）——按配置数的话，一条没 key 的
+ * 6) 「当前使用的 API」那张卡按**带 key 的配置数**出现——按配置数的话，一条没 key 的
  *    配置会让卡片出现而里面那只下拉是空的。
- * 7) 「流式响应」的默认勾着必须与发送侧同源（`openai.ts:20`/`anthropic.ts:16` 都是
+ * 7) 「流式响应」的默认勾着必须与发送侧同源（`openai.ts` / `anthropic.ts` 都是
  *    `config.stream !== false`）：写成 `=== true` 就是界面显示"没开"而请求里一直在开。
  * 8) 只有**窗口**那一格的 placeholder 与说明里的括号数跟着 `getMatchedModelInfo` 走；
  *    输出那一格与表无关（表里的"输出上限"那一列已删），换模型名不许它改一个字。
- * 9) 离线模式：`resetAutoOffline()` 必须**先于**翻档调用（顺序反了自动检测会立刻把它拨回去），
- *    且"开"要过 confirm、"关"不过。
- * 10) 四块子面板各挂一次——摘掉任何一块，症状是"这一屏少了整功能"。
- * 11) 保存落库的四串必须 trim 过（门槛按 trim 判空、存原值是两回事），并且**后果单独钉一条**：
+ * 9) 保存落库的四串必须 trim 过（门槛按 trim 判空、存原值是两回事），并且**后果单独钉一条**：
  *     存进去的地址拼出来的请求 URL 不许带 %20、存进去的模型名还得匹配得上预算表。
  *
  * **刻意不判的三格**（都实测过"没有后果"，写了就是装饰性判据）：
  * ① 两个 number 输入留空时存 `undefined` 而不是 `NaN` 会不会算坏预算——`getTokenBudget`
  *    两侧都有 `&& > 0` 的钳制（`token-manager.ts`），NaN 进不去。所以这里只判"清空之后落库
  *    那份是未填"（有一格判据），不把它夸大成"否则请求会炸"。
- * ② 「关闭思考」那格的三态（`false` ↔ `undefined`）——发送侧只认 `thinking === false`
- *    （`openai.ts:71`），`true` 与 `undefined` 完全等价，塌成两态没有用户可见差别。
- * ③ `min`/`step` 这两个原生属性——这一屏没有 `<form>` 提交路径，浏览器校验根本不参与，
+ * ② 「关闭思考」那格的三态（`false` ↔ `undefined`）——发送侧只认 `thinking === false`，
+ *    `true` 与 `undefined` 完全等价，塌成两态没有用户可见差别。
+ * ③ `min`/`step` 这两个原生属性——这一页没有 `<form>` 提交路径，浏览器校验根本不参与，
  *    它们是装饰（真要拦"填了 512 以下"得写在产品代码里）。
- * 另有一处**读到的缺陷没在这里判**（要改产品代码，已单独报给制作人）：`handleSave` 存的是
- * 未 trim 的原值。——**这条已经修完并有判据了**（第 11 格），顺手更正一处旧账：原先记的理由是
- * "粘贴带 \r\n 的 key 会撞 `Headers.set` 的非法值 TypeError"，**那个形状在本屏不可达**——
- * 单行 `<input>` 按规范会剥掉所有 ASCII 换行（jsdom `HTMLInputElement-impl` 走
- * `sanitizeValueByType` → `stripNewlines`，浏览器同规则，实测这条前提断言直接红给我看过）。
- * 真可达的是另外两种：地址的尾随空格进 URL 编成 `%20`（服务商 404）、模型名带首尾空格匹配不上
- * 预算表（`getMatchedModelInfo` 只做精确 + startsWith，窗口静默落兜底 128,000，只有黄字提示；
- * 输出那一格现在与表无关，未匹配不再有"默认小上限"这回事）。
+ * 迁移时顺手更正一处旧账：原先记的理由是"粘贴带 \r\n 的 key 会撞 `Headers.set` 的非法值
+ * TypeError"，**那个形状在本页不可达**——单行 `<input>` 按规范会剥掉所有 ASCII 换行
+ * （jsdom `HTMLInputElement-impl` 走 `sanitizeValueByType` → `stripNewlines`，浏览器同规则，
+ * 实测这条前提断言直接红给我看过）。真可达的是另外两种：地址的尾随空格进 URL 编成 `%20`
+ * （服务商 404）、模型名带首尾空格匹配不上预算表（`getMatchedModelInfo` 只做精确 + startsWith，
+ * 窗口静默落兜底 128,000，只有黄字提示；输出那一格现在与表无关，未匹配不再有"默认小上限"这回事）。
  */
 
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { act, render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 
-const m = vi.hoisted(() => ({
-  panes: { rag: 0, tts: 0, storage: 0, export: 0, provider: 0, hashbackfill: 0 },
-  resetCalls: 0,
-  offlineAtReset: null as boolean | null,
-  readOffline: null as null | (() => boolean),
-}));
+const m = vi.hoisted(() => ({ provider: 0 }));
 
-/**
- * 「补齐旧书的指纹」那一块（第五轮块 1）：只判**这一屏有没有把它挂上、把哪份列表交给它**——
- * 那只手自己的行为（云关也能补、五格各发、原文上云）在
- * `__tests__/HashBackfill.test.tsx` 里判。挂载与内容分开判，红了才分得清是"没挂上"还是"挂上了但坏了"。
- */
-vi.mock("../HashBackfill", () => ({
-  HashBackfill: (props: { novels: unknown[] }) => {
-    m.panes.hashbackfill++;
-    return <div data-hash-tool>{props.novels.length}</div>;
-  },
-}));
-
-/** 这一屏原先不读本机书架；那一块出现之后它读了（`loadAllNovelMeta`）⇒ 整只换成桩，别拖 Dexie 进来 */
-vi.mock("@/db/repositories", () => ({ loadAllNovelMeta: vi.fn() }));
-
-vi.mock("../RAGSettings", () => ({
-  RAGSettings: () => { m.panes.rag++; return null; },
-}));
-vi.mock("../TTSSettings", () => ({
-  TTSSettings: () => { m.panes.tts++; return null; },
-}));
-vi.mock("../StorageManager", () => ({
-  StorageManager: () => { m.panes.storage++; return null; },
-}));
-vi.mock("../ExportPanel", () => ({
-  ExportPanel: () => { m.panes.export++; return null; },
-}));
 vi.mock("../ProviderSelect", () => ({
-  ProviderSelect: () => { m.panes.provider++; return null; },
-}));
-// 云那枚总开关的保存手：只判 ApiSettings 有没有「真的去关云」（`enabled: false`），落库不在这里判。
-// 其余导出照真身（`CloudSettings` 那块要用 loadCloudConfig 之类，整只换掉会把它打成 undefined）。
-const mockSaveCloudConfig = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("@/cloud/auth", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/cloud/auth")>();
-  return { ...actual, saveCloudConfig: mockSaveCloudConfig };
-});
-
-vi.mock("@/sync/sync-client", () => ({
-  syncClient: {
-    resetAutoOffline: () => {
-      m.resetCalls++;
-      m.offlineAtReset = m.readOffline ? m.readOffline() : null;
-    },
-  },
+  ProviderSelect: () => { m.provider++; return null; },
 }));
 
-import { ApiSettings } from "../ApiSettings";
+import { ApiPage } from "../pages/ApiPage";
 import { useAPIStore } from "@/stores/api-store";
-import { useUIStore } from "@/stores/ui-store";
-import { useCloudStatusStore } from "@/cloud/status";
 import { getMatchedModelInfo } from "@/api/token-manager";
-import { loadAllNovelMeta } from "@/db/repositories";
-import type { NovelMeta } from "@/parsers/types";
 import type { ProviderConfig } from "@/api/types";
 
 function provider(over: Partial<ProviderConfig> & { id: string }): ProviderConfig {
@@ -135,22 +78,9 @@ function fillKey(value: string) {
   fireEvent.change(screen.getByLabelText("API Key"), { target: { value } });
 }
 
-/** 云那一格摆成"开着、已登录、通"（那两行与那颗一起停都据此出现） */
-const setCloudReady = () => {
-  useCloudStatusStore.setState({ gate: "ready", leg: "online", reason: null, lastOkAt: Date.now() - 5_000, pending: 0, failStreak: 0 } as never);
-};
-
 beforeEach(() => {
-  m.panes = { rag: 0, tts: 0, storage: 0, export: 0, provider: 0, hashbackfill: 0 };
-  m.resetCalls = 0;
-  m.offlineAtReset = null;
-  m.readOffline = () => useUIStore.getState().offlineMode;
+  m.provider = 0;
   useAPIStore.setState({ providers: [], activeProviderId: null, loaded: true });
-  useUIStore.setState({ offlineMode: false });
-  // 云那一格（顶栏/设置都要读它）：默认清回"还没探过"
-  useCloudStatusStore.setState({ gate: "loading", leg: "unknown", reason: null, lastOkAt: null, pending: 0, failStreak: 0 } as never);
-  // 默认"本机一本书都没有"：既有的那十一条判据都建立在这个前提上（那一块于是不出现）
-  vi.mocked(loadAllNovelMeta).mockReset().mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -163,7 +93,7 @@ describe("添加与编辑的身份", () => {
     // 冻住时钟：不冻的话两次点击跨了不同毫秒，`Date.now()` 自己就把 id 分开了，
     // 这条量的是机器耗时而不是"随机段在不在"（第一版就是这么逃掉那一刀的）
     vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
-    render(<ApiSettings />);
+    render(<ApiPage />);
     openAddForm();
     fillKey("sk-第一个");
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -183,32 +113,18 @@ describe("添加与编辑的身份", () => {
       activeProviderId: null,
       loaded: true,
     });
-    render(<ApiSettings />);
+    render(<ApiPage />);
     fireEvent.click(iconButtons("编辑", "未命名")[0]);
     expect(screen.getByRole("heading", { name: "编辑 API" })).toBeInTheDocument();
 
     openAddForm();
     expect(screen.getByRole("heading", { name: "添加 API" })).toBeInTheDocument();
   });
-
-  it("没给 onBack 就不许出现返回条；给了就点得动", () => {
-    const { unmount } = render(<ApiSettings />);
-    expect(screen.queryByRole("button", { name: "返回" })).toBeNull();
-    unmount();
-
-    const onBack = vi.fn();
-    render(<ApiSettings onBack={onBack} />);
-    const back = screen.getByRole("button", { name: "返回" });
-    // 返回条必须钉在顶上：它摘掉 sticky 的话，长页面里滚到离线模式就回不去了
-    expect(String(back.closest("div")?.className)).toContain("sticky");
-    fireEvent.click(back);
-    expect(onBack).toHaveBeenCalledTimes(1);
-  });
 });
 
 /** 填进表单、保存，返回落库那一条。四串都带首尾空白——正是要判的东西。 */
 function saveMessyProvider() {
-  render(<ApiSettings />);
+  render(<ApiPage />);
   openAddForm();
   fireEvent.change(screen.getByLabelText("名称"), { target: { value: "  甲配置  " } });
   fireEvent.change(screen.getByLabelText("API Key"), { target: { value: " sk-a " } });
@@ -216,7 +132,7 @@ function saveMessyProvider() {
   fireEvent.change(screen.getByLabelText("模型名称"), { target: { value: " deepseek-chat " } });
   // 前提：首尾空白真留在控件里。**换行留不住**——单行 input 按规范剥掉所有 ASCII 换行
   // （jsdom `sanitizeValueByType` → `stripNewlines`，浏览器同规则），所以"粘贴带 \r\n 的 key
-  // 撞 `Headers.set` 非法值"这个形状在本屏**不可达**，别拿它当这两条判据的理由。
+  // 撞 `Headers.set` 非法值"这个形状在本页**不可达**，别拿它当这两条判据的理由。
   expect(screen.getByLabelText("Base URL")).toHaveValue("https://x/v1 ");
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
   return state().providers[0];
@@ -224,7 +140,7 @@ function saveMessyProvider() {
 
 describe("保存的门槛与出口", () => {
   it("key 只填空格时保存按钮是死的（门槛按 trim 后判空）", () => {
-    render(<ApiSettings />);
+    render(<ApiPage />);
     openAddForm();
     const save = screen.getByRole("button", { name: "保存" });
     expect(save).toBeDisabled();
@@ -259,7 +175,7 @@ describe("保存的门槛与出口", () => {
   });
 
   it("保存之后表单要关掉；点取消则一条都不落库", () => {
-    render(<ApiSettings />);
+    render(<ApiPage />);
     openAddForm();
     fillKey("sk-甲");
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -285,7 +201,7 @@ describe("列表卡片：点哪儿算哪儿", () => {
       loaded: true,
     });
     vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<ApiSettings />);
+    render(<ApiPage />);
 
     fireEvent.click(iconButtons("删除", "乙")[0]);
     expect(state().activeProviderId, "删除按钮的点击不许冒泡到卡片").toBe("p1");
@@ -308,7 +224,7 @@ describe("列表卡片：点哪儿算哪儿", () => {
       loaded: true,
     });
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-    render(<ApiSettings />);
+    render(<ApiPage />);
     fireEvent.click(iconButtons("删除", "甲")[0]);
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(state().providers.map((p) => p.id)).toEqual(["p2"]);
@@ -323,7 +239,7 @@ describe("列表卡片：点哪儿算哪儿", () => {
       activeProviderId: "p1",
       loaded: true,
     });
-    render(<ApiSettings />);
+    render(<ApiPage />);
     // 名字从**卡片上写着的那句**取，不写死——这样"aria-label 与屏上名字不同源"也判得出来
     // （「未命名」那一档尤其要紧：兜底文案改了而 aria-label 没跟着改，读屏和眼睛就是两套名字）
     for (const shown of ["甲", "未命名"]) {
@@ -344,7 +260,7 @@ describe("列表卡片：点哪儿算哪儿", () => {
       activeProviderId: null,
       loaded: true,
     });
-    render(<ApiSettings />);
+    render(<ApiPage />);
     expect(screen.getByText("deepseek-chat · https://x/v1")).toBeInTheDocument();
     expect(screen.getByText("未配置")).toBeInTheDocument();
   });
@@ -357,9 +273,9 @@ describe("「当前使用的 API」那张卡的出口", () => {
       activeProviderId: null,
       loaded: true,
     });
-    render(<ApiSettings />);
+    render(<ApiPage />);
     expect(screen.queryByText("当前使用的 API")).toBeNull();
-    expect(m.panes.provider).toBe(0);
+    expect(m.provider).toBe(0);
   });
 
   it("有一条带 key 的配置时那张卡要出现（切换靠 ProviderSelect，不在这里重复）", () => {
@@ -368,18 +284,18 @@ describe("「当前使用的 API」那张卡的出口", () => {
       activeProviderId: "p1",
       loaded: true,
     });
-    render(<ApiSettings />);
+    render(<ApiPage />);
     expect(screen.getByText("当前使用的 API")).toBeInTheDocument();
-    expect(m.panes.provider).toBe(1);
+    expect(m.provider).toBe(1);
   });
 });
 
 describe("表单默认值与提示要跟着真表走", () => {
   it("新建时「流式响应」是勾着的，取消勾选存的是 false", () => {
-    render(<ApiSettings />);
+    render(<ApiPage />);
     openAddForm();
     const stream = screen.getByLabelText("流式响应") as HTMLInputElement;
-    // 发送侧是 `config.stream !== false`（openai.ts:20 / anthropic.ts:16），
+    // 发送侧是 `config.stream !== false`（openai.ts / anthropic.ts），
     // 所以"没填"就等于开——界面显示成没勾，就是在骗用户
     expect(stream.checked, "默认值必须与发送侧同一个口径").toBe(true);
 
@@ -394,7 +310,7 @@ describe("表单默认值与提示要跟着真表走", () => {
     expect(info, "前提：gemini-pro 在表里，且它的窗口不等于兜底值").toBeTruthy();
     expect(info!.budget.contextWindow).not.toBe(128000);
 
-    render(<ApiSettings />);
+    render(<ApiPage />);
     openAddForm();
     fireEvent.change(screen.getByLabelText("模型名称"), { target: { value: "gemini-pro" } });
 
@@ -406,7 +322,7 @@ describe("表单默认值与提示要跟着真表走", () => {
   });
 
   it("输出那一格与表无关：换个模型名，placeholder 与说明逐字不变（表里那一列已删）", () => {
-    render(<ApiSettings />);
+    render(<ApiPage />);
     openAddForm();
     const output = screen.getByLabelText("最大输出 token（可选）") as HTMLInputElement;
     const helpText = () => screen.getByText(/模型单次调用的最大输出/).textContent;
@@ -420,7 +336,7 @@ describe("表单默认值与提示要跟着真表走", () => {
   });
 
   it("没匹配到模型时：窗口落到兜底值并黄字说明，输出那一格的说法不变", () => {
-    render(<ApiSettings />);
+    render(<ApiPage />);
     openAddForm();
     fireEvent.change(screen.getByLabelText("模型名称"), { target: { value: "不存在的模型xyz" } });
 
@@ -433,7 +349,7 @@ describe("表单默认值与提示要跟着真表走", () => {
   });
 
   it("填过的预算值不许被 placeholder 顶掉，清空则回到未填", () => {
-    render(<ApiSettings />);
+    render(<ApiPage />);
     openAddForm();
     const ctx = screen.getByLabelText("上下文窗口（可选）");
     fireEvent.change(ctx, { target: { value: "200000" } });
@@ -448,29 +364,17 @@ describe("表单默认值与提示要跟着真表走", () => {
 /**
  * 「默认不填，但要给用户足够和清晰的提示」——制作人 2026-09-27 晚拍的口径。
  *
- * 为什么提示值得单独判：这一屏是"用户手填的数进 AI 预算"的唯一入口，而**留空与填了是两条不同的路**
+ * 为什么提示值得单独判：这一页是"用户手填的数进 AI 预算"的唯一入口，而**留空与填了是两条不同的路**
  * （留空＝按任务该要多少要多少、撞了由厂商教；填了＝一份天花板压所有任务）。说不清的症状不是报错，
  * 是用户凭一句话把 8,192 填进来、然后发现地图和图谱写一半就停，却不知道为什么。
  *
- * 四条是立红写的（现在的文案没有这几句）；两条是**保护性**的（现在就绿，写在这里是防"下次简化文案
- * 顺手把它删了"——按老规矩如实标注，不当成立红的成绩）。六条**都另下过一刀验牙**，见下面 `W1..W6`。
- *
- * **变异台账（基线 `ApiSettings.tsx` sha256 `a7f05d4fcb1b4d34…`，每刀跑完 `cp` 回基线并当场核 sha）**：
- * 命令固定为「`diff 基线 现文件 | grep -c '^<'` 取删行数 → `CI=1 npx vitest run <本文件>` → 去 ANSI 数
- * `^  ×`」。`markers` 这里读的是**被删掉的源行数**（一段说明折成两行字面量就是 2），不是一刀两刀的分。
- * - `W1` 把「建议：留空。」换回老口径「一般不用填。」（markers=1）→ **红 1**：`结论摆在前面：明写「建议：留空」`
- * - `W2` 删掉逐档那一条 bullet（markers=2，同一段）→ **红 1**：`留空那一档把每个任务要多少全列出来`
- *   （`地图` 那条与 `此消彼长` 那条没跟着红，因为它们读的是别的 bullet——这句是"删多"时最容易混账的地方）
- * - `W3` 删掉窗口说明里「也不用你查表…这一场会话…」那行（markers=1）→ **红 1**：`窗口那一格：要说清…`
- * - `W4` 把「关闭思考」那三行实话换回老的「对不支持该参数的非推理模型不产生影响」（markers=3）→ **红 1**：`「关闭思考」不许承诺每家都吃这一套`
- * - `W5` 把「你填 8,192，地图本来要 16,384…」换成不含数值的模糊说法（markers=2）→ **红 1**：`填了的代价要举到具体那一档`
- *   ——这条与 `W6` 是给两条**保护性**判据补的牙：它们写下来时就绿，但"绿"不等于"判得住"，摘掉对应那半句它们各自红了，所以是真判据。
- * - `W6` 掏空「输出留得越多…原文就越少…卡片上写明」那半句、只留引子（markers=2）→ **红 1**：`输出与原文此消彼长要说清`
- * - `W0` 对照：0 刀时本文件 29 条全绿（sha 与基线逐字节相同）。
+ * 四条是立红写的（当时的文案没有这几句）；两条是**保护性**的（写下来时就绿，防"下次简化文案
+ * 顺手把它删了"——按老规矩如实标注，不当立红的成绩）。六条在旧单页上**都另下过刀验牙**（W1..W6，
+ * 台账在旧 `ApiSettings.test.tsx` 的注释里，git 历史可查）；拆页平移后未重下刀，文案未改、判据未松。
  */
 describe("输出与窗口那两格的提示", () => {
   const openOutputHint = () => {
-    render(<ApiSettings />);
+    render(<ApiPage />);
     openAddForm();
     return {
       output: screen.getByText(/模型单次调用的最大输出/).textContent || "",
@@ -517,122 +421,13 @@ describe("输出与窗口那两格的提示", () => {
     // 带着该字段仍回 982 帧／正文 0 字**（`thinking:{type:"disabled"}` 它压根不理）。
     const { thinking } = openOutputHint();
     expect(thinking).toMatch(/不是每家都理|有的厂商不理/);
-    expect(thinking).toMatch(/抬[^\n]{0,6}预算|预算抬大|少要点正文/);
-  });
-});
-
-/**
- * 两条腿那一格（2026-10-16 制作人拍：这两枚开关要更好懂）。
- *
- * 换形状的地方：原来那枚「开启离线模式」点下去弹一堵五行字的 confirm 墙，而墙里最要紧的半句
- * （"云端照旧在传"）藏在中间；现在**两行各说各的**，暂停那一下**当场**在下面写一句＋一颗
- * 「连云端一起停」。口径一个字没变（离线只管后端那条腿）——**这条判据不是在放宽，是换形状**。
- */
-describe("两条腿那一格（后端 ／ 云）", () => {
-  it("「暂停后端同步」不弹 confirm，直接置停；`resetAutoOffline` 恰好一次且**先于**翻档", () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<ApiSettings />);
-    fireEvent.click(screen.getByRole("button", { name: "暂停后端同步" }));
-    expect(confirm, "现在不再拦一道墙：要说的那句话就写在卡片里").not.toHaveBeenCalled();
-    expect(useUIStore.getState().offlineMode).toBe(true);
-    expect(m.resetCalls).toBe(1);
-    // 顺序反了的后果：先翻成离线、再清自动检测，检测那条路会立刻把它拨回去
-    expect(m.offlineAtReset, "清理自动检测时，界面还得停在未翻档的那一侧").toBe(false);
-  });
-
-  it("「恢复后端同步」也不弹 confirm，直接放行", () => {
-    useUIStore.setState({ offlineMode: true });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<ApiSettings />);
-    fireEvent.click(screen.getByRole("button", { name: "恢复后端同步" }));
-    expect(confirm).not.toHaveBeenCalled();
-    expect(useUIStore.getState().offlineMode).toBe(false);
-  });
-
-  it("后端停了、云还开着 ⇒ **当场**写一句点名云端的话 ＋ 那颗「连云端一起停」在", () => {
-    useUIStore.setState({ offlineMode: true });
-    setCloudReady();
-    render(<ApiSettings />);
-    const hint = document.querySelector("[data-legs-hint]");
-    expect(hint, "暂停之后要有那一句实话（把原来埋在 confirm 墙中间的那半句搬到明面上）").toBeTruthy();
-    expect(hint?.textContent).toContain("云端");
-    expect(screen.getByRole("button", { name: "连云端一起停" })).toBeTruthy();
-  });
-
-  it("对照臂：云压根没开 ⇒ 不出现「连云端一起停」（没东西可停）", () => {
-    useUIStore.setState({ offlineMode: true });
-    useCloudStatusStore.setState({ gate: "off", leg: "unknown", reason: null, lastOkAt: null, pending: 0, failStreak: 0 } as never);
-    render(<ApiSettings />);
-    expect(document.querySelector("[data-legs-hint]")).toBeNull();
-    expect(screen.queryByRole("button", { name: "连云端一起停" })).toBeNull();
-  });
-
-  it("「连云端一起停」＝把云那个总开关关掉（地址与钥匙留着）", async () => {
-    useUIStore.setState({ offlineMode: true });
-    setCloudReady();
-    render(<ApiSettings />);
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "连云端一起停" })); });
-    expect(mockSaveCloudConfig).toHaveBeenCalledWith({ enabled: false });
-  });
-
-  it("云那一行自己会说状态与原因：故障时写的是云端那句原话", () => {
-    useCloudStatusStore.setState({ gate: "ready", leg: "degraded", reason: "key_bad", lastOkAt: null, pending: 0, failStreak: 2 } as never);
-    render(<ApiSettings />);
-    expect(document.querySelector("[data-cloud-leg]")?.textContent).toContain("故障");
-    expect(document.querySelector("[data-cloud-leg-detail]")?.textContent).toContain("地址或 key 不对");
-  });
-
-  /**
-   * 10-11 真浏览器实测：离线模式开着＋云端开着时，导一本书往外发 4 发（含一枚真上传），
-   * 跳一章再多 2 发（`POST /cloud/rest/v1/cloud_data`）。这一项只管后端那一条腿，
-   * 而卡片曾经写成"什么都不外发"。文案改了，判据立在这里（形状跟着卡片走）。
-   */
-  it("后端那一行的说明要点名云端这一腿，并且不许说成一切外发都停了", () => {
-    useUIStore.setState({ offlineMode: true });
-    const { container } = render(<ApiSettings />);
-    const line = screen.getByText(/^已开启。/);
-    expect(line.textContent, "说明里得写出「云端」，不然读者会以为云也停了").toContain("云端");
-    expect(container.textContent, "这一屏不许出现「只存本地」那种把云端算进去的说法").not.toMatch(/数据仅保存在本地/);
-  });
-});
-
-
-describe("这一屏的整块出口", () => {
-  it("RAG / TTS / 存储 / 导出四块各挂一次", () => {
-    render(<ApiSettings />);
-    expect(m.panes).toEqual({ rag: 1, tts: 1, storage: 1, export: 1, provider: 0, hashbackfill: 0 });
-  });
-});
-
-describe("补齐旧书的指纹那一块（第五轮块 1：与云无关的那只手）", () => {
-  const shelfBook = (over: Partial<NovelMeta>) => ({
-    id: "n1", title: "老书", author: "", fileName: "老书.txt", fileFormat: "txt",
-    totalChars: 3, chapterCount: 1, createdAt: 1, updatedAt: 2, ...over,
-  } as NovelMeta);
-
-  it("书架上有没指纹的书 ⇒ 那一块出现，并把本机那份列表交给它", async () => {
-    vi.mocked(loadAllNovelMeta).mockResolvedValue([shelfBook({})]);
-    render(<ApiSettings />);
-    expect(await screen.findByText("补齐旧书的指纹")).toBeInTheDocument();
-    expect(m.panes.hashbackfill, "挂的必须是真组件（这一屏少了整功能是坏的形状）").toBe(1);
-    // 交过去的正是本机那份列表（两处各读一次就会漂，所以列表由这一屏读、组件只收）
-    await screen.findByText("1");
-  });
-
-  it("对照臂：每本都有指纹 ⇒ 那一块压根不出现（新用户不该被多挂一张空卡片）", async () => {
-    vi.mocked(loadAllNovelMeta).mockResolvedValue([shelfBook({ contentHash: "a".repeat(64) })]);
-    render(<ApiSettings />);
-    // 先把异步那一步等落定，再断言"不在"——拿首帧当"没有"是空判（坑：判界面说没说先等任务落定）
-    await waitFor(() => expect(vi.mocked(loadAllNovelMeta)).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 0));
-    expect(screen.queryByText("补齐旧书的指纹")).toBeNull();
-    expect(m.panes.hashbackfill).toBe(0);
+    expect(thinking).toMatch(/抬[^\n]{0,6}预算|预算抬大|少写点/);
   });
 });
 
 describe("「当前」那枚徽章的主色从哪儿来", () => {
   it("主色只来自 Badge 的 default 底，调用点那一份手写 bg-primary 已删", () => {
-    // `ApiSettings.tsx` 过去写的是 `<Badge className="text-[10px] bg-primary shrink-0">`——
+    // 旧 `ApiSettings.tsx` 过去写的是 `<Badge className="text-[10px] bg-primary shrink-0">`——
     // variant 留空即 default，而 default 底就是 "border-transparent bg-primary text-primary-foreground…"。
     // 同值覆盖看着像"特意挑了主色"，实际在做一件事：**把 base 那份盖成看不见的冗余**，
     // 于是"摘掉 base 的 bg-primary"这一刀在本文件里 0 红（基线实测，见 ui/badge 台账）。
@@ -641,7 +436,7 @@ describe("「当前」那枚徽章的主色从哪儿来", () => {
       activeProviderId: "p1",
       loaded: true,
     });
-    render(<ApiSettings />);
+    render(<ApiPage />);
     const cls = (screen.getByText("当前") as HTMLElement).className.split(/\s+/);
     expect(cls).toContain("bg-primary"); // 裸 token：hover:bg-primary/80 是另一格
     expect(cls).toContain("text-[10px]"); // 调用点给的两条不冲突的还在

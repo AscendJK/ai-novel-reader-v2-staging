@@ -2,11 +2,22 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { openApp, sel } from "./app";
 
 /**
- * 设置页（API 服务商那一屏）的定位符与动作。
+ * 设置页（2026-10-16 拆页后是**六页分栏**，`SettingsScreen.tsx`）的定位符与动作。
  *
  * 放在 pages/ 而不是各 spec 里：D 组管"配置存到哪"，C 组管"配置驱动出去的请求长什么样"，
  * 两边点的是同一批控件——抄两份的话产品改一次文案要记两处。
+ *
+ * 拆页后的页序（制作人拍：API 配置必须是第一个）：api → sync → voice → search → data → about。
+ * `gotoSettingsPage` 走按钮上的 `data-settings-tab`（判据不按可见文案找，改文案不连带改判据）；
+ * 落地页就是 api，进设置后不切页 = 在 API 配置那一页。
  */
+export type SettingsTab = "api" | "sync" | "voice" | "search" | "data" | "about";
+
+export async function gotoSettingsPage(page: Page, tab: SettingsTab): Promise<void> {
+  await page.locator(`[data-settings-tab="${tab}"]`).click();
+  await expect(page.locator(`[data-settings-page="${tab}"]`)).toBeVisible();
+}
+
 export const settings = (page: Page) => ({
   add: page.getByRole("button", { name: "添加 API" }),
   // `exact` 是被云端那块逼出来的：`getByRole(name)` 默认按**子串**匹配，设置屏现在多了
@@ -38,13 +49,14 @@ export async function signOut(page: Page): Promise<void> {
 
 export async function openSettings(page: Page): Promise<void> {
   await sel.settingsButton(page).click();
-  await expect(page.getByRole("heading", { name: "API 设置" })).toBeVisible();
+  // 落地页是 API 配置（SettingsScreen 的 PAGES[0]，单测钉住）；标题在那页自己的壳上
+  await expect(page.getByRole("heading", { name: "API 配置" })).toBeVisible();
 }
 
 /** 离开设置屏。用的是它自己顶部的「返回」——阅读器里那枚"书架"按钮在设置屏上并不存在。 */
 export async function leaveSettings(page: Page): Promise<void> {
   await page.getByRole("button", { name: "返回" }).click();
-  await expect(page.getByRole("heading", { name: "API 设置" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "API 配置" })).toHaveCount(0);
 }
 
 /** 走完"添加 API → 填表 → 保存"。不填的字段留产品默认（格式默认 OpenAI，流式默认开）。 */
@@ -84,6 +96,8 @@ export async function addProvider(
  */
 export async function enableCloudFromUi(page: Page, base: string, key: string): Promise<void> {
   await openSettings(page);
+  // 云端书库那一块在第二页「同步与云端」（2026-10-16 拆页），落地页是 API 配置——先切过去
+  await gotoSettingsPage(page, "sync");
   // `check()` 在这一枚上会红在工具自己手里：`#cloud-enabled` 是受控框，落库是异步的
   // （`CloudSettings.tsx handleToggle` 先 `await saveCloudConfig` 再 `setCfg`），
   // React 在事件收尾时把 DOM 的 checked 回滚成旧值，Playwright 当场判"点了没变"。

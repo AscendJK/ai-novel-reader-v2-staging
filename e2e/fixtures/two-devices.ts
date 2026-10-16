@@ -21,7 +21,7 @@ import { stubBackend, idleTtsStatus, type Backend, type StubTable } from "./back
 import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT, CLOUD_ACCOUNT_SUB, fakeBook, type CloudStub } from "./cloud";
 import type { FakeCloud } from "../../src/cloud/fake-cloud";
 import { sel, openApp } from "../pages/app";
-import { openSettings, leaveSettings } from "../pages/settings";
+import { gotoSettingsPage, leaveSettings, openSettings } from "../pages/settings";
 
 export const USER = "e2e-two-devices";
 export const TITLE = "两台同时搬的那本";
@@ -108,6 +108,7 @@ export async function openDevice(browser: Browser, table: StubTable, shared: Fak
 /** 走界面把云开起来并登录（不许绕过界面直接写库——那样量不到"配好了真能用"） */
 export async function connectCloud(d: Device): Promise<void> {
   await openSettings(d.page);
+  await gotoSettingsPage(d.page, "sync");
   await d.page.locator("#cloud-enabled").click();
   await expect(d.page.locator("#cloud-enabled")).toBeChecked();
   await d.page.locator("#cloud-baseurl").fill(cloudBaseUrl(d.page));

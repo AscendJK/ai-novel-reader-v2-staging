@@ -1,7 +1,7 @@
 import { test, expect, type Page, type Request } from "@playwright/test";
 import { stubBackend, idleTtsStatus, type Backend, type Reply, type StubTable } from "../fixtures/backend";
 import { openApp } from "../pages/app";
-import { openSettings, openSummaryPanel } from "../pages/settings";
+import { gotoSettingsPage, openSettings, openSummaryPanel } from "../pages/settings";
 import { backToShelf, importFiles, miniNovel, openBook, shelfCard, txtFile } from "../pages/shelf";
 import { panel } from "../pages/panel";
 
@@ -337,6 +337,7 @@ test("F4 启用服务端推理：界面进入「已就绪」只能跟着服务�
   );
   await openOnline(page, { ttsEngine: "server" });
   await openSettings(page);
+  await gotoSettingsPage(page, "voice");
 
   // 起点：服务器说"可用但没下模型"，界面就必须停在这句话上，并把启用入口摆出来
   await expect(page.getByText("服务端推理可用，但模型尚未下载到服务器")).toBeVisible({ timeout: 20_000 });
@@ -371,6 +372,7 @@ test("F4b 半截流：SSE 没给出 done 就不许当成功宣布就绪", async 
   );
   await openOnline(page, { ttsEngine: "server" });
   await openSettings(page);
+  await gotoSettingsPage(page, "voice");
   await page.getByRole("button", { name: "启用服务端推理（下载模型）" }).click();
 
   await expect(page.getByText("启用失败：服务器未返回完成状态")).toBeVisible({ timeout: 20_000 });
@@ -545,6 +547,7 @@ const enableServerButton = (page: Page) => page.getByRole("button", { name: "启
 /** 走到设置页的「语音朗读」那一屏，并把朗读引擎切到 server（引擎卡片自己会滚进视口） */
 async function openTtsSettings(page: Page): Promise<void> {
   await openSettings(page);
+  await gotoSettingsPage(page, "voice");
   await expect(engineCard(page, "服务端推理")).toBeVisible();
 }
 
