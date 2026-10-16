@@ -283,6 +283,11 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       const unjoinedServerNovels = list.filter((n) => !n.joined && serverNovelIds.has(n.id));
       for (const sn of unjoinedServerNovels) {
         if (sn.id === currentNovelId) continue;
+        // R4-5 的另一半（坑 274 点名过的那一处）：这台**退过**它就别替它恢复 join。
+        // "本机还有这一行"在退过之后只可能来自**用户自己明确弄回来**（重新导入／从云端取回／
+        // 按书架上那颗「补上去」），那三条路都会先 `clearRetired` ⇒ 记号还在＝这不是用户的决定，
+        // 同步这一趟替他把账号上的 join 恢复回来，等于把那次【取消】静默盖掉（H7 那条真 bug 同族）。
+        if (isRetired(sn.id)) continue;
         const existsLocally = localNovels.find((l) => l.id === sn.id);
         if (!existsLocally) continue;
         // 安全策略：本地已有完整数据的小说绝不自动删除。

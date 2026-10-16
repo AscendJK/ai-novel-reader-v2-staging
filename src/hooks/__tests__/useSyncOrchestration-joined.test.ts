@@ -515,3 +515,42 @@ describe("H7｜架上有、服务器上没有 ⇒ 问一次（确认＝补传；
     expect(confirmSpy, "第一位的'问过'不许替第二位关掉（`askedMissing` 按身份记）").toHaveBeenCalledTimes(2);
   });
 });
+
+/**
+ * R4-5 那一刀的**另一半**（坑 274 点名过）：`isRetired` 原来只挂在搬书那一圈（下载），
+ * 而同一趟里"服务器说这本没 join、本机还有 ⇒ 恢复 join"那条腿**不查它**。
+ *
+ * 语义：【取消】＝「**这台**不要它了」——而"本机还有这一行"在退过之后只可能来自**用户自己明确弄回来**
+ * （重新导入 / 从云端取回 / 按书架上那颗「补上去」），那三条路都会先 `clearRetired`。
+ * 所以记号还在＝这不是用户的决定 ⇒ 同步那一趟不许替这个账号把它**恢复 join**
+ * （不然用户那次【取消】就被静默盖掉了，与 H7 那条真 bug 同族）。
+ */
+describe("这台退过它 ⇒ 也不许替它恢复 join（R4-5 的另一半）", () => {
+  const localRow = (id: string, title: string) => ({ id, title, fileName: "f.txt", fileFormat: "txt", totalChars: 60, createdAt: 1 });
+  const joinPosts = () =>
+    (apiFetch.mock.calls as unknown as Array<[string, { method?: string } | undefined]>)
+      .filter(([u, i]) => /\/join$/.test(u) && i?.method === "POST")
+      .map(([u]) => u);
+
+  it("④ 服务器说没 join、本机有、而这台退过它 ⇒ 一发 join 都不许出", async () => {
+    const db = getUserDB();
+    await db.novels.put(localRow("srv-40", "退过的那本") as never);
+    markRetired("srv-40");
+    serve([{ ...localRow("srv-40", "退过的那本"), chapterCount: 1, joined: false }]);
+
+    await run();
+
+    expect(joinPosts(), "退过的那本被恢复 join＝用户那次【取消】被静默盖掉").toHaveLength(0);
+    expect(await db.novels.get("srv-40"), "这一刀只挡 join，本机那一行照旧留着").toBeTruthy();
+  });
+
+  it("⑤ 对照臂：没退过的那本照旧恢复 join（不许把这一格写成「不同步了」）", async () => {
+    const db = getUserDB();
+    await db.novels.put(localRow("srv-41", "没退过的那本") as never);
+    serve([{ ...localRow("srv-41", "没退过的那本"), chapterCount: 1, joined: false }]);
+
+    await run();
+
+    expect(joinPosts(), "没退过的那本不许不恢复（那会把 join 这条自愈腿打死）").toEqual(["/api/novels/srv-41/join"]);
+  });
+});
