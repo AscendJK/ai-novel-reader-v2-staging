@@ -76,6 +76,33 @@ export async function addProvider(
 }
 
 /** 打开阅读器右侧的 AI 分析面板（`ReadingPanel.tsx:93-106`，只有 md 以上宽度有这枚按钮） */
+/**
+ * 云端那一块（`CloudSettings.tsx` 那一屏）的开关＋地址＋钥匙。
+ *
+ * 放在 pages/ 而不是各 spec 里：B 组（书架那一段）与 C 组（生成之后那一发自动上云）
+ * 点的是同一批控件，抄两份就会漂（原来只在 `b4-cloud-shelf.spec.ts` 里有一份）。
+ */
+export async function enableCloudFromUi(page: Page, base: string, key: string): Promise<void> {
+  await openSettings(page);
+  // `check()` 在这一枚上会红在工具自己手里：`#cloud-enabled` 是受控框，落库是异步的
+  // （`CloudSettings.tsx handleToggle` 先 `await saveCloudConfig` 再 `setCfg`），
+  // React 在事件收尾时把 DOM 的 checked 回滚成旧值，Playwright 当场判"点了没变"。
+  // 实测：满并发的 4 条都红在这一句，单跑那条反而是绿的——所以用 click + 自动等的断言。
+  await page.locator("#cloud-enabled").click();
+  await expect(page.locator("#cloud-enabled")).toBeChecked();
+  await page.locator("#cloud-baseurl").fill(base);
+  await page.locator("#cloud-key").fill(key);
+  await page.getByRole("button", { name: "保存地址与钥匙" }).click();
+}
+
+/** 云端登录（地址与钥匙已经存过之后）。凭证由调用方给——这一层不认任何 fixture。 */
+export async function loginThroughUi(page: Page, email: string, password: string): Promise<void> {
+  await page.locator("#cloud-email").fill(email);
+  await page.locator("#cloud-password").fill(password);
+  await page.getByRole("button", { name: "登录云端" }).click();
+  await expect(page.getByText("已登录这台浏览器的云端账号")).toBeVisible();
+}
+
 export function summaryPanelToggle(page: Page): Locator {
   return page.getByLabel("展开 AI 分析面板");
 }

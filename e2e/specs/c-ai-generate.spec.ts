@@ -1,9 +1,15 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { stubBackend, idleTtsStatus, type Backend, type StubTable } from "../fixtures/backend";
-import { chatRequests, PROXY_CHAT_PATH, vendorBaseUrl, vendorTable, VENDOR_CHAT_PATH } from "../fixtures/vendor";
+import {
+  chatRequests, PROXY_CHAT_PATH, vendorBaseUrl, vendorTable, VENDOR_CHAT_PATH, type LegScript,
+} from "../fixtures/vendor";
+import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT } from "../fixtures/cloud";
+import { createHash } from "node:crypto";
 import { MAP_PLACES, mapFixture } from "../fixtures/map";
 import { openApp, seedSession } from "../pages/app";
-import { addProvider, leaveSettings, openSettings, openSummaryPanel } from "../pages/settings";
+import {
+  addProvider, enableCloudFromUi, leaveSettings, loginThroughUi, openSettings, openSummaryPanel,
+} from "../pages/settings";
 import { panel } from "../pages/panel";
 import { importFiles, longNovel, miniNovel, navChapter, openBook, txtFile } from "../pages/shelf";
 
@@ -40,9 +46,17 @@ async function readyWithBook(
     provider?: { contextWindow?: number; maxTokens?: number };
     /** 自带的书名文本（判"截断"那类要一章特别长、另几章照常短，现成样本都凑不出这个形状） */
     novelText?: string;
+    /**
+     * 云端那一腿也一起配好（假云那一档用：生成之后那一发自动上云要在**已登录**的状态下量）。
+     * 放在这里而不是让各条自己开设置：这一串（开关→地址→钥匙→登录→返回）的顺序是硬的，
+     * 抄一遍就会漂一处（那五步的控件在 `pages/settings.ts` 里也只有一份出处）。
+     * **只收钥匙不收地址**：地址得等页面起来才取得到（`cloudBaseUrl` 读的是 `page.url()`，
+     * 在 `goto` 之前是 `about:blank`——实测在这里红过一次）。
+     */
+    cloud?: { key: string };
   } = {},
 ): Promise<Backend> {
-  const { bookTitle = "AI 测试", offline = true, session = false, chapters = 0, provider = {}, novelText } = opts;
+  const { bookTitle = "AI 测试", offline = true, session = false, chapters = 0, provider = {}, novelText, cloud } = opts;
   const backend = await stubBackend(page, { ...idleTtsStatus, ...table });
   // 离线态起步：chat() 在离线或没有 sync-token 时只走直连腿（openai.ts:209-215），
   // C1~C8 要的就是这一条腿；需要代理腿的 C9 传 offline:false + session:true。
@@ -52,6 +66,11 @@ async function readyWithBook(
   await openSettings(page);
   await addProvider(page, { name: "e2e 假商", key: FAKE_KEY, baseUrl: vendorBaseUrl(page), model: "e2e-model", ...provider });
   await leaveSettings(page);
+  if (cloud) {
+    await enableCloudFromUi(page, cloudBaseUrl(page), cloud.key);
+    await loginThroughUi(page, CLOUD_ACCOUNT.email, CLOUD_ACCOUNT.password);
+    await leaveSettings(page);
+  }
   // 三章样本够判"发的是这一章还是那一章"，但判不了"范围"——按章号取内容的那类判据
   // 需要章数明显多于范围，否则"少取一章"和"取错一章"分不开
   await importFiles(page, [txtFile(`${bookTitle}.txt`, novelText ?? (chapters > 3 ? longNovel(chapters) : miniNovel(bookTitle)))]);
@@ -945,4 +964,78 @@ test("C28 提问框钉在底部不跟着流滚；新的答案落在最下面；�
   await stream.evaluate((el) => { el.scrollTop = 0; });
   const yAfter = (await input.boundingBox())!.y;
   expect(Math.abs(yAfter - yBefore), "提问框跟着流滚了——那它就没钉在底部").toBeLessThan(1);
+});
+
+/* ── 生成之后那一发自动上云（§57.5 第②格：浏览器层一直没判过的那一格）─────────── */
+
+/**
+ * 五处挂点里只有 `DataMgr` 那两处在真页面上量过（b4 的 BC28）；**生成之后那一发**挂在
+ * `useSummarizer` 三处（`:475` 图谱、`:527`／`:545` 地图），浏览器层一直是空白。
+ * 这一条让**假厂商与假云同时在场**：生成图谱与地图各一次，然后读假云那张表。
+ *
+ * 时限：挂点走 `scheduleStackPushGated` → `scheduleStackPush` 的 **8 秒防抖**（`stack.ts:61`），
+ * 所以窗给 30 秒（＝防抖 ＋ 落库 ＋ 余量），不许写成"点完立刻有"。
+ * 判"真上去了"只认**假云那张表里那一行**（回执与返回值都不算：坑 86／87 那一族）。
+ */
+const CLOUD_UP_FILE = "生成即上云这本";
+const CLOUD_UP_BODY = miniNovel(CLOUD_UP_FILE);
+/** 锚由 node 的 crypto 独立算：云上那一行的 `key` 必须等于这本书的**字节指纹**（不是本机 novelId） */
+const CLOUD_UP_HASH = createHash("sha256").update(Buffer.from(CLOUD_UP_BODY, "utf8")).digest("hex");
+const CLOUD_UP_GRAPH = {
+  nodes: [
+    { id: "云冲", group: "华山", description: "大弟子" },
+    { id: "云群", group: "华山", description: "掌门" },
+    { id: "云禅", group: "嵩山", description: "盟主" },
+  ],
+  edges: [
+    { source: "云冲", target: "云群", label: "师徒" },
+    { source: "云群", target: "云禅", label: "同盟" },
+  ],
+};
+
+test.describe("C29 生成之后那一发自动上云（假厂商 ＋ 假云同时在场）", () => {
+  test("C29：图谱与地图各生成一次 ⇒ 假云那两格各自收到那一叠（key＝内容指纹、内容是刚生成那份）", async ({ page }) => {
+    test.setTimeout(180_000);
+    const cloud = await stubCloud(page, { books: [] });
+    // 两腿共用一张表，按提示语分流：地图那一支的开头是「你是专业小说地理地图解析Agent」
+    // （`map-agent.ts:266`），图谱那一支走人物关系。分不开就会把地图的 JSON 喂给图谱 agent。
+    const script: LegScript = (body) =>
+      JSON.stringify(body ?? {}).includes("地理地图")
+        ? { content: mapFixture(MAP_PLACES) }
+        : { content: CLOUD_UP_GRAPH };
+    const backend = await readyWithBook(page, vendorTable(script), {
+      bookTitle: CLOUD_UP_FILE,
+      novelText: CLOUD_UP_BODY,
+      cloud: { key: cloud.cloud.key },
+    });
+
+    const rows = (kind: string) => cloud.cloud.dataRows().filter((r) => r.kind === kind);
+
+    // ① 图谱：先看"生成真成了"（不然下面那条会红在别处，读起来像云的错），再看云上那一格
+    await panel.tab(page, "全书分析").click();
+    await panel.button(page, "生成人物关系图谱").click();
+    await expect(panel.text(page, "3 个角色 · 2 条关系")).toBeVisible({ timeout: 30_000 });
+    await expect
+      .poll(() => rows("graphs").length, { timeout: 30_000, message: "生成之后那一发该自己上云（8 秒防抖＋落库）" })
+      .toBe(1);
+    expect(rows("graphs")[0].key, "key 必须是这本书的内容指纹，不是本机 novelId").toBe(CLOUD_UP_HASH);
+    expect(
+      (rows("graphs")[0].json as { data?: { nodes?: unknown[] } }).data?.nodes,
+      "上去的得是刚生成的那一份，不是一叠空的",
+    ).toHaveLength(3);
+
+    // ② 地图：另一处挂点（同一个函数换个类，但代码里是两个调用点）
+    await panel.button(page, "生成小说地图").click();
+    await expect
+      .poll(() => rows("maps").length, { timeout: 30_000, message: "地图那一叠也要自己上云" })
+      .toBe(1);
+    expect(rows("maps")[0].key).toBe(CLOUD_UP_HASH);
+    expect(
+      (rows("maps")[0].json as { data?: { places?: unknown[] } }).data?.places,
+      "上去的得是刚生成的那一份",
+    ).toHaveLength(MAP_PLACES.length);
+
+    // 前提：厂商那两发真出去过（不然"云上有那一行"可能是别的路径写进去的）
+    expect(backend.count("POST", VENDOR_CHAT_PATH), "厂商两发：图谱一发、地图一发").toBe(2);
+  });
 });

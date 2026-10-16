@@ -4,7 +4,9 @@ import { stubBackend, idleTtsStatus, type Backend } from "../fixtures/backend";
 import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT, CLOUD_ACCOUNT_SUB, fakeBook, type CloudStub } from "../fixtures/cloud";
 import { mapFixture, mapPlace } from "../fixtures/map";
 import { openApp, sel } from "../pages/app";
-import { openSettings, leaveSettings, openSummaryPanel, signIn, signOut } from "../pages/settings";
+import {
+  enableCloudFromUi, leaveSettings, loginThroughUi, openSettings, openSummaryPanel, signIn, signOut,
+} from "../pages/settings";
 import { panel } from "../pages/panel";
 import { chapterSection, miniNovel, importFiles, txtFile, openBook, backToShelf, navChapter, makeLegacyRow } from "../pages/shelf";
 
@@ -97,29 +99,9 @@ async function 等到<T>(读: () => Promise<T>, 要: T, 上限毫秒 = 30_000): 
 const booksHits = (cloud: CloudStub) => cloud.hits().filter((h) => h.path.includes("/rest/v1/cloud_books"));
 
 /** 走到「开了云端、填好地址与钥匙」这一步。全部通过界面点，不绕过界面直接写库。 */
-async function enableCloudFromUi(page: Page, base: string, key: string): Promise<void> {
-  await openSettings(page);
-  // `check()` 在这一枚上会红在工具自己手里：`#cloud-enabled` 是受控框，落库是异步的
-  // （`CloudSettings.tsx:69 handleToggle` 先 `await saveCloudConfig` 再 `setCfg`），
-  // React 在事件收尾时把 DOM 的 checked 回滚成旧值，Playwright 当场判"点了没变"。
-  // 实测：满并发的 4 条都红在这一句，单跑那条反而是绿的——所以用 click + 自动等的断言。
-  await page.locator("#cloud-enabled").click();
-  await expect(page.locator("#cloud-enabled")).toBeChecked();
-  await page.locator("#cloud-baseurl").fill(base);
-  await page.locator("#cloud-key").fill(key);
-  await page.getByRole("button", { name: "保存地址与钥匙" }).click();
-}
-
-async function loginThroughUi(page: Page): Promise<void> {
-  await page.locator("#cloud-email").fill(CLOUD_ACCOUNT.email);
-  await page.locator("#cloud-password").fill(CLOUD_ACCOUNT.password);
-  await page.getByRole("button", { name: "登录云端" }).click();
-  await expect(page.getByText("已登录这台浏览器的云端账号")).toBeVisible();
-}
-
 async function signInCloudAndBack(page: Page, cloud: CloudStub): Promise<void> {
   await enableCloudFromUi(page, cloudBaseUrl(page), cloud.cloud.key);
-  await loginThroughUi(page);
+  await loginThroughUi(page, CLOUD_ACCOUNT.email, CLOUD_ACCOUNT.password);
   await leaveSettings(page);
   await expect(cloudSection(page)).toHaveAttribute("data-cloud-state", "on-signed-in");
 }
@@ -307,7 +289,7 @@ test.describe("云端那张表还没建（真云实测形状）", () => {
     await expect(page.getByText("云端没有这个文件")).toHaveCount(0);
 
     // 书架那一段走的是另一条腿（`scanCloud`），同一格也得说准
-    await loginThroughUi(page);
+    await loginThroughUi(page, CLOUD_ACCOUNT.email, CLOUD_ACCOUNT.password);
     await leaveSettings(page);
     await scanBtn(page).click();
     await expect(page.locator("[data-cloud-error]")).toContainText("那张表还没建");
@@ -897,6 +879,37 @@ const progressRows = (cloud: CloudStub) => cloud.cloud.dataRows().filter((r) => 
  * **列目录**那一发（书架那条读腿）。只能按它自己那条查询串认：`cloud_books` 上还有别的 GET
  * （指认那一趟自己就带两发：查这本在不在云上、配额那一发 `select=size_bytes`）。
  */
+/**
+ * 把**库里**某一本书的书名改掉（裸 IndexedDB）——制造"React state 与库不一致"的人造形状。
+ *
+ * 为什么要它：指认做成之后那一页会**重读本机库**（`BookSelect.refreshAfterHashAttach`），
+ * 而"重读一次"这件事在界面上只有在**库里与 state 不一样**时才看得出来：库里改名、屏幕上还是旧名，
+ * 重读之后才换成新名。只断言"名单少了一行"是看不出重读的——那一行 `onAttached` 就能让它消失。
+ */
+async function renameShelfBookInDb(page: Page, db: string, oldTitle: string, newTitle: string): Promise<void> {
+  await page.evaluate(
+    ({ db, oldTitle, newTitle }) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const tx = open.result.transaction("novels", "readwrite");
+          tx.onerror = () => reject(new Error(`改书名失败：${String(tx.error)}`));
+          const store = tx.objectStore("novels");
+          const all = store.getAll();
+          all.onsuccess = () => {
+            const rows = (all.result ?? []) as { id: string; title: string }[];
+            const hit = rows.find((r) => r.title === oldTitle);
+            if (!hit) { reject(new Error(`库里没有《${oldTitle}》（现有：${rows.map((r) => r.title).join("/")}）`)); return; }
+            store.put({ ...hit, title: newTitle });
+          };
+          tx.oncomplete = () => resolve();
+        };
+      }),
+    { db, oldTitle, newTitle },
+  );
+}
+
 const catalogueLists = (cloud: CloudStub) =>
   cloud.hits().filter((h) =>
     h.method === "GET" && h.path.includes("/rest/v1/cloud_books") && h.url.includes("order=uploaded_at.desc"));
@@ -1025,16 +1038,29 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
    * 锚只能打在**列目录那条查询串**上：`cloud_books` 上还有别的 GET（指认那一趟自己会查"这本在不在云上"
    * 与配额那一发 `select=size_bytes`）——按"几发 GET"数，量到的是它们（jsdom 那一档实测踩到过一次）。
    */
-  test("BC37：指认做成之后这一页自己重列一发云端目录（人不用去按「重新读取」）", async ({ page }) => {
+  test("BC37：指认做成之后这一页自己重列一发云端目录、并重读一次本机书架（两样都不用人去按刷新）", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [] });
     await importWhileOff(page, cloud);
     await signInCloudAndBack(page, cloud);
     await expect(noHashPanel(page)).toBeVisible();
 
+    // 邻居那一本（有指纹、会出现在「我的书架」）：下面拿它当"这一页重没重读本机库"的读数
+    const NEIGHBOR = "邻居本";
+    const RENAMED = "邻居本（库里改过名）";
+    await importFiles(page, [txtFile(`${NEIGHBOR}.txt`, "第一章 邻居\n\n邻居那一本的正文。\n")]);
+    await expect(shelfTitle(page, NEIGHBOR)).toBeVisible();
+
     // 先真读一次目录（用户自己按的那一下）⇒ 计数有个起点，"多了一发"才说得清
+    // 邻居那本一导上去，云上目录里就有它了（这一条不再看"云端书库里还没有书"那个空态）
     await page.locator("#cloud-scan").click();
-    await expect(page.locator("[data-cloud-empty]")).toBeVisible();
-    expect(catalogueLists(cloud), "用户按一下＝一发").toHaveLength(1);
+    await expect
+      .poll(() => catalogueLists(cloud).length, { timeout: 20_000, message: "用户那一发列目录要真出去（计数的起点）" })
+      .toBe(1);
+
+    // 只在**库里**改名：屏幕上还是旧名（这一条自己就是对照组——没重读就不许出现新名）
+    await renameShelfBookInDb(page, `ai-novel-reader-${USER}`, NEIGHBOR, RENAMED);
+    await expect(shelfTitle(page, NEIGHBOR), "对照组：改的是库，页面上还停在旧名").toBeVisible();
+    expect(await shelfTitle(page, RENAMED).count(), "改库那一下本身不该让界面动（动了就不是在判重读）").toBe(0);
 
     const [chooser] = await Promise.all([
       page.waitForEvent("filechooser"),
@@ -1043,9 +1069,12 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
     await chooser.setFiles(txtFile(H_NAME, H_BODY));
     await expect(hashNotice(page)).toContainText("已上云");
 
+    // ① 云上刚多了一份原文 ⇒ 目录该重列一发
     await expect
       .poll(() => catalogueLists(cloud).length, { timeout: 15_000, message: "做成之后这一页该自己重列一发" })
       .toBe(2);
+    // ② 本机那一份也要重读：库里的新名字上了屏（只发生在"重读一次"之后）
+    await expect(shelfTitle(page, RENAMED), "做成之后这一页重读了本机库（库里的新名上屏）").toBeVisible();
   });
 });
 
@@ -1527,6 +1556,202 @@ test.describe("三期：地图那一叠整叠换掉与一键换回在真页面�
     await expect
       .poll(() => readLocalMap(page), { timeout: 20_000, message: "本机那一行还是软删那一枚，不许被物理抹" })
       .toMatchObject({ deletedIsNumber: true, dataNames: "本机大陆,本机那座城" });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 三期补：**图谱那一叠**——同一只手换一个类（2026-10-16 补齐）。
+//
+// 为什么单列：地图那一路（BC27／BC28 ＋ §57.6 的真云端到端）都量过，而图谱是
+// `pullCloudStacks(id, "graphs")` **同一个函数换个 kind**，浏览器层一直只有 jsdom 的臂
+// （`cloud-stack.test.ts`）⇒ 这两格在真页面上从来没人走过：
+//   1. 取回来的那一叠**真画在屏幕上**——面板画的是 `SummaryPanel` state 里那份（读的是 `loadGraph`），
+//      写腿落对了、面板没重读，症状是"数据在库里而读者看见的还是旧图"（坑 93／161 那一族）；
+//   2. 换掉那份留着、那颗「换回之前的人物图谱」按得动，且按下去之后**真把本机那份推回云上**
+//      （`CloudStackNotice` 的 `onRestored` → `SummaryPanel.reloadGraph`）。
+//
+// 判"屏幕上画的是哪一份"只读**那一行计数**（`CharacterGraphSection:88` 那句「N 个角色 · M 条关系」）：
+// 图谱是 d3 力导向画出来的（帧不定、标签还可能是 id），而计数是数据本身的直接读数——
+// 两份样本故意给不同的数（本机 3／2，云上 5／4）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+const GRAPH_BODY = miniNovel("GRAPH_BODY");
+const GRAPH_HASH = createHash("sha256").update(Buffer.from(GRAPH_BODY, "utf8")).digest("hex");
+const GRAPH_TITLE = "整叠图谱这本";
+const GRAPH_FILE = "整叠图谱这本.txt";
+/** 本机那叠是五分钟前画的、云上那叠是刚刚 ⇒ 整叠换的赢家是云上那份（写反方向就红在这里） */
+const GRAPH_LOCAL_MOM = Date.now() - 5 * 60_000;
+const GRAPH_CLOUD_MOM = Date.now() + 60_000;
+/** 两份各带一批只有自己能认出来的 id：判"画的是哪一份"只看计数与 id 集，不看回执话术 */
+const LOCAL_GRAPH = {
+  nodes: [
+    { id: "lg1", group: "本机", description: "本机那位" },
+    { id: "lg2", group: "本机", description: "本机那位之二" },
+    { id: "lg3", group: "本机", description: "本机那位之三" },
+  ],
+  edges: [
+    { source: "lg1", target: "lg2", label: "本机连着" },
+    { source: "lg2", target: "lg3", label: "本机也连着" },
+  ],
+};
+const CLOUD_GRAPH = {
+  nodes: [
+    { id: "cg1", group: "云上", description: "云上那位" },
+    { id: "cg2", group: "云上", description: "云上那位之二" },
+    { id: "cg3", group: "云上", description: "云上那位之三" },
+    { id: "cg4", group: "云上", description: "云上那位之四" },
+    { id: "cg5", group: "云上", description: "云上那位之五" },
+  ],
+  edges: [
+    { source: "cg1", target: "cg2", label: "云上连着" },
+    { source: "cg2", target: "cg3", label: "云上连着二" },
+    { source: "cg3", target: "cg4", label: "云上连着三" },
+    { source: "cg4", target: "cg5", label: "云上连着四" },
+  ],
+};
+
+/** 那一叠在本机那一行上的样子：画的那份的 id 集＋留着的那份＋它是怎么没的 */
+interface LocalGraphState {
+  nodeIds: string;
+  supersededNodeIds: string;
+  supersededFrom: string;
+  deletedIsNumber: boolean;
+}
+
+/**
+ * 往本机库里种那一叠图谱（裸 IndexedDB——界面上没有旋钮能把一叠摆成"云上已经有一份更新的"）。
+ * 与 `seedLocalMap` 同一套不许空转的规矩：书那一行必须在、这一行必须本来不存在。
+ */
+async function seedLocalGraph(page: Page, data: unknown, updatedAt: number): Promise<void> {
+  await page.evaluate(
+    ({ db, novelId, data, updatedAt }) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const idb = open.result;
+          const tx = idb.transaction(["novels", "graphs"], "readwrite");
+          tx.onerror = () => reject(new Error(`种图谱失败：${String(tx.error)}`));
+          const book = tx.objectStore("novels").get(novelId);
+          book.onsuccess = () => {
+            if (!book.result) { reject(new Error(`库里没有那本（novelId＝${novelId}）：指纹没落住，这一台挂不上任何一叠`)); return; }
+            const store = tx.objectStore("graphs");
+            const had = store.get(novelId);
+            had.onsuccess = () => {
+              if (had.result) { reject(new Error("本机已经有那一叠图谱，这台不干净")); return; }
+              store.put({ id: novelId, novelId, data, createdAt: updatedAt - 1000, updatedAt });
+            };
+          };
+          tx.oncomplete = () => resolve();
+        };
+      }),
+    { db: `ai-novel-reader-${USER}`, novelId: GRAPH_HASH, data, updatedAt },
+  );
+}
+
+async function readLocalGraph(page: Page): Promise<LocalGraphState> {
+  return page.evaluate(
+    ({ db, novelId }) =>
+      new Promise<LocalGraphState>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const tx = open.result.transaction("graphs", "readonly");
+          const got = tx.objectStore("graphs").get(novelId);
+          got.onerror = () => reject(new Error(`读不到图谱那一行 ${novelId}`));
+          got.onsuccess = () => {
+            const rec = got.result as Record<string, unknown> | undefined;
+            if (!rec) { reject(new Error("本机库里没有那一行图谱：下云那一下压根没落")); return; }
+            const ids = (d: unknown): string =>
+              ((d as { nodes?: { id?: string }[] } | undefined)?.nodes ?? []).map((n) => String(n?.id ?? "")).join(",");
+            const back = rec.superseded as { data?: unknown; from?: unknown } | undefined;
+            resolve({
+              nodeIds: ids(rec.data),
+              supersededNodeIds: back ? ids(back.data) : "",
+              supersededFrom: String(back?.from ?? ""),
+              deletedIsNumber: typeof rec.deleted === "number",
+            });
+          };
+        };
+      }),
+    { db: `ai-novel-reader-${USER}`, novelId: GRAPH_HASH },
+  );
+}
+
+/**
+ * 打开「全书分析」那一屏，读「人物关系分析图」那一行右边那句计数。
+ * **不展开那张图**：计数在标题行上（`CharacterGraphSection:88`），而图本身是 d3 力导向的（帧不定）。
+ */
+async function graphCountsOnScreen(page: Page): Promise<string> {
+  await panel.tab(page, "全书分析").click();
+  await expect(panel.button(page, /^人物关系分析图/)).toBeVisible({ timeout: 20_000 });
+  const line = panel.root(page).getByText(/个角色 · \d+ 条关系/).first();
+  await expect(line).toBeVisible({ timeout: 20_000 });
+  return ((await line.textContent()) ?? "").replace(/\s+/g, " ").trim();
+}
+
+test.describe("三期补：图谱那一叠整叠换掉与一键换回在真页面上", () => {
+  test("BC38：云上那叠更新 ⇒ 面板那行计数换成云上那份、那句『被换掉了』看得见、按『换回之前的人物图谱』真换回来并真推上云", async ({ page }) => {
+    test.setTimeout(150_000);
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: GRAPH_HASH, title: GRAPH_TITLE, file_name: GRAPH_FILE, body: GRAPH_BODY })],
+    });
+    cloud.cloud.putData({
+      owner_id: CLOUD_ACCOUNT_SUB,
+      kind: "graphs",
+      key: GRAPH_HASH,
+      updated_at: new Date(GRAPH_CLOUD_MOM).toISOString(),
+      json: { v: 1, data: CLOUD_GRAPH, updatedAt: GRAPH_CLOUD_MOM },
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile(GRAPH_FILE, GRAPH_BODY)]);
+    await expect(shelfTitle(page, GRAPH_TITLE)).toBeVisible();
+    await expect(page.getByText(/云端已有《整叠图谱这本》这一本，没重传/)).toBeVisible({ timeout: 30_000 });
+
+    await seedLocalGraph(page, LOCAL_GRAPH, GRAPH_LOCAL_MOM);
+
+    await scanBtn(page).click();
+    // 回执那一半（甲要的是"不许静默"）：整叠换掉那一记要报出来，不许混在"落回 N 叠"里
+    await expect(page.getByText(/整叠换掉 1 叠/)).toBeVisible({ timeout: 30_000 });
+    await expect
+      .poll(() => readLocalGraph(page), { timeout: 20_000, message: "本机那一行：换进来的是云上那份，被换掉那份也得还在" })
+      .toMatchObject({
+        nodeIds: "cg1,cg2,cg3,cg4,cg5",
+        supersededNodeIds: "lg1,lg2,lg3",
+        supersededFrom: "cloud",
+        deletedIsNumber: false,
+      });
+
+    // 屏幕上那行计数必须是**云上**那份：库里换了而面板没重读＝这一句红（坑 93 那一族）
+    await openShelfBook(page, GRAPH_TITLE);
+    await openSummaryPanel(page);
+    await expect
+      .poll(() => graphCountsOnScreen(page), { timeout: 20_000, message: "面板得真重读库：计数要是云上那份的数" })
+      .toContain("5 个角色 · 4 条关系");
+
+    const notice = panel.root(page).locator("[data-testid=\"cloud-stack-notice\"]");
+    await expect(notice).toBeVisible({ timeout: 20_000 });
+    await expect(notice).toContainText("被另一台那份换掉了");
+
+    await panel.button(page, "换回之前的人物图谱").click();
+    // 换回来算这台在那一刻的一个决定：那叠的时刻刷成"现在"再推上去（不刷＝下一轮取回又被对面换掉）
+    await expect
+      .poll(() => readLocalGraph(page), { timeout: 20_000, message: "按下去之后本机那一行要真换回来，刚才在用那份也留着" })
+      .toMatchObject({ nodeIds: "lg1,lg2,lg3", supersededNodeIds: "cg1,cg2,cg3,cg4,cg5", supersededFrom: "back" });
+    await expect
+      .poll(() => graphCountsOnScreen(page), { timeout: 20_000, message: "换回来了，面板也得跟着重读" })
+      .toContain("3 个角色 · 2 条关系");
+    await expect(notice).toContainText("换回来过");
+
+    // 云上那一格真被这一发换回来了（只看库里那份不算数：对面那台读的是那一格）
+    await expect
+      .poll(() => {
+        const row = kindRows(cloud, "graphs")[0];
+        const nodes = (row?.json as { data?: { nodes?: { id?: string }[] } } | undefined)?.data?.nodes ?? [];
+        return `${String(row?.key ?? "")}|${nodes.map((n) => String(n?.id ?? "")).join(",")}`;
+      }, { timeout: 20_000, message: "换回那一发要真打出去：云上那一格装的得是本机这一份" })
+      .toBe(`${GRAPH_HASH}|lg1,lg2,lg3`);
   });
 });
 

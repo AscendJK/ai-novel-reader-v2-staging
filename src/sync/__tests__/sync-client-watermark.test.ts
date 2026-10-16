@@ -34,7 +34,7 @@ function makeGather(): GatherResult {
   };
 }
 
-function newClient(gather: () => Promise<GatherResult>) {
+function newClient(gather: () => Promise<GatherResult>, isAiRunning: () => boolean = () => false) {
   localStorage.setItem("sync-username", USER);
   localStorage.setItem("sync-clientId", "device-1");
   localStorage.setItem(SYNC_TIME_KEY, "0");
@@ -43,7 +43,7 @@ function newClient(gather: () => Promise<GatherResult>) {
   client.start({
     gatherChanges: gather,
     applyData: async () => {},
-    isAiRunning: () => false,
+    isAiRunning,
     onKicked: () => {},
   });
   return client;
@@ -326,5 +326,50 @@ describe("H9｜服务器行数比本机少 ⇒ 下一趟全量重扫一次（一
 
     expect(localStorage.getItem(NOTE_KEY), "一个长期偏小的读数会把每一趟都变成全表重扫").toBeNull();
     client.stop();
+  });
+});
+
+
+/**
+ * H（制作人 2026-10 报的现象：「**小窗口下模型问答一次之后，同步还动不动**」）。
+ *
+ * 这一条为什么落在这儿：他报的现象拆开是两件事——
+ *  ① **闸本身**：有 AI 活儿时这一趟同步不动（`doSync` 里 `if (this.isAiRunning()) return`）；
+ *  ② **闸能不能自己松开**：活儿干完之后那个值必须回到 false（`src/lib/ai-state.ts` 里
+ *     `getAiRunning()` 现在是任务台账的**派生值**，粘不住；那一半由
+ *     `src/lib/__tests__/ai-task-queue.test.ts` 的"赖着不走的 body 不许把它永久钉在 true"钉着）。
+ * 这里钉①，而且钉两件他真正会看到的：
+ *  **被挡下的那一趟不许把这一笔吃掉**（水位不动 ⇒ 下一趟还带得上），以及**活儿完了下一趟真发出去**。
+ */
+describe("H：有 AI 活儿时这一趟同步不动，活儿完了立刻能动（他报的那条现象）", () => {
+  const pushBodies = () =>
+    mockFetch.mock.calls
+      .filter(([u]) => u === "/api/sync/push")
+      .map(([, i]) => String((i as { body?: string } | undefined)?.body ?? ""));
+
+  it("闸关着（AI 在跑）⇒ 一发都不出、水位不动；闸松开 ⇒ 下一趟真发出去，那一笔还在", async () => {
+    const gather = vi.fn(async () => makeGather());
+    let aiRunning = true;
+    const client = newClient(gather, () => aiRunning);
+
+    await client.pushNow();
+    expect(mockFetch, "AI 跑着时这一趟不许打公网（那是白推：正文正在被改）").not.toHaveBeenCalled();
+    expect(localStorage.getItem(SYNC_TIME_KEY), "被挡下的那趟不许顺手把水位推上去——推了就丢掉这一笔").toBe("0");
+
+    // 活儿干完（台账清空 ⇒ getAiRunning() 变 false）——这里直接把闸松开
+    aiRunning = false;
+    await client.pushNow();
+
+    expect(pushBodies(), "活儿完了这一趟要真发出去").toHaveLength(1);
+    expect(pushBodies()[0], "被挡下那一笔（s1）要照样在这一发里——不许因为挡过一次就丢了").toContain("s1");
+    expect(localStorage.getItem(SYNC_TIME_KEY), "真发出去之后水位才往前走").not.toBe("0");
+  });
+
+  it("对照臂：闸本来就是开的 ⇒ 第一趟就发出去（把'一发都不出'钉在闸上，不是钉在别的地方）", async () => {
+    const gather = vi.fn(async () => makeGather());
+    const client = newClient(gather, () => false);
+
+    await client.pushNow();
+    expect(pushBodies()).toHaveLength(1);
   });
 });
