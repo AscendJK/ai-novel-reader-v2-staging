@@ -41,10 +41,10 @@ const cloudSeed = () => [
   { content_hash: HASH_B, title: "测试书乙", author: null, file_name: "乙.epub", file_format: "epub", size_bytes: 30720, storage_path: `novels/${HASH_B}.epub`, status: "ok", uploaded_at: "2026-10-09T03:00:00.000Z", owner_id: "23dac5b7-1111-4444-8888-000000000002" },
 ];
 /**
- * 六类小数据那张表（`public.cloud_data`，主键 `(owner_id,kind,key)`）。
+ * 五类小数据那张表（`public.cloud_data`，主键 `(owner_id,kind,key)`）。
  * 现场照 10-09 夜他真云七臂的读数演（文档 §38.4 与 §41.3），四格是要害：
  *  - 每人一格：甲／乙两枚 `owner_id` 各占自己的行，家人之间读不到（丁2）；
- *  - 软删不消失：`deleted=true` 那一行仍列得出来，只是翻了那一格（㉝ 六类＝本人软删）；
+ *  - 软删不消失：`deleted=true` 那一行仍列得出来，只是翻了那一格（㉝ 五类＝本人软删）；
  *  - 两把戳：`updated_at`＝设备那把、`arrived_at`＝云端盖的那把，㉛ 的离谱臂靠这两列的差；
  *  - `key` 是内容指纹（进度那一类用 `content_hash`），不是本机会变的 UUID。
  */
@@ -54,7 +54,9 @@ const OWNER_ADMIN = "26254d52-1111-4444-8888-000000000009";
 const HASH_JIA_BOOK = "c".repeat(64);
 const dataSeed = () => [
   { owner_id: OWNER_JIA, kind: "progress", key: HASH_JIA_BOOK, json: { chapterIndex: 7, scrollTop: 625 }, updated_at: "2026-10-09T09:00:00.000Z", arrived_at: "2026-10-09T09:00:03.000Z", deleted: false },
-  { owner_id: OWNER_JIA, kind: "preferences", key: "ui", json: { fontSize: 19 }, updated_at: "2026-01-01T00:00:00.000Z", arrived_at: "2026-10-09T09:30:00.000Z", deleted: false },
+  // 原先是 `preferences`（`key: "ui"`）那一格：2026-10-15 口味不上云把它撤了，这一格换成**同一本书的
+  // 地图**——时间戳照旧（AC19 要的就是"两把戳差过一天"那一行），于是四格现场与它教的形状一个字没少
+  { owner_id: OWNER_JIA, kind: "maps", key: HASH_JIA_BOOK, json: { places: [] }, updated_at: "2026-01-01T00:00:00.000Z", arrived_at: "2026-10-09T09:30:00.000Z", deleted: false },
   { owner_id: OWNER_YI, kind: "notes", key: "n-1", json: { text: "乙的笔记" }, updated_at: "2026-10-08T20:00:00.000Z", arrived_at: "2026-10-08T20:00:02.000Z", deleted: false },
   { owner_id: OWNER_YI, kind: "progress", key: "d".repeat(64), json: { chapterIndex: 2 }, updated_at: "2026-10-08T21:00:00.000Z", arrived_at: "2026-10-08T21:00:01.000Z", deleted: true },
 ];
@@ -145,7 +147,7 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, {
       hashes: st.rows.map((r) => r.content_hash.slice(0, 1)),
       objects: [...st.objects],
-      // 六类那张表的现场按「哪一类／哪一枚锚／谁的格（取 uid 末位）／软删没软删」回——
+      // 五类那张表的现场按「哪一类／哪一枚锚／谁的格（取 uid 末位）／软删没软删」回——
       // 判据要钉的是**云端侧现场**，不是界面话术（坑 81／86）
       data: st.data.map((r) => `${r.kind}/${String(r.key).slice(0, 1)}@${r.owner_id.slice(-1)}${r.deleted ? "(软删)" : ""}`),
       log: st.log,
@@ -197,7 +199,7 @@ const server = http.createServer(async (req, res) => {
       const repr = String(req.headers.prefer || "").includes("return=representation");
       return json(res, 200, repr ? gone : []);
     }
-    // ── 六类小数据那张表：六道闸的形状照 10-09 夜他真云七臂的读数演（文档 §41.3）──
+    // ── 五类小数据那张表：六道闸的形状照 10-09 夜他真云七臂的读数演（文档 §41.3）──
     //   读＝管理员全量／家人只有自己那一格；删＝同一条口径（甲语义：管理员硬删、本人软删照旧）；
     //   写（insert／update）＝**仍锁 owner**，管理员替谁写、改别人那一格都动不了（固有代价 ③）。
     if (sub === "/rest/v1/cloud_data") {
@@ -238,7 +240,7 @@ const server = http.createServer(async (req, res) => {
         if (one && one.owner_id && one.owner_id !== C.caller) {
           return json(res, 403, { code: "42501", details: null, hint: null, message: 'new row violates row-level security policy for table "cloud_data"' });
         }
-        if (one && !["progress", "notes", "summaries", "maps", "graphs", "preferences"].includes(one.kind)) {
+        if (one && !["progress", "notes", "summaries", "maps", "graphs"].includes(one.kind)) {
           return json(res, 400, { code: "23514", details: null, hint: null, message: 'new row for relation "cloud_data" violates check constraint "cloud_data_kind_in"' });
         }
         const full = { updated_at: new Date().toISOString(), deleted: false, ...one, owner_id: C.caller, arrived_at: new Date().toISOString() };

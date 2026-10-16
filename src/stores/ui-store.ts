@@ -1,10 +1,10 @@
 import { create } from "zustand";
 import { safeGetBool, safeSet } from "@/lib/storage";
-import { onPrefsApplied, readPref, writePref } from "@/lib/prefs";
+import { readPref, writePref } from "@/lib/prefs";
 
 /**
- * 白名单里那几格读**按用户那把键**（`readPref`／`writePref`，见 `src/lib/prefs.ts` 顶上那段口径）；
- * `debugMode` 与 `offlineMode` 照旧读**整台设备那把**——它们是设备级判断，同步过去会关掉对面的云。
+ * 口味那几格读**按用户那把键**（`readPref`／`writePref`，见 `src/lib/prefs.ts` 顶上那段口径）；
+ * `debugMode` 与 `offlineMode` 照旧读**整台设备那把**——它们是设备级判断，跟人走会关掉对面那台的云。
  */
 function prefNum(base: string, fallback: number, valid?: (v: number) => boolean): number {
   const raw = readPref(base);
@@ -210,8 +210,9 @@ export const useUIStore = create<UIState>((set) => ({
 }));
 
 /**
- * 从云上／按「换回那一份」整份落进本机之后，把活着的这一份重新读出来。
- * 只搬**白名单那十二格**：`debugMode`／`offlineMode`（设备级）与 `autoReadEnabled`（本趟阅读）一个字不动。
+ * 换身份之后（登录那一趟）把活着的这一份重新读出来：口味按用户名分键，本标签页换身份不 reload，
+ * 不重读就还挂着上一位的字号。
+ * 只搬**口味那几格**：`debugMode`／`offlineMode`（设备级）与 `autoReadEnabled`（本趟阅读）一个字不动。
  */
 export function rehydrateUIPrefs(): void {
   useUIStore.setState({
@@ -228,5 +229,3 @@ export function rehydrateUIPrefs(): void {
     autoReadSpeed: getInitialAutoReadSpeed(),
   });
 }
-
-onPrefsApplied(() => rehydrateUIPrefs());

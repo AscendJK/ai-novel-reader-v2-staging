@@ -8,7 +8,7 @@
  * 台架与红线见 docs/e2e-real-deploy-plan-2026-09.md §1：跑的是仓库外的全包，数据目录独立，
  * 开发目录的 `server/data/`（真库、证书、口令）只 stat 不读不写，收尾那条判据盯着它。
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page, type Request } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -82,9 +82,24 @@ function readSharedSettings(page: Page): Promise<{ key: string; value: unknown }
  */
 async function awaitPush(page: Page): Promise<number> {
   const from = Date.now();
-  await page.waitForResponse((r) => r.url().endsWith("/api/sync/push") && r.status() === 200, {
-    timeout: 90_000,
-  });
+  /**
+   * ⚠ **只认"开表之后才发出去的那一趟"**（2026-10-16 在整档里真撞到一次：`等这一次 push 走了 0.0 秒`）。
+   * 登录趟可能已经有一发 push 在飞，而它的**正文是在种子写进库之前**编好的 ⇒ 服务端那一次性读库读不到
+   * 刚种的那两行，那一发的下行里当然没有见证键。认错了它，后面等见证键的窗（20 秒）比同步周期（30 秒）
+   * 还短 ⇒ 判据自己撞时序、红的是自己（同一族＝BC35 那条"刷完立刻查"）。
+   * 做法：装一只 `request` 监听，只接受属于**它记下来的那几发**的响应；开表前就在飞的那些不在集合里。
+   */
+  const mine = new Set<Request>();
+  const onReq = (r: Request) => { if (r.url().endsWith("/api/sync/push")) mine.add(r); };
+  page.on("request", onReq);
+  try {
+    await page.waitForResponse(
+      (r) => r.url().endsWith("/api/sync/push") && r.status() === 200 && mine.has(r.request()),
+      { timeout: 90_000 },
+    );
+  } finally {
+    page.off("request", onReq);
+  }
   return Date.now() - from;
 }
 
@@ -270,7 +285,9 @@ test.describe.serial("真后端：起得来、进得去、数据真是它的", (
 
     await expect
       .poll(async () => (await readSharedSettings(page)).some((r) => r.key.startsWith(WITNESS)), {
-        timeout: 20_000,
+        // 45 秒 > 一个同步周期（30 秒）：万一 `awaitPush` 等到的那一趟仍是"种子之前发的"，
+        // 下一趟（≤30 秒）的响应里必定带这两行（服务端对 settings 不看 since）——窗短于一个周期就是自撞。
+        timeout: 45_000,
         message: "同一次下行里的普通配置都没落地：这一趟根本没走过 settings 那条路，后面两条判据是空的",
       })
       .toBe(true);

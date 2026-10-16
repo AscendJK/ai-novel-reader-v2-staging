@@ -131,7 +131,7 @@ router.post("/push", rateLimit(90), (req, res) => {
       return res.json({ merged: false, data });
     }
 
-    const { data, orphanedNovelIds, skipped } = mergeAndSave(username, changes, lastSyncTime || 0);
+    const { data, orphanedNovelIds, skipped, tableCounts } = mergeAndSave(username, changes, lastSyncTime || 0);
     // 坏载荷过半（且至少 3 条）＝系统性问题（schema/编码不匹配），而不是偶发脏行：
     // 让整次推送失败，客户端就不提交水位、下一轮重传，而不是静默丢一半数据
     if (skipped.badPayload >= 3 && skipped.badPayload >= Math.ceil(skipped.total / 2)) {
@@ -139,6 +139,8 @@ router.post("/push", rateLimit(90), (req, res) => {
       return res.status(422).json({ error: `服务端无法入库 ${skipped.badPayload}/${skipped.total} 条记录`, skipped });
     }
     const result = { merged: !!(data || orphanedNovelIds?.length), data };
+    // H9：四表行数（客户端据此判"我这边的历史在这边没了"⇒ 下一趟全量重扫一次）
+    if (tableCounts) result.tableCounts = tableCounts;
     if (orphanedNovelIds?.length) {
       result.orphanedNovelIds = orphanedNovelIds;
     }

@@ -44,9 +44,10 @@ import {
 import { getLiveSession, loadCloudConfig } from "./auth";
 import { markCellSynced } from "./marks";
 import { effectiveProgressTime } from "./progress";
+import { clearUnsent, noteUnsent } from "./unsent";
 
 /**
- * 这一层管的两类（地图／图谱／偏好是后面两期，形状不同：那一叠只有一个对象，不是数组）。
+ * 这一层管的两类（地图／图谱是三期那一层，形状不同：那一叠只有一个对象，不是数组）。
  * 只在这两枚字面量上成立：给 `CLOUD_NOTES_KIND` 戴回 `: CloudDataKind` 那顶帽子，这里就悄悄变成六类都收
  * （`CLOUD_CELL_LABEL` 那个 Record 是这道闸的实体，typecheck 抓过一次）。
  */
@@ -252,6 +253,8 @@ export async function pushNovelCell(novelId: string, kind: CloudCellKind, deps: 
   try {
     rows = await readStack(novelId, kind);
   } catch (e) {
+    // 这一叠没送出去（读本机那一步就断了）⇒ 同"写被拒"一样要挂账（E4）
+    noteUnsent(kind, key);
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
   // 空叠不占云上那一格：这一本在这一类上压根没写过东西（有墓碑就不算空，见文件头第 2 条）
@@ -261,16 +264,23 @@ export async function pushNovelCell(novelId: string, kind: CloudCellKind, deps: 
   const items = rows.map((r) => toItem(r, idx));
   const deviceMs = items.reduce((m, i) => Math.max(m, i.updatedAt), 0) || deps.now || Date.now();
   const sig = stackSig(items);
-  if (lastSent.get(`${kind}|${key}`) === sig) return { status: "unchanged", key, count: items.length };
+  // `unchanged` 也算"云上已经是这一叠"（`lastSent` 只在成功那一发或取回之后才写）⇒ 账要销掉
+  if (lastSent.get(`${kind}|${key}`) === sig) {
+    clearUnsent(kind, key);
+    return { status: "unchanged", key, count: items.length };
+  }
 
   const json: CellJson = { v: 1, items };
   try {
     await upsertCloudData(gate.cfg, gate.session, { kind, key, json, updated_at: isoOf(deviceMs) }, { cloudFetch: deps.cloudFetch });
     lastSent.set(`${kind}|${key}`, sig);
+    clearUnsent(kind, key);
     // 水位往前推一格：这一刻起，云端那一格里已经有了这一叠（含墓碑），GC 才可以物理抹掉更老的墓碑
     markCellSynced(kind, novelId, deviceMs);
     return { status: "pushed", key, count: items.length };
   } catch (e) {
+    // E4：这一叠没上去要挂账（掉线期间改的笔记／摘要，不然永远上不去、界面上一个字都不说）
+    noteUnsent(kind, key);
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
 }

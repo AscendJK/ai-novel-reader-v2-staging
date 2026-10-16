@@ -11,6 +11,7 @@ import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { gatherChanges, type GatherResult } from "../sync-bridge";
 import { setCurrentUser, deleteUserDB, getUserDB, sharedDB } from "@/db/database";
+import { markRetired, pruneRetired } from "../retired-books";
 
 const USER = "cursor-tester";
 const BATCH = 50;
@@ -181,5 +182,37 @@ describe("gatherChanges 分批游标不变量", () => {
     const second = await gatherChanges(first.maxUpdatedAt, pushedVersionsOf(first));
     const ids = (second.data.summaries ?? []).map((r) => r.id);
     expect(ids, "没改过的那条被重复收集了（排除集没生效）").not.toContain(untouched.id);
+  });
+});
+
+/**
+ * H7（2026-10-15 夜制作人拍「可以扩」）：**这台说不要的那几本，它们名下的行不许再往服务器推**。
+ *
+ * 为什么要有这一刀：管理页把一本书从服务器删掉之后，还留着它的设备下一次有新改动就会把这些行推上去，
+ * 后端判成孤儿（`server/sync-handler.js:250`）⇒ `handleOrphaned` 把整本书+章节补传回去 ⇒ **那次删除白删**。
+ * 记号的两个来源都是"这台说过不要它了"：书架删除那一刻（R4-5）与 H7 确认框里用户点了【取消】。
+ *
+ * 两臂：①退役那本的行不在 payload 里 ②**对照臂**——没退役那一本的行照旧在（不然这一条可能是"什么都没收集"的恒真）。
+ */
+describe("H7｜退役那几本的行不进 payload（对照臂：没退役的照进）", () => {
+  it("退役 novel-1 ⇒ 它那几行一条都不在；novel-2 的那几行照旧在", async () => {
+    const udb = getUserDB();
+    const note = (id: string, novelId: string, updatedAt: number) =>
+      udb.notes.put({ id, novelId, updatedAt, createdAt: 1, content: "c", chapterId: "c1", source: "user" } as never);
+    await note("n-1", "novel-1", 1000);
+    await note("n-2", "novel-2", 2000);
+    // 进度那一份是 JSON（键＝本机 novelId），也得按同一枚记号过滤
+    localStorage.setItem(`novel-reader-positions:${USER}`, JSON.stringify({
+      "novel-1": { chapterId: "c1", chapterIndex: 1, updatedAt: 1000 },
+      "novel-2": { chapterId: "c1", chapterIndex: 2, updatedAt: 2000 },
+    }));
+    markRetired("novel-1");
+
+    const g = await gatherChanges(0);
+
+    expect((g.data.notes ?? []).map((r) => r.id), "退役那本的行被推上去 ⇒ 后端当孤儿 ⇒ 整本复活").toEqual(["n-2"]);
+    expect(Object.keys((g.data.progress?.readingPositions ?? {}) as Record<string, unknown>)).toEqual(["novel-2"]);
+
+    pruneRetired(new Set());   // 收尾：这一档的 beforeEach 不清 localStorage，别把记号漏给下一条
   });
 });

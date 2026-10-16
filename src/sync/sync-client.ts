@@ -1,4 +1,8 @@
 import type { SyncData, RegisterResult, HeartbeatResult, PushResult } from "./types";
+import { countLocalRows } from "./sync-bridge";
+
+/** H9 那枚节流窗：刚全量重扫过就不再挂（免得一个长期偏小的读数把每一趟都变成全表重扫） */
+const FULL_RESCAN_MIN_GAP_MS = 24 * 60 * 60 * 1000;
 import { useUIStore } from "@/stores/ui-store";
 import type { GatherResult } from "./sync-bridge";
 import { broadcast } from "@/lib/broadcast";
@@ -305,7 +309,23 @@ export class SyncClient {
       // last-push-time：截至该时刻的变更必然已包含在成功推送的载荷中
       const gatherStartedAt = Date.now();
       // 收集起点 = max(持久化水位, 积压游标)：积压分批推送时从上一批之后继续
-      const gatherFloor = Math.max(this.lastSyncTime, this.pushFloor);
+      /**
+       * **F7①／H10（2026-10-15 夜量的那一格）**：水位是拿**本地时钟**记的（`commitWatermark` 取
+       * `max(旧水位, 批内最大+1, 本轮起点)`），而收集用 `updatedAt >= 水位` ⇒ 这台设备的钟**往回跳**
+       * （用户改时间、NTP 纠正、时区误设）之后写的东西，`updatedAt` 比水位小，会被这一刀**永远挡在门外**
+       * ——实测四臂②：`PROBE 钟慢 notes=0`（那一格静默不上后端，只有重新登录把水位清 0 才恢复）。
+       * 所以：**水位跑到未来**（＝回跳的指纹）那一趟把起点退到 0（全量重扫一遍），靠 `pushedVersions` 去重
+       * （那一版推过的不会再推）。**只在异常时**这样——钟正常时 floor 一个字不变。
+       */
+      const clockWentBack = this.lastSyncTime > gatherStartedAt;
+      // H9（2026-10-15 夜）：上一趟服务器报的四表行数比本机少（后端被清过／换过一台）⇒ 这一趟全量重扫一次。
+      // **一次性**：消费掉这枚标记（不消费的话每一趟都退到 0＝每 30 秒全表重扫）。
+      const needFullRescan = Number(localStorage.getItem(this.fullRescanKey()) || 0) > 0;
+      if (needFullRescan) {
+        localStorage.setItem(this.lastFullRescanKey(), String(Date.now()));
+        localStorage.removeItem(this.fullRescanKey());
+      }
+      const gatherFloor = (clockWentBack || needFullRescan) ? 0 : Math.max(this.lastSyncTime, this.pushFloor);
       const gathered = await this.gatherChanges(gatherFloor, this.pushedVersions);
       const changes = gathered.data;
       const batchMaxUpdatedAt = gathered.maxUpdatedAt;
@@ -474,6 +494,8 @@ export class SyncClient {
         // 时间戳平局：游标停在 T 时，==T 的未推送记录靠边界排除集跳过已推送
         // 部分（aboveOrEqual 仍会取到它们）；游标推进到更大时间戳时重置排除集
         this.settleAfterPush(changes, batchMaxUpdatedAt, batchHasMore, gatherStartedAt, r.orphanedNovelIds);
+        // H9：拿服务器报的四表行数与本机比（少了 ⇒ 挂一枚"下一趟全量重扫"，带 24 小时节流）
+        await this.noteServerCounts(r.tableCounts);
         return true;
       } else {
         const errText = await resp.text().catch(() => "unknown");
@@ -513,6 +535,32 @@ export class SyncClient {
       localStorage.removeItem("sync-username");
     }
     // prev === attempted：重登自己的用户名失败，保留——它是本地数据的身份标识
+  }
+
+  /** H9 那两枚键（按用户分格）："下一趟要全量重扫"与"上一次重扫是什么时候"（节流用） */
+  private fullRescanKey(): string {
+    return this.username ? `novel-reader-need-full-rescan:${this.username}` : "novel-reader-need-full-rescan";
+  }
+  private lastFullRescanKey(): string {
+    return this.username ? `novel-reader-last-full-rescan:${this.username}` : "novel-reader-last-full-rescan";
+  }
+  /**
+   * H9：服务器报的四表行数**比本机少** ⇒ 那台后端上这份历史没了（被清过／换过一台），
+   * 挂一枚"下一趟全量重扫"（水位的增量腿看不见这一形）。**带 24 小时节流**：刚扫过就不再挂，
+   * 免得一个长期偏小的读数把每一趟都变成全表重扫。
+   */
+  private async noteServerCounts(counts?: Record<string, number>): Promise<void> {
+    if (!counts) return;
+    try {
+      const local = await countLocalRows();
+      const short = Object.entries(counts).some(([k, n]) => typeof n === "number" && n < (local[k as keyof typeof local] ?? 0));
+      if (!short) return;
+      const last = Number(localStorage.getItem(this.lastFullRescanKey()) || 0);
+      if (last > 0 && Date.now() - last < FULL_RESCAN_MIN_GAP_MS) return;
+      if (Number(localStorage.getItem(this.fullRescanKey()) || 0) > 0) return;
+      localStorage.setItem(this.fullRescanKey(), String(Date.now()));
+      console.warn("[sync] 服务器那边的行数比本机少 ⇒ 下一趟全量重扫一次（H9）");
+    } catch { /* 读不出本机行数就不动 */ }
   }
 
   /**

@@ -924,6 +924,16 @@ export async function deleteUserData(username: string) {
     // 「这台退过哪几本」（`src/sync/retired-books.ts` 写入，R4-5）：留着＝下一个用同名登录的人
     // 一同步就替上一台把这几本**跳过**（他明明没退过），而那一头服务器还认为 joined
     `${RETIRED_BOOKS_KEY}:${username}`,
+    // H7（2026-10-15 夜）那两枚：**「服务器名单里见过这本」**与**「架上有、服务器上没有」的读数**。
+    // 留着＝下一个用同名登录的人一同步就把上一台的"见过"当自己的（该问的确认框不弹／该自动补的反而去问）。
+    // 键名照写不 import：`sync/seen-on-server.ts` 与 `sync/server-missing.ts` 都 import 库层，import 它们会起循环依赖。
+    `novel-reader-seen-on-server:${username}`,
+    `novel-reader-missing-on-server:${username}`,
+    // E4 那张「掉线期间改的那几格还没上云」的待补推账（`src/cloud/unsent.ts` 的 `UNSENT_KEY` 写入）：
+    // 留着＝下一个用同名登录的人一开机就替他往那几格推一份内容。键名字面量照写不 import，
+    // 是这份文件顶上那条规矩（`cloud/unsent.ts` import 库层，import 它会起循环依赖）；
+    // 两边不许各改一半——`cloud-unsent.test.ts` 有一条静态判据钉着这两处是同一枚字面量。
+    `novel-reader-cloud-unsent:${username}`,
     // 期末③甲之后口味也是**按人一把键**（十二格＋本机那把钟＋被换掉那套的留手）：
     // 名单漏一格的后果与进度键漏掉一样——下一个用同名登录的人直接继承上一个的字号与朗读参数
     ...prefsUserKeys(username),

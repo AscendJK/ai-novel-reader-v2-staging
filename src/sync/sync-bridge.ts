@@ -6,6 +6,44 @@ import { useAPIStore } from "@/stores/api-store";
 import { useNovelStore } from "@/stores/novel-store";
 import { userKeyFor, getCurrentUsername, isSensitiveSettingKey } from "@/lib/user-utils";
 import { getLocalUsers } from "@/db/repositories";
+import { loadRetired } from "./retired-books";
+
+/**
+ * 后端那条腿的**钟离谱兜底**（F7②，2026-10-15 夜量到的那一格）：对面那行的设备戳**跑到未来超过一天**
+ * ⇒ 不可信、**不采信**（保留本机那一份）。
+ *
+ * 为什么要有它：后端腿的收包只比设备的 `updatedAt`、没有任何"那把钟坏了"的判断 ⇒ 一台钟快一天的设备
+ * **永远赢**（它每次推上去的行都比对面新，对面较新的编辑被反复盖回去）。云端那条腿早有这条规矩
+ * （`cloud/progress.ts` 的 `effectiveProgressTime`：两把戳差过一天就改用云端到达时刻）；
+ * 后端这边没得可比（表里只有设备那一把戳），所以退一步：**跑到未来的那把直接不采信**。
+ *
+ * 对称的代价（说清）：本机钟快时，它推上去的行在对面也会被同样拒掉——**这正是要的**（不再"钟快的永远赢"）；
+ * 本机自己那份还是按本机的钟记（本机自洽）。本机没有这一行时照收（宁可留一条戳怪的，也别丢数据）。
+ */
+const BACKEND_CLOCK_ABSURD_MS = 24 * 60 * 60 * 1000;
+export function fromFarFuture(ms: number | undefined | null, nowMs: number = Date.now()): boolean {
+  return typeof ms === "number" && Number.isFinite(ms) && ms - nowMs > BACKEND_CLOCK_ABSURD_MS;
+}
+
+/**
+ * 本机这四张表各有多少行（H9，2026-10-15 夜）。
+ * 与服务器在 push 回包里报的那份（`tableCounts`）比：**服务器比本机少** ⇒ 这一边的历史在那边没了
+ * （后端被清过／换过一台），客户端下一趟全量重扫一次。读不出就回 0（宁可不动，也别拿一个假数去触发重扫）。
+ */
+export async function countLocalRows(): Promise<Record<"summaries" | "notes" | "maps" | "graphs", number>> {
+  try {
+    const udb = getUserDB();
+    const [summaries, notes, maps, graphs] = await Promise.all([
+      udb.summaries.count().catch(() => 0),
+      udb.notes.count().catch(() => 0),
+      udb.maps.count().catch(() => 0),
+      udb.graphs.count().catch(() => 0),
+    ]);
+    return { summaries, notes, maps, graphs };
+  } catch {
+    return { summaries: 0, notes: 0, maps: 0, graphs: 0 };
+  }
+}
 import { showToast } from "@/lib/toast-store";
 
 // 每批同步的最大记录数
@@ -53,10 +91,19 @@ export async function gatherChanges(
     return filtered.limit(BATCH_SIZE + 1).toArray();
   };
 
-  const summariesAll = await pending(udb.summaries);
-  const notesAll = await pending(udb.notes);
-  const mapsAll = await pending(udb.maps);
-  const graphsAll = await pending(udb.graphs);
+  // H7（2026-10-15 夜）：**这台不再往上推的那几本**（`retired-books` 的记号）——它们名下的行不进 payload。
+  // 为什么要有这一刀：管理页把一本书从服务器删掉之后，还留着它的设备下一次有新改动就会把这些行推上去，
+  // 后端判成孤儿（`server/sync-handler.js:250`）⇒ `handleOrphaned` 把整本书+章节补传回去 ⇒ **那次删除白删**。
+  // 记号的两个来源都是"这台说过不要它了"：书架删除那一刻（R4-5）与 H7 确认框里用户点了"先不补"。
+  // 快照取一次，别逐行重读 localStorage。
+  const retired = loadRetired();
+  const notRetired = <T extends { novelId?: string }>(rows: T[]): T[] =>
+    retired.size === 0 ? rows : rows.filter((r) => !r.novelId || !retired.has(r.novelId));
+
+  const summariesAll = notRetired(await pending(udb.summaries));
+  const notesAll = notRetired(await pending(udb.notes));
+  const mapsAll = notRetired(await pending(udb.maps));
+  const graphsAll = notRetired(await pending(udb.graphs));
 
   // 分批：只取前 BATCH_SIZE 条记录
   const summaries = summariesAll.slice(0, BATCH_SIZE);
@@ -109,6 +156,11 @@ export async function gatherChanges(
   let lastOpened = {};
   try {
     readingPositions = JSON.parse(localStorage.getItem(userKeyFor("novel-reader-positions", username)) || "{}");
+    // 同上：退役那几本的进度也不推（它的键就是本机 novelId）
+    if (retired.size > 0) {
+      const pos = readingPositions as Record<string, unknown>;
+      for (const id of Object.keys(pos)) if (retired.has(id)) delete pos[id];
+    }
     lastOpened = JSON.parse(localStorage.getItem(userKeyFor("novel-reader-last-opened", username)) || "{}");
   } catch (e) { console.warn("[sync] 读取阅读进度失败:", e); }
 
@@ -173,7 +225,7 @@ export async function applyServerData(data: SyncData): Promise<void> {
       await udb.transaction("rw", udb.summaries, async () => {
         for (const s of data.summaries) {
           const existing = await udb.summaries.get(s.id);
-          if (!existing || (s.updatedAt || 0) >= (existing.updatedAt || 0)) {
+          if (!existing || (!fromFarFuture(s.updatedAt) && (s.updatedAt || 0) >= (existing.updatedAt || 0))) {
             await udb.summaries.put({ ...existing, ...s });
           }
         }
@@ -187,7 +239,7 @@ export async function applyServerData(data: SyncData): Promise<void> {
       await udb.transaction("rw", udb.notes, async () => {
         for (const n of data.notes) {
           const existing = await udb.notes.get(n.id);
-          if (!existing || (n.updatedAt || 0) >= (existing.updatedAt || 0)) {
+          if (!existing || (!fromFarFuture(n.updatedAt) && (n.updatedAt || 0) >= (existing.updatedAt || 0))) {
             await udb.notes.put({ ...existing, ...n });
           }
         }
@@ -201,7 +253,7 @@ export async function applyServerData(data: SyncData): Promise<void> {
       await udb.transaction("rw", udb.maps, async () => {
         for (const m of data.maps) {
           const existing = await udb.maps.get(m.id);
-          if (!existing || (m.updatedAt || 0) >= (existing.updatedAt || 0)) {
+          if (!existing || (!fromFarFuture(m.updatedAt) && (m.updatedAt || 0) >= (existing.updatedAt || 0))) {
             await udb.maps.put({ ...existing, ...m });
           }
         }
@@ -215,7 +267,7 @@ export async function applyServerData(data: SyncData): Promise<void> {
       await udb.transaction("rw", udb.graphs, async () => {
         for (const g of data.graphs) {
           const existing = await udb.graphs.get(g.id);
-          if (!existing || (g.updatedAt || 0) >= (existing.updatedAt || 0)) {
+          if (!existing || (!fromFarFuture(g.updatedAt) && (g.updatedAt || 0) >= (existing.updatedAt || 0))) {
             await udb.graphs.put({ ...existing, ...g });
           }
         }
@@ -260,7 +312,7 @@ export async function applyServerData(data: SyncData): Promise<void> {
         const merged = { ...existing };
         for (const [novelId, serverPos] of Object.entries(data.progress.readingPositions)) {
           const existingPos = existing[novelId];
-          if (!existingPos || (serverPos.updatedAt || 0) >= (existingPos.updatedAt || 0)) {
+          if (!existingPos || (!fromFarFuture(serverPos.updatedAt) && (serverPos.updatedAt || 0) >= (existingPos.updatedAt || 0))) {
             // 服务器数据更新，但保留本地独有字段（scrollTop, chapterOffset）
             merged[novelId] = { ...existingPos, ...serverPos };
           }

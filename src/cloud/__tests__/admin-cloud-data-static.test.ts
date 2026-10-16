@@ -1,12 +1,12 @@
 /**
- * 管理页那只能看见／清理六类小数据的手（制作人 2026-10-09 夜拍的「甲」，文档 §41）。
+ * 管理页那只能看见／清理五类小数据的手（制作人 2026-10-09 夜拍的「甲」，文档 §41）。
  *
  * 为什么钉静态而不是只写浏览器层：这几条判的是**这一页不许长出什么**
- * （不许替谁写一格、不许把六类的红说成书那张表的话、不许有两份 24 小时的尺）——
+ * （不许替谁写一格、不许把五类的红说成书那张表的话、不许有两份 24 小时的尺）——
  * "没有"这件事只有按源码扫才扫得干净（坑账 93）。
  *
  * ⚠ 每条负向断言旁边都放一条**同引擎的对照臂**（坑账 115）：同一个读文件的手必须能扫到
- * 那一页真该有的东西（六类那一发 DELETE、`STAMP_ABSURD_MS` 那一行）。一侧扫空了另一侧也扫不到，
+ * 那一页真该有的东西（五类那一发 DELETE、`STAMP_ABSURD_MS` 那一行）。一侧扫空了另一侧也扫不到，
  * 红会先落在对照臂上，不会伪装成"合规"。
  */
 import { describe, it, expect } from "vitest";
@@ -26,7 +26,7 @@ const progress = () => readFileSync(PROGRESS, "utf8");
 const dataFetchBlocks = (text: string) =>
   text.split(/\r?\n/).map((l, i) => ({ n: i + 1, l })).filter(({ l }) => l.includes("rest/v1/cloud_data"));
 
-describe("管理页六类那一档：形状与禁区", () => {
+describe("管理页五类那一档：形状与禁区", () => {
   it("对照臂：这一页确实有那只手（读一发＋清理那一发带全三段过滤）", () => {
     const t = admin();
     expect(dataFetchBlocks(t).length, "这一页压根没打 cloud_data，下面几条的『不许』全是空的").toBeGreaterThanOrEqual(2);
@@ -36,7 +36,7 @@ describe("管理页六类那一档：形状与禁区", () => {
     expect(t).toMatch(/method:\s*"DELETE"[\s\S]{0,160}rest\/v1\/cloud_data|rest\/v1\/cloud_data[\s\S]{0,240}method:\s*"DELETE"/);
   });
 
-  it("这一页不许有『替谁写六类那一格』的手（insert／update 在云端仍锁 owner，固有代价 ③）", () => {
+  it("这一页不许有『替谁写五类那一格』的手（insert／update 在云端仍锁 owner，固有代价 ③）", () => {
     const t = admin();
     // ⚠ 不能按"这一页有没有 PATCH／PUT／POST"判：那一页对**本机后端**的管理 API 真在写 PUT，
     //    登录那一发也是 POST。判的必须是"打向 cloud_data 的那几发里有没有写动词"。
@@ -61,7 +61,7 @@ describe("管理页六类那一档：形状与禁区", () => {
     expect(inAdmin![1].replace(/\s+/g, " ").trim()).toBe(inApp![1].replace(/\s+/g, " ").trim());
   });
 
-  it("六类的红不许拿书那张表／桶那边的原话说（缺表与没授权要各自点得出 cloud_data）", () => {
+  it("五类的红不许拿书那张表／桶那边的原话说（缺表与没授权要各自点得出 cloud_data）", () => {
     const t = admin();
     expect(t).toContain("cloud_data");
     expect(t).toMatch(/这张表还没建[\s\S]{0,120}cloud_data|cloud_data[\s\S]{0,120}这张表还没建/);
@@ -79,7 +79,7 @@ describe("管理页六类那一档：形状与禁区", () => {
     expect(fn).toContain("return=representation");
   });
 
-  it("没登录／不是管理员时，六类那一档一发都不许出去（这一页自己的角色闸）", () => {
+  it("没登录／不是管理员时，五类那一档一发都不许出去（这一页自己的角色闸）", () => {
     const t = admin();
     const fn = t.slice(t.indexOf("async function cloudRefreshData"), t.indexOf("function dataQuery"));
     expect(fn.length, "没找到那只手＝对照臂扫空了").toBeGreaterThan(80);
@@ -94,6 +94,6 @@ describe("管理页六类那一档：形状与禁区", () => {
     const t = admin();
     const q = t.slice(t.indexOf("function dataQuery"), t.indexOf("function dataErrorHonest"));
     expect(q).toContain("select=*");
-    expect(q, "㉝：六类是本人软删、行不消失；管理员这一档要看得见它才好清理").not.toContain("deleted=is.false");
+    expect(q, "㉝：五类是本人软删、行不消失；管理员这一档要看得见它才好清理").not.toContain("deleted=is.false");
   });
 });

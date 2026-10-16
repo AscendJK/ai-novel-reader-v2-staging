@@ -230,6 +230,57 @@ describe("块 1：入口与云无关（云关着也点得动、指纹照样落�
   });
 });
 
+/**
+ * A5（`docs/三端同步情形总表.md` §A 第 5 行）：**后端那一格补不上时，回执要如实**。
+ *
+ * 上面那两条只判了"PATCH 打了／`changed:false` 如实说"，**没有一条让后端红**——
+ * 而"后端不在"恰恰是「指认原文件」最常见的处境（老书本来就是没后端的时候导的）。
+ * `patchBackendHash` 回来那两句承诺的是「下次**同步**会自己再补一次」，那句承诺今天有落点
+ * （同步那趟的幂等补腿，`useSyncOrchestration-joined.test.ts` 里 4 条钉着），
+ * 所以这一档只钉两件：**后端红的时候界面上说了什么**、**本机那一格有没有被后端连累**。
+ */
+describe("A5：后端那一格补不上时，回执如实说、本机那格不受连累", () => {
+  it("后端回 500 ⇒ 本机那枚照落；回执点名「后端那一格没补上（HTTP 500）」＋那句承诺", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ ok: false, status: 500, json: async () => ({}) } as unknown as Response);
+    const onAttached = vi.fn();
+    const { container } = render(<HashBackfill novels={[novel()]} onAttached={onAttached} />);
+    await settle(1);
+    fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
+    pickFile(container);
+
+    await waitFor(() => expect(noticeOf(container)).toContain("后端那一格没补上"));
+    expect(noticeOf(container), "要把后端回的那个码念出来，不然'没补上'分不清是没权限、404 还是后端不在").toContain("HTTP 500");
+    expect(noticeOf(container), "承诺那半句（它的落点在同步那趟的补腿，另有 4 条判据钉着）").toContain("下次同步会自己再补一次");
+    expect(hashStore.get(NOHASH)?.contentHash, "后端那一红不许连累本机那一格").toBe(PICK_HASH);
+    expect(onAttached, "本机真落住了，照常通知调用方").toHaveBeenCalledWith(NOHASH, PICK_HASH);
+    expect(noticeOf(container), "本机那半句照说").toContain("指纹已补上");
+  });
+
+  it("连不上后端（那一发直接抛）⇒ 同一句如实回执、点名原话，本机那枚照落", async () => {
+    vi.mocked(apiFetch).mockRejectedValue(new Error("Failed to fetch"));
+    const { container } = render(<HashBackfill novels={[novel()]} />);
+    await settle(1);
+    fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
+    pickFile(container);
+
+    await waitFor(() => expect(noticeOf(container)).toContain("后端那一格没补上"));
+    expect(noticeOf(container), "抛的那只错的原话要带出来，别只说'失败了'").toContain("Failed to fetch");
+    expect(noticeOf(container)).toContain("下次同步会自己再补一次");
+    expect(hashStore.get(NOHASH)?.contentHash).toBe(PICK_HASH);
+  });
+
+  it("对照臂：后端收下了 ⇒ 回执里不许出现'没补上'（不许把成功说成失败）", async () => {
+    // 默认桩就是 changed:true（`beforeEach` 里那只）
+    const { container } = render(<HashBackfill novels={[novel()]} />);
+    await settle(1);
+    fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
+    pickFile(container);
+
+    await waitFor(() => expect(noticeOf(container)).toContain("指纹已补上"));
+    expect(noticeOf(container), "后端明明收下了还说没补上＝把成功说成失败").not.toContain("没补上");
+  });
+});
+
 describe("便宜件＋块 3：云开着时那五格与原文一起走", () => {
   beforeEach(async () => {
     cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
@@ -276,5 +327,81 @@ describe("便宜件＋块 3：云开着时那五格与原文一起走", () => {
     expect(fake.dataRows().map((r) => r.kind), "没有笔记／摘要／地图／图谱时那四格是 skipped:empty，零发").toEqual(["progress"]);
     // 原文那一发与那四格无关：手上就有那只文件，照传
     await waitFor(() => expect(bookWrites().length).toBeGreaterThan(0));
+  });
+});
+
+/**
+ * H7 云那半（2026-10-15 夜制作人拍「可以扩」）：**本机有指纹、云上目录里却没有这一份** ⇒ 允许再指认一次。
+ *
+ * 为什么单列一类：云上那份**原文**只有"导入那一刻"与这一只手送得上去，而删过之后
+ * 重新导入同一份字节会认亲（`findShelfNovelByHash`）⇒ 压根不再上传 ⇒ 云上那份**没有任何别的路能补**。
+ * 两条硬边界（判据都钉在它们上）：
+ *  · 这一类**只在调用方把云目录递进来时**才成立（`cloudCatalogue`）——没读过目录就说"云上缺"是编的；
+ *  · 指认的那只文件算出来的指纹必须与书架上那枚**逐字符相同**——不同就是另一本书，
+ *    拿别人的字节挂在这本的目录行上，那一发覆写下去回不来（判据③）。
+ */
+describe("H7 云那半：云上缺这一份 ⇒ 再指认一次把原文补回去", () => {
+  const WITH_HASH = "n-withhash";
+  const localWithHash = (hash: string) => novel({ id: WITH_HASH, title: "本机有指纹那本", contentHash: hash });
+
+  beforeEach(async () => {
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
+    await mintSession();
+    hashStore.set(WITH_HASH, { contentHash: PICK_HASH });
+  });
+
+  it("对照臂：云目录里有它 ⇒ 这一类不出现；目录里是**别的**指纹 ⇒ 出现", async () => {
+    const { container, unmount } = render(
+      <HashBackfill novels={[localWithHash(PICK_HASH)]} cloudCatalogue={new Set([PICK_HASH])} />,
+    );
+    await settle(1);
+    expect(container.querySelector("[data-hash-cloud-missing-list]"), "云上有它还说缺＝编").toBeNull();
+    unmount();
+
+    const { container: c2 } = render(
+      <HashBackfill novels={[localWithHash(PICK_HASH)]} cloudCatalogue={new Set(["f".repeat(64)])} />,
+    );
+    await waitFor(() => expect(c2.querySelector(`[data-hash-cloud-missing="${WITH_HASH}"]`)).toBeTruthy());
+  });
+
+  it("不给云目录（没读过云端那一次）⇒ 这一类不出现（不许凭空说云上缺）", async () => {
+    const { container } = render(<HashBackfill novels={[localWithHash(PICK_HASH)]} />);
+    await settle(1);
+
+    expect(container.querySelector("[data-hash-cloud-missing-list]")).toBeNull();
+  });
+
+  it("指认那只文件、指纹一致 ⇒ 目录一行＋桶里一只对象（就是这份字节），回执点名补的是云上那一份", async () => {
+    const { container } = render(
+      <HashBackfill novels={[localWithHash(PICK_HASH)]} cloudCatalogue={new Set(["f".repeat(64)])} />,
+    );
+    await waitFor(() => expect(container.querySelector(`[data-hash-cloud-pick="${WITH_HASH}"]`)).toBeTruthy());
+    fireEvent.click(container.querySelector(`[data-hash-cloud-pick="${WITH_HASH}"]`) as HTMLButtonElement);
+    pickFile(container);
+
+    await waitFor(() => expect(bookWrites().length, "云端目录要多一行").toBeGreaterThan(0));
+    expect(objectWrites()[0].path).toBe(`/cloud/storage/v1/object/library/novels/${PICK_HASH}.txt`);
+    const stored = fake.storedObjectBytes(`novels/${PICK_HASH}.txt`);
+    // 逐字节比（两个 Uint8Array 不同源，`toEqual` 会因构造器不同而假红）：比数组内容
+    expect(Array.from(stored ?? []), "桶里那只对象得是用户选的那份字节").toEqual(Array.from(new TextEncoder().encode(PICK_BODY)));
+    expect(noticeOf(container)).toContain("云上缺的那一份");
+    expect(noticeOf(container), "这一支不是'补指纹'（它本来就有）").not.toContain("指纹已补上");
+  });
+
+  it("指纹不一致 ⇒ **一个字节都不发**，回执点名'是另一本书'（不许拿别人的字节挂在这本名下）", async () => {
+    const OTHER_BODY = "第一章 另一本\n\n完全不同的字节。\n";
+    const { container } = render(
+      <HashBackfill novels={[localWithHash(PICK_HASH)]} cloudCatalogue={new Set(["f".repeat(64)])} />,
+    );
+    await waitFor(() => expect(container.querySelector(`[data-hash-cloud-pick="${WITH_HASH}"]`)).toBeTruthy());
+    fireEvent.click(container.querySelector(`[data-hash-cloud-pick="${WITH_HASH}"]`) as HTMLButtonElement);
+    const input = container.querySelector("#novel-hash-input") as HTMLInputElement;
+    // 文件名与书架那本**一样**（这样不会先撞上"文件名对不上"那一道 confirm，量的就是哈希这一道）
+    fireEvent.change(input, { target: { files: [new File([OTHER_BODY], PICK_NAME, { type: "text/plain" })] } });
+
+    await waitFor(() => expect(noticeOf(container)).toContain("另一本书"));
+    expect(bookWrites(), "目录那一行一个字节都不许动").toHaveLength(0);
+    expect(objectWrites(), "桶里也不许写").toHaveLength(0);
+    expect(hashStore.get(WITH_HASH)?.contentHash, "本机那一枚指纹也不许被改").toBe(PICK_HASH);
   });
 });

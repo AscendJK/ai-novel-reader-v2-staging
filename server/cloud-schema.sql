@@ -24,7 +24,7 @@
 --   · `cloud_books` 与桶里那份原文的 delete **只给 admin**（应用里压根没有"把原文从池子里删掉"那颗按钮）；
 --   · insert 永远只认自己那把 sub ⇒ 管理员不能替任何人上传，只能让那个人在自己设备上点「补发」。
 --
--- ⚠ 一句必须留着、别顺手"收紧"的话：**`cloud_data`（六类小数据）的 delete 必须给本人。**
+-- ⚠ 一句必须留着、别顺手"收紧"的话：**`cloud_data`（五类小数据）的 delete 必须给本人。**
 --   写成 admin-only 看着更安全，实际是把应用弄坏 —— 书架上点「删除」的那一台会在同一刻替这个账号
 --   摘掉它名下那五格（进度／笔记／摘要／地图／图谱），而那一发走的是**普通用户会话**：
 --   `src/cloud/reconcile.ts` 的 `retreatCloudBook` → `dropCloudCells`（`src/cloud/client.ts`），
@@ -95,13 +95,15 @@ drop policy if exists "anr_library_delete" on storage.objects;
 create policy "anr_library_delete" on storage.objects as PERMISSIVE for DELETE to authenticated
   using (bucket_id = 'library' and ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'));
 
--- ── 3. 六类小数据：进度／笔记／摘要／地图／图谱／口味，一张通用表 ──────────
+-- ── 3. 五类小数据：进度／笔记／摘要／地图／图谱，一张通用表 ──────────────
 --    (owner_id, kind, key) 做主键 ⇒ 同一个 (kind,key) 两个人各存一格，互不顶掉。
---    口味的 key 是固定字面 'global'（它不属于任何一本书）；其余五类的 key＝那本书的 content_hash。
+--    **这五类的 key 一律＝那本书的 content_hash**（2026-10-15 之前还有第六类「口味」，
+--    它的 key 是固定字面 'global'；制作人当天拍「乙」＝口味不上云，那一类连同那一格整个撤了。
+--    下面那三句就是给**老库**收摊用的）。
 create table if not exists public.cloud_data (
   owner_id   text        not null default (auth.jwt() ->> 'sub'),
   kind       text        not null constraint cloud_data_kind_in
-               check (kind in ('progress','notes','summaries','maps','graphs','preferences')),
+               check (kind in ('progress','notes','summaries','maps','graphs')),
   key        text        not null,
   json       jsonb       not null,
   updated_at timestamptz not null default now(),      -- 设备那一把（客户端填）
@@ -109,6 +111,16 @@ create table if not exists public.cloud_data (
   deleted    boolean     not null default false,      -- 软删：删掉也要能传播到另一台
   constraint cloud_data_pkey primary key (owner_id, kind, key)
 );
+
+-- 老库收摊（2026-10-15）：上面那句 `create table if not exists` 对**已经建好的库**什么都不做
+-- ⇒ 那一列的 CHECK 还是六枚、库里可能还存着口味那几行。这三句幂等，跑几遍都一样：
+--   ① 先删掉可能存在的口味行——**顺序不能反**：旧行还在时那句 ALTER 会因为违反新约束而整个失败
+--     （Supabase 把整段当一条查询跑，报错＝连你的 drop 一起回滚）。
+--   ② ③ 摘掉旧约束再按五枚收紧（`drop ... if exists` 让重跑也安全）。
+delete from public.cloud_data where kind = 'preferences';
+alter table public.cloud_data drop constraint if exists cloud_data_kind_in;
+alter table public.cloud_data add constraint cloud_data_kind_in
+  check (kind in ('progress','notes','summaries','maps','graphs'));
 
 create index if not exists cloud_data_owner_kind_time
   on public.cloud_data (owner_id, kind, updated_at desc);

@@ -10,14 +10,18 @@ import { getUserDB, setCurrentUser, deleteUserDB } from "@/db/database";
 import { shouldDownloadNovel, shouldDeleteLocalNovel, rekeyNovelOwnedRows } from "@/sync/novel-reconciliation";
 import { syncClient } from "@/sync/sync-client";
 import { flushPendingLeaves, getPendingCloudHalves, markCloudDelivered } from "@/sync/pending-leave";
-import { isRetired, pruneRetired } from "@/sync/retired-books";
+import { isRetired, markRetired, pruneRetired } from "@/sync/retired-books";
+import { markSeen, pruneSeen, wasSeen } from "@/sync/seen-on-server";
+import { clearMissingOnServer, setMissingOnServer } from "@/sync/server-missing";
+import { reuploadNovelToServer } from "@/sync/reupload-novel";
 import { replayRetreats } from "@/cloud/reconcile";
 import { getLiveSession, loadCloudConfig } from "@/cloud/auth";
 import { pullCloudProgress } from "@/cloud/progress";
 import { pullCloudCells } from "@/cloud/cell";
 import { pullCloudStacks } from "@/cloud/stack";
+import { flushUnsent } from "@/cloud/unsent";
 import { resetCloudSchedules } from "@/cloud/reset-schedules";
-import { gatherChanges, applyServerData } from "@/sync/sync-bridge";
+import { gatherChanges, applyServerData, fromFarFuture } from "@/sync/sync-bridge";
 import type { SyncData } from "@/sync/types";
 import { apiFetch, getEffectiveServerUrl } from "@/lib/api-client";
 import { broadcast } from "@/lib/broadcast";
@@ -63,6 +67,11 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
    * 与 `cloudPullDoneFor` 同样只在内存：刷新即清＝不违反 ㊀-B「不留任何标记」。
    */
   const cloudReplayInFlight = useRef<Set<string>>(new Set());
+  /**
+   * H7：那个「架上有、服务器上没有」的确认框**每一页每个身份只弹一次**（在内存里，刷新即清——
+   * 不违反 ㊀-B「不留任何标记」）。定时器那一趟压根不弹：人可能不在，弹窗会把阅读打断。
+   */
+  const askedMissing = useRef<string | null>(null);
   /**
    * 服务器明确拒绝时的原因，交给登录界面那行红字（`UsernameLogin.tsx` 的 `error` prop）。
    * 放在这里而不是 AppLayout 自己 setState：知道"为什么被拒"的是本文件的登录流程，而红字
@@ -122,12 +131,6 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
 
       const serverNovelIds = new Set(list.map((n) => n.id));
 
-      // 拿到成功名单之后收一次「这台退过」那本账（R4-5）：只留"服务器仍说这本 joined"的那些。
-      // 名单里没有它（**管理页把书从书库硬删掉**就是这一形）或名单里说 `joined=false`（`leave` 已落地）
-      // ⇒ 那条记录没有职责了，划掉。否则它会变成没人清的孤儿——而它的键是 `novelId`＝内容 sha256，
-      // 留着就会挡住"用户自己再把同一份字节导入回来"。
-      pruneRetired(new Set(list.filter((n) => n.joined === true).map((n) => n.id)));
-
       const safeGetDB = () => {
         // 身份换过（别的标签页登了别人）⇒ 这一趟整个作废（R3-9）：下面每落到一处都要重新取库，
         // 不夹这道闸的话，在飞的那一圈会把**上一位的书**写进新用户的库与书架。
@@ -156,8 +159,68 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
         if (n.contentHash && !serverHashMap.has(n.contentHash)) serverHashMap.set(n.contentHash, n.id);
       }
 
+      // ── H7（2026-10-15 夜制作人拍「可以扩」）：**架上有、服务器上没有**那几本 ──────────────
+      // 判据要分得开两种"服务器上没有"：①**还没上传过**（刚导入、当时后端不在）⇒ 照旧自动补传（下面那一圈）；
+      // ②**见过它在名单里、现在没了** ⇒ 被（管理页）删过 ⇒ **问用户一次**。
+      // 分不开就会误伤前者：把"刚导入还没传上去"的书当成"被删过"，从此永远不推。
+      pruneSeen(new Set(localNovels.map((l) => l.id)));   // 那枚账只留本机书架上还存在的（不无限长）
+      markSeen([...serverNovelIds]);                       // 这一趟名单里的都记一笔"见过"
+      /**
+       * 收一次「这台退过它」那笔账（R4-5）：**两处都没有它了才划掉**——
+       * ①服务器仍说这本 `joined`（＝"刚在这台删掉、别被在飞的同步搬回来"那一形：①臂）；
+       * ②本机书架上还有它（＝H7 的【取消】：用户说了"这台不推它"，账得一直留着挡住补传与 payload）。
+       * 任一条成立就留着。
+       *
+       * ⚠ **10-14 那一版只按①收**（`list.filter(n => n.joined === true)`），而 H7 的目标书恰恰是
+       * "服务器名单里**压根没有**它"（管理页硬删就是那一形）⇒ 那笔账下一趟就被抹掉：
+       * 「取消」失效、这本被重新推回后端（用户那次决定被静默盖掉）、它名下的行也重新进 payload。
+       * 两个功能打架的根子在这儿——R4-5 那版不知道这笔账后来会有第二个职责（H7 的"不要它了"）。
+       */
+      pruneRetired(new Set([
+        ...list.filter((n) => n.joined === true).map((n) => n.id),
+        ...localNovels.map((l) => l.id),
+      ]));
+      // 两篮子分清楚：
+      //  · `knownMissing`＝"服务器上确实没有它"的全部（见过 + 名单里没有）——**书架那一行读的是它**。
+      //    注意**不能**在这里剔掉"退役"的：用户点过【取消】之后那本正是退役的，剔掉＝把书架那条可逆入口弄没。
+      //  · `toAsk`＝还没答过的那几本（没退役的）——只有它进确认框。
+      /** 这一趟已经由那个确认框补传过的（下面那一圈别再传第二遍：判据②抓到过重复） */
+      const handledByDialog = new Set<string>();
+      const knownMissing = localNovels.filter((l) => !serverNovelIds.has(l.id) && wasSeen(l.id));
+      const toAsk = knownMissing.filter((l) => !isRetired(l.id));
+      setMissingOnServer(knownMissing.map((l) => l.id));
+      if (opts?.bootTrip === true && toAsk.length > 0 && askedMissing.current !== username) {
+        askedMissing.current = username;
+        const titles = toAsk.slice(0, 5).map((l) => `《${l.title}》`).join("、")
+          + (toAsk.length > 5 ? ` 等 ${toAsk.length} 本` : "");
+        const yes = window.confirm(
+          `这 ${toAsk.length} 本在你书架上、但服务器上已经没有：${titles}\n\n` +
+          `要把它们补上去吗？补的是【服务器】那一份：书与章节（云上那一份要另外补——\n` +
+          `到设置→云端书库那一栏按「指认原文件」把原文件再选一次）。\n\n` +
+          `点【取消】＝这次不补：这台之后也不会偷偷把它们推上去，想补随时在书架那一行点「补上去」。`,
+        );
+        if (yes) {
+          let done = 0;
+          for (const l of toAsk) {
+            const r = await reuploadNovelToServer(l.id).catch(() => ({ ok: false, hashDropped: false }));
+            if (r.ok) { done += 1; handledByDialog.add(l.id); }
+          }
+          if (done > 0 && toAsk.length === knownMissing.length) clearMissingOnServer();  // 全补上了才清那行读数
+          if (done > 0) showToast(`已把 ${done} 本补回服务器`, "success");
+        } else {
+          // 取消＝"这台不要它了"：复用现成的退役记号 ⇒ 搬书时跳过（现成）＋**它名下的行也不再往服务器推**
+          // （`sync-bridge.ts` 的 gatherChanges 按这枚记号过滤）——那正是"删不干净"那条复活路径。
+          for (const l of toAsk) markRetired(l.id);
+        }
+      }
+
       for (const local of localNovels) {
         if (serverNovelIds.has(local.id)) continue;
+        // H7：**这台说过不要它了**（用户点过【取消】，或这台刚把它删了）⇒ 不补传。
+        // 少了这一句，取消之后下面那条"本机有、名单里没有 ⇒ 补传"照样会把它传回去（判据③抓到过）。
+        if (isRetired(local.id)) continue;
+        // 上面那个确认框刚刚传过的，别再传第二遍（同一趟两发同样的载荷）
+        if (handledByDialog.has(local.id)) continue;
         try {
           const serverId = local.contentHash ? serverHashMap.get(local.contentHash) : undefined;
           if (serverId) {
@@ -209,33 +272,10 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
             continue;
           }
 
-          const chapters = await udb.chapters.where("novelId").equals(local.id).sortBy("index");
-          const uploadResp = await apiFetch("/api/novels", {
-            method: "POST",
-            body: JSON.stringify({
-              novel: {
-                id: local.id, title: local.title, author: local.author,
-                fileName: local.fileName, fileFormat: local.fileFormat,
-                totalChars: local.totalChars, chapterCount: chapters.length,
-                // 字节指纹只有这台算得出（后端收到的是解析后的正文，不是那份字节），不送它那边就永远没有身份，
-                // 而对面按它挂进度／笔记那一格；写入侧是 fill-once，本机没有才补，补上就不许改写
-                contentHash: local.contentHash ?? null,
-                createdAt: local.createdAt, updatedAt: local.updatedAt,
-              },
-              chapters: chapters.map((ch) => ({
-                id: ch.id, index: ch.index, title: ch.title, content: ch.content,
-                startOffset: ch.startOffset, endOffset: ch.endOffset,
-              })),
-            }),
-          });
-          if (uploadResp.ok) {
-            // 后端收下了这本、但没能把内容指纹记下（形状不对⇒落 NULL）时要说出来（2026-10-15 审查 E9）：
-            // 静默丢等于这本在云端永远挂不住那一格，而界面上一个字都没有
-            let hashDropped = false;
-            try { hashDropped = (await uploadResp.json())?.hashDropped === true; } catch { /* 桩/空体：不问 */ }
-            if (hashDropped) showToast(`《${local.title}》已上传到后端，但内容指纹没被收下——它在云端那一格会挂不上`, "warn");
-            await apiFetch(`/api/novels/${local.id}/join`, { method: "POST" }).catch(() => {});
-          }
+          const up = await reuploadNovelToServer(local.id);
+          // 后端收下了这本、但没能把内容指纹记下（形状不对⇒落 NULL）时要说出来（2026-10-15 审查 E9）：
+          // 静默丢等于这本在云端永远挂不住那一格，而界面上一个字都没有
+          if (up.ok && up.hashDropped) showToast(`《${local.title}》已上传到后端，但内容指纹没被收下——它在云端那一格会挂不上`, "warn");
         } catch { /* upload failed, will retry next sync */ }
       }
 
@@ -286,6 +326,21 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
         udb = safeGetDB();
         if (!udb) break;
         const existing = await udb.novels.get(sn.id).catch(() => null);
+        // A5（2026-10-15 夜量的那格）：**服务器那行的 `content_hash` 空着、而这台有** ⇒ 这一趟顺手补一次。
+        // 起因是"指认原文件"那一刻那一发 `PATCH /api/novels/:id/hash` 可能赶上后端不在，
+        // 而界面上当时写的是「下次同步会自己再补一次」——这句话要有这条腿才算真的
+        // （同一份字节重新导入会走认亲、压根不再上传，所以没有"下次上传"那一说）。
+        // 判据就在名单里（`listNovelsWithUserStatus` 带 `contentHash`）：补上即停 ⇒ 幂等、不白打公网。
+        // 只认 64 位十六进制：老行／脏数据打成每趟一发 400 是白刷（后端 `sanitizeContentHash` 只收那个形状）。
+        if (existing?.contentHash && !sn.contentHash && /^[0-9a-f]{64}$/.test(existing.contentHash)) {
+          try {
+            const patchResp = await apiFetch(`/api/novels/${sn.id}/hash`, {
+              method: "PATCH",
+              body: JSON.stringify({ contentHash: existing.contentHash }),
+            });
+            if (patchResp.ok) console.log(`[sync] 后端那一格的指纹补上了：《${sn.title}》`);
+          } catch (e) { console.warn("[sync] 补后端指纹那一发没成（下次同步再试）:", e); }
+        }
         const onShelf = !!existing || (!!sn.contentHash && shelfHashes.has(sn.contentHash));
 
         if (onShelf && existing) {
@@ -381,6 +436,31 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
           }
         } catch (e) { console.warn("[cloud] 自动搬之后那五格取回异常（不打断后端同步）:", e); }
       }
+
+      /**
+       * **E4（制作人 2026-10-15 夜「E4 走 1」）**：那五格**推失败**会在本机挂一条待补推账
+       * （`cloud/unsent.ts`），开机／登录这一趟把它补一次——云从掉线里回来了，这是唯一的自动通道。
+       *
+       * 为什么只挂这一趟、**不许**挂在定时器那一趟：那五格是"改动即推"，每 30 秒重试一次等于
+       * 每 30 秒往那朵免费云打 5 发，退避会被刷成一串没用的红（同 `pending-leave` 那条理由）。
+       * 账空着时这一发**零公网**（`flushUnsent` 头一行就读本机，空了直接回）。
+       * 位置排在那五格**取回之后**是有意的：先让云上那份赢下来（本机那一格跟着变），
+       * `lastSent` 才会跟上；补推排在前面的话会把本机那份旧值先推上去，再把云上那份覆盖掉。
+       */
+      if (opts?.bootTrip === true) {
+        try {
+          const unsentCfg = await loadCloudConfig();
+          if (unsentCfg.enabled === true) {
+            const unsentLive = await getLiveSession(unsentCfg);
+            if (unsentLive.ok) {
+              const flushed = await flushUnsent();
+              if (flushed.pushed > 0 || flushed.still > 0) {
+                console.log(`[cloud] 待补推账：补上 ${flushed.pushed} 处，还挂着 ${flushed.still} 处`);
+              }
+            }
+          }
+        } catch (e) { console.warn("[cloud] 待补推账补发异常（不打断后端同步）:", e); }
+      }
     } catch (e) { console.error("syncJoinedNovels:", e); }
   }, [addNovel]);
 const applySyncData = useCallback(async (data: SyncData) => {
@@ -390,7 +470,9 @@ const applySyncData = useCallback(async (data: SyncData) => {
         const merged = { ...s.readingPositions };
         for (const [novelId, serverPos] of Object.entries(data.progress!.readingPositions)) {
           const existingPos = s.readingPositions[novelId];
-          if (!existingPos || (serverPos.updatedAt || 0) >= (existingPos.updatedAt || 0)) {
+          // F7②（2026-10-15 夜）：与 `sync-bridge.ts` 那一处**同一把尺**——对面那把戳跑到未来超过一天
+          // 就不采信（那一处管本机 localStorage，这一处管内存里这份 store；两处都得夹，只改一处等于没改）。
+          if (!existingPos || (!fromFarFuture(serverPos.updatedAt) && (serverPos.updatedAt || 0) >= (existingPos.updatedAt || 0))) {
             // 保留本地独有字段（scrollTop, chapterOffset），服务器数据更新时覆盖
             merged[novelId] = { ...existingPos, ...serverPos };
           }

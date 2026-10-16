@@ -18,10 +18,11 @@
  *
  * ⚠ 不许假称立过红：下面这些条**大多是"新行为锁"**（`retreatCloudBook` 的形状与批次 8 那把 `purgeCloudBookCells`
  * 逐字相同——只改了名，那一批六把刀的刀账（文档 §18，`%TEMP%\anr-cloud-probe\20-丙刀账.mjs`）已经量过它能不能红；
- * `replayRetreats` 与那本账的两位记法是这一批新写的，判别力见 §19 那栏）。本档第 3 条（`preferences`）
- * 和旧档一样要点名成**恒真、不是牙**：这一只手按指纹打，而那格的 `key` 是固定字面 `global`，压根打不到。
- * 它以前真正的牙长在"按书架对账"那只手上——**那只手已经拆了，所以这一格今天没有牙**，只留一条
- * 「没有一发 DELETE 打到 `kind=eq.preferences`」的形状锁。
+ * `replayRetreats` 与那本账的两位记法是这一批新写的，判别力见 §19 那栏）。
+ *
+ * 原来还有一条「`preferences` 那一格不在射程」的形状说明（那一格 `key=global`、按指纹压根打不到，
+ * 旧档自己也点明它恒真、不是牙）：**2026-10-15 口味不上云 ⇒ 第六类整个撤了**，剩下的五类全都按指纹走、
+ * 全在射程里，这一形今天无法复现，那条跟着删掉。
  */
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach } from "vitest";
@@ -31,8 +32,6 @@ import {
   CLOUD_GRAPHS_KIND,
   CLOUD_MAPS_KIND,
   CLOUD_NOTES_KIND,
-  CLOUD_PREFERENCES_KIND,
-  CLOUD_PREFS_KEY,
   CLOUD_PROGRESS_KIND,
   CLOUD_SUMMARIES_KIND,
   type CloudConfig,
@@ -105,15 +104,6 @@ describe("判据 R7｜退仓那一发：只摘那一枚指纹名下那五格，�
     expect(s.dropped, "云端只交回我自己那一格").toBe(1);
     expect(cellKeys(CLOUD_NOTES_KIND)).toEqual([]);
     expect(cellKeys(CLOUD_NOTES_KIND, OTHER_SUB), "别人的数据＝越界就是事故").toEqual([HASH]);
-  });
-
-  it("`preferences` 那一格不在射程（它的 `key` 是固定字面 `global`，按指纹打压根打不到）——⚠ 这条是形状说明，不是牙（坑 178）", async () => {
-    putCell(CLOUD_PREFERENCES_KIND, CLOUD_PREFS_KEY);
-    putCell(CLOUD_PROGRESS_KIND, HASH);
-    const s = await retreatCloudBook({ cloudFetch: fake.fetchImpl }, creds, HASH);
-    expect(s.dropped).toBe(1);
-    expect(cellKeys(CLOUD_PREFERENCES_KIND), "口味那一格不属于任何一本书").toEqual([CLOUD_PREFS_KEY]);
-    expect(deleteCalls().some((c) => decodeURIComponent(c.url).includes(`kind=eq.${CLOUD_PREFERENCES_KIND}`)), "那一类连列都不许列").toBe(false);
   });
 
   it("云上压根没这一本的格 ⇒ 一句话都不喊、一发 DELETE 都不发；正控：有格时那句要非空（坑 115，不许把「没东西可摘」写成胜利）", async () => {

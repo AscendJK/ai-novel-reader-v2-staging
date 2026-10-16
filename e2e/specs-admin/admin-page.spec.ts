@@ -61,7 +61,10 @@ test("AD3 删小说给一次确认，原文逐字；点【取消】则那一发 
   let seen = "";
   page.once("dialog", (d) => { seen = d.message(); void d.dismiss(); });
   await rows(page).first().getByRole("button", { name: "删小说" }).click();
-  await expect.poll(() => seen).toBe("确认彻底删除该小说及其所有相关数据？此操作不可恢复。");
+  // 乙（2026-10-15 夜）：确认框里补了"删的是服务器这一份、别的设备会把它补传回来"那两句边界，
+  // 这条判据跟着更锚——钉的仍是**逐字**（不许只钉前半句：那样后半句被改动就判不出来）。
+  await expect.poll(() => seen).toBe(
+    "确认彻底删除该小说及其所有相关数据？此操作不可恢复。\n\n边界先说清：删的是【服务器】上这一份（本机书库与云上那一份都不动）。\n还留着这本书的设备，下次对它有新改动时会把它连同章节一起补传回来——要真删干净，得在每台设备上也删掉。");
   await page.waitForTimeout(300);
   expect((await state()).deletes).toEqual([]);
   await expect(rows(page)).toHaveCount(3);

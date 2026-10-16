@@ -55,13 +55,17 @@ const out = (over: Partial<PullOut> = {}): PullOut => ({ status: "done", applied
 const PROGRESS = vi.hoisted(() => vi.fn<(deps?: unknown, creds?: unknown) => Promise<PullOut>>());
 const CELLS = vi.hoisted(() => vi.fn<(kind: string, deps?: unknown, creds?: unknown) => Promise<PullOut>>());
 const STACKS = vi.hoisted(() => vi.fn<(kind: string, deps?: unknown, creds?: unknown) => Promise<PullOut>>());
-const PREFS = vi.hoisted(() => vi.fn<(deps?: unknown, creds?: unknown) => Promise<PullOut>>());
 const REPLAY = vi.hoisted(() => vi.fn<(deps: unknown, pending: unknown) => Promise<{ delivered: Array<{ novelId: string }>; held: never[] }>>());
 vi.mock("@/cloud/progress", () => ({ pullCloudProgress: PROGRESS }));
 vi.mock("@/cloud/cell", () => ({ pullCloudCells: CELLS }));
 vi.mock("@/cloud/stack", () => ({ pullCloudStacks: STACKS }));
-vi.mock("@/cloud/prefs", () => ({ pullCloudPrefs: PREFS }));
 vi.mock("@/cloud/reconcile", () => ({ replayRetreats: REPLAY }));
+/**
+ * E4：那五格推失败挂的那张账，只在**开机／登录那一趟**与**手动「补发」**上补——
+ * 不许挂在定时器那一趟（每 30 秒 5 发公网，会把那朵免费云的退避刷成一串没用的红）。
+ */
+const FLUSH_UNSENT = vi.hoisted(() => vi.fn<() => Promise<{ pushed: number; still: number }>>());
+vi.mock("@/cloud/unsent", () => ({ flushUnsent: FLUSH_UNSENT }));
 
 import { useSyncOrchestration } from "@/hooks/useSyncOrchestration";
 import { getUserDB } from "@/db/database";
@@ -124,8 +128,8 @@ beforeEach(async () => {
   PROGRESS.mockResolvedValue(out());
   CELLS.mockResolvedValue(out());
   STACKS.mockResolvedValue(out());
-  PREFS.mockResolvedValue(out());
   REPLAY.mockResolvedValue({ delivered: [], held: [] });
+  FLUSH_UNSENT.mockResolvedValue({ pushed: 0, still: 0 });
   serve([]);
   const db = getUserDB();
   await Promise.all([db.novels, db.chapters, db.summaries, db.notes, db.maps, db.graphs].map((t) => t.clear()));
@@ -144,7 +148,6 @@ describe("判据 T3｜自动搬完正文 ⇒ 紧跟着把那五格拉下来（�
     expect(PROGRESS, "进度那一格要跟着拉").toHaveBeenCalledTimes(1);
     expect(CELLS.mock.calls.map((c) => c[0]), "笔记／摘要两类各一发").toEqual(["notes", "summaries"]);
     expect(STACKS.mock.calls.map((c) => c[0]), "地图／图谱两类各一发").toEqual(["maps", "graphs"]);
-    expect(PREFS, "口味那一格不属于任何一本书，换它要另过一道判断 ⇒ 不在这一发里").not.toHaveBeenCalled();
   });
 
   it("顺序是硬的：拉格那一刻正文**已经在库里**（先拉格＝五腿各自数 `orphan`，白跑一趟）", async () => {
@@ -240,7 +243,6 @@ describe("判据 T3C｜甲：开机那一趟只要云端登录着就拉一次（
     expect(PROGRESS).toHaveBeenCalledTimes(1);
     expect(CELLS.mock.calls.map((c) => c[0])).toEqual(["notes", "summaries"]);
     expect(STACKS.mock.calls.map((c) => c[0])).toEqual(["maps", "graphs"]);
-    expect(PREFS, "口味那一格还是不在这一发里（甲扩的是触发条件，不是射程）").not.toHaveBeenCalled();
   });
 
   it("同一个身份连打两趟开机 ⇒ 只拉五发，不拉十发", async () => {
@@ -301,12 +303,23 @@ describe("判据 T3C｜甲：开机那一趟只要云端登录着就拉一次（
     expect(apiFetch, "也不该拿 `username=undefined` 去列后端那份名单").not.toHaveBeenCalled();
   });
 
-  it("挂点名单逐字点名：带甲标记的只有开机／登录那六处，`applySyncData` 那一处必须不带", () => {
-    const src = readFileSync(path.resolve(__dirname, "../useSyncOrchestration.ts"), "utf8");
+  it("挂点名单逐字点名：带甲标记的只有开机／登录那六处，`applySyncData` 那一处必须不带", () => {    const src = readFileSync(path.resolve(__dirname, "../useSyncOrchestration.ts"), "utf8");
     const 带标记 = src.match(/syncJoinedNovels\(\{ bootTrip: true \}\)/g) ?? [];
     const 不带 = src.match(/syncJoinedNovels\(\)/g) ?? [];
 
     expect(带标记.length, "开机／登录那一趟＝`startSync` 两处（成功／失败都收尾）＋登录里那四条分支，共六处；少一处＝那条链没接上甲").toBe(6);
     expect(不带.length, "只剩 `applySyncData` 那一处不带：定时器／推送那一趟拉五发不是甲批的预算（这一处要是也带上，每趟同步都多五发公网）").toBe(1);
+  });
+
+  it("E4 那张待补推账：**开机／登录那一趟**补一次，定时器那一趟**不补**（不许每 30 秒去刷那朵云）", async () => {
+    await seedLocalOnShelf("b1");
+    serve([srv("b1")]);
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+    expect(FLUSH_UNSENT, "开机那一趟要把它补了（云恢复之后这是唯一的自动通道）").toHaveBeenCalledTimes(1);
+
+    await act(async () => { await result.current.syncJoinedNovels(); });
+    expect(FLUSH_UNSENT, "定时器那一趟不许再补：每 30 秒 5 发公网会把那朵免费云刷出退避").toHaveBeenCalledTimes(1);
   });
 });

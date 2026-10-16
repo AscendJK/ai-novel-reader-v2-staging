@@ -42,8 +42,13 @@ export interface CloudStub {
 const byPath = (hits: { method: string; path: string; url: string }[], needle: string) =>
   hits.filter((h) => h.path.includes(needle));
 
-export async function stubCloud(page: Page, opts: FakeCloudOptions = {}): Promise<CloudStub> {
-  const cloud = createFakeCloud(opts);
+/**
+ * `shared`＝**两台共用同一朵云**时把第一台那份传进来（F6：两台同时搬同一本）。
+ * 不给它，两次调用各自 `createFakeCloud()`＝两朵互不相干的云——判据量的就成了"两台各自的云"，
+ * 而 F6 要量的恰恰是"共享的那一份有没有被谁改动"。命中计数仍然**各页各算**（`hits` 是每个调用自己的）。
+ */
+export async function stubCloud(page: Page, opts: FakeCloudOptions = {}, shared?: FakeCloud): Promise<CloudStub> {
+  const cloud = shared ?? createFakeCloud(opts);
   const hits: { method: string; path: string; url: string }[] = [];
 
   await page.route((url) => url.pathname.startsWith(`${CLOUD_PREFIX}/`), async (route) => {

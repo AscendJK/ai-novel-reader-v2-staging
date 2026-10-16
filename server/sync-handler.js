@@ -355,9 +355,25 @@ export function mergeAndSave(username, changes, lastSyncTime = 0) {
   const data = db.gatherSyncData(username, lastSyncTime);
   data.lastSyncAt = lastSyncAt;
 
+  /**
+   * H9（2026-10-15 夜量的那一格）：**服务器这四张表各有多少行**。
+   *
+   * 为什么要有它：后端那份副本被清过／换过一台之后，客户端的水位只涨不落、又只有"增量推"这一条腿
+   * ⇒ **历史不会自己回去**（新设备登录后端时拉不到老设备的历史）。客户端拿这个数与本机行数比：
+   * 少了就说明"我这边的历史在这边没了" ⇒ 下一趟全量重扫一次（客户端那侧带 24 小时节流）。
+   */
+  const countOf = (t) => {
+    try { return db.db.prepare(`select count(*) as n from ${t} where username = ?`).get(username)?.n ?? 0; }
+    catch { return 0; }
+  };
+  const tableCounts = {
+    summaries: countOf("summaries"), notes: countOf("notes"), maps: countOf("maps"), graphs: countOf("graphs"),
+  };
+
   return {
     data,
     orphanedNovelIds: Array.from(orphanedNovelIds),
     skipped: { badPayload: skippedBadPayload, total: pushedRows, ids: skippedIds },
+    tableCounts,
   };
 }

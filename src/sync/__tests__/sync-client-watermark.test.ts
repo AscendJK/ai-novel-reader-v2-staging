@@ -14,7 +14,9 @@ vi.mock("@/lib/api-client", () => ({
 }));
 
 import { apiFetch } from "@/lib/api-client";
+import "fake-indexeddb/auto";
 import { SyncClient } from "../sync-client";
+import { getUserDB, setCurrentUser } from "@/db/database";
 import type { GatherResult } from "../sync-bridge";
 import type { SyncData } from "../types";
 
@@ -198,6 +200,131 @@ describe("审查 R2-2 收包没落住时的水位", () => {
     expect(await client.syncOnce({ force: true })).toBe(true);
     expect(localStorage.getItem(SYNC_TIME_KEY)).not.toBe("0");
 
+    client.stop();
+  });
+});
+
+/**
+ * F7①／H10（2026-10-15 夜量的那一格）：**设备的钟往回跳之后，那台写的东西还上不上得去**。
+ *
+ * 病理：水位是本地时钟记的（`commitWatermark` 取 `max(旧水位, 批内最大+1, 本轮起点)`），
+ * 而收集用 `updatedAt >= 水位` ⇒ 钟回跳后新写入的 `updatedAt` 比水位小，永远被挡住（实测 `PROBE 钟慢 notes=0`）。
+ * 修法：**水位跑到未来**（＝回跳的指纹）那一趟把收集起点退到 0，靠 `pushedVersions` 去重。
+ * 两臂缺一不可：①回跳 ⇒ 起点是 0 ②**对照臂**：钟正常 ⇒ 起点就是水位（不许每趟都全量重扫）。
+ */
+describe("F7①｜水位跑到未来（钟回跳）⇒ 这一趟的收集起点退到 0；正常时一个字不动", () => {
+  it("①水位在未来两天 ⇒ 传给 gatherChanges 的起点是 0", async () => {
+    const gather = vi.fn<(floor?: number, exclude?: ReadonlyMap<string, number>) => Promise<GatherResult>>(async () => makeGather());
+    localStorage.setItem("sync-username", USER);
+    localStorage.setItem("sync-clientId", "device-1");
+    localStorage.setItem(SYNC_TIME_KEY, String(Date.now() + 2 * 24 * 60 * 60 * 1000));   // 水位在未来＝钟回跳过
+    localStorage.removeItem(LAST_PUSH_KEY);
+    const client = new SyncClient();
+    client.start({ gatherChanges: gather, applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} });
+
+    await client.syncOnce({ force: true });
+
+    expect(gather.mock.calls[0]?.[0], "钟回跳后写的东西 updatedAt 比水位小 ⇒ 起点不退到 0 就永远上不去").toBe(0);
+    client.stop();
+  });
+
+  it("②对照臂：钟正常 ⇒ 起点就是水位（不许每趟都退到 0 去全量重扫）", async () => {
+    const gather = vi.fn<(floor?: number, exclude?: ReadonlyMap<string, number>) => Promise<GatherResult>>(async () => makeGather());
+    // 水位要在**构造之前**落盘：`new SyncClient()` 在构造函数里就读它（`sync-client.ts:87`）——
+    // 先 `newClient` 再 setItem，读到的还是 0（我第一次就这么写，量到的是"0 对 0"的假对照）。
+    localStorage.setItem("sync-username", USER);
+    localStorage.setItem("sync-clientId", "device-1");
+    localStorage.setItem(SYNC_TIME_KEY, "1234");
+    localStorage.removeItem(LAST_PUSH_KEY);
+    const client = new SyncClient();
+    client.start({ gatherChanges: gather, applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} });
+
+    await client.syncOnce({ force: true });
+
+    expect(gather.mock.calls[0]?.[0], "正常时钟下退到 0＝每 30 秒全表重扫一次").toBe(1234);
+    client.stop();
+  });
+});
+
+/**
+ * H9（2026-10-15 夜量的那一格）：**服务器那份历史没了 ⇒ 那一趟要全量重推回去**。
+ *
+ * 病理：六张表只有"按水位增量推"这一条腿，没有任何"服务器没我这行 ⇒ 重推"的腿
+ * ⇒ 后端库被清过／换过一台之后，**历史不会自己回去**（新设备登录后端时拉不到老设备的历史）。
+ * 修法：服务端在 push 回包里带**四表行数**（`tableCounts`），客户端与**本机行数**比，
+ * 少了就挂一枚"下一趟全量重扫"（＝把收集起点退到 0），**一次性消费**并带 24 小时节流。
+ *
+ * 三臂：①少了 ⇒ 下一趟起点 0、且**只那一趟**（第三趟回到水位）②**对照臂**：没少 ⇒ 不动
+ * ③刚重扫过（< 24 小时）⇒ 再报少也不挂（免得一个长期偏小的读数把每一趟都变成全表重扫）。
+ */
+describe("H9｜服务器行数比本机少 ⇒ 下一趟全量重扫一次（一次性 + 24 小时节流）", () => {
+  const NOTE_KEY = "novel-reader-need-full-rescan:" + USER;
+  const LAST_KEY = "novel-reader-last-full-rescan:" + USER;
+  const respondWith = (tableCounts: Record<string, number> | undefined) =>
+    mockFetch.mockImplementation(async () => ({
+      ok: true, status: 200,
+      json: async () => ({ merged: true, data: {}, ...(tableCounts ? { tableCounts } : {}) }),
+    } as unknown as Response));
+
+  beforeEach(async () => {
+    setCurrentUser(USER);
+    const db = getUserDB();
+    await Promise.all([db.summaries, db.notes, db.maps, db.graphs].map((t) => t.clear()));
+    // 本机两条笔记（下面那一臂要"服务器比本机少"）
+    await db.notes.bulkPut([
+      { id: "n1", novelId: "nv", chapterId: "c1", chapterTitle: "第一章", content: "a", source: "user", sourceLabel: "", createdAt: 1, updatedAt: 10 },
+      { id: "n2", novelId: "nv", chapterId: "c1", chapterTitle: "第一章", content: "b", source: "user", sourceLabel: "", createdAt: 1, updatedAt: 20 },
+    ] as never);
+  });
+
+  it("①服务器报得比本机少 ⇒ 下一趟起点退到 0；那一趟之后回到水位（一次性）", async () => {
+    const gather = vi.fn<(floor?: number, exclude?: ReadonlyMap<string, number>) => Promise<GatherResult>>(async () => makeGather());
+    const client = newClient(gather);
+    localStorage.setItem(SYNC_TIME_KEY, "0");
+    respondWith({ summaries: 0, notes: 1, maps: 0, graphs: 0 });   // 本机 2 条笔记、服务器 1 条 ⇒ 少了
+
+    await client.syncOnce({ force: true });     // 这一趟发现"少了"，挂标记
+    expect(localStorage.getItem(NOTE_KEY), "发现了却不挂标记＝这条腿不存在").not.toBeNull();
+
+    gather.mockClear();
+    const before = Number(localStorage.getItem(SYNC_TIME_KEY));
+    await client.syncOnce({ force: true });     // 这一趟全量重扫
+    expect(gather.mock.calls[0]?.[0], "挂了标记却没退回 0＝历史还是推不回去").toBe(0);
+    expect(localStorage.getItem(NOTE_KEY), "标记要一次性消费掉").toBeNull();
+
+    gather.mockClear();
+    await client.syncOnce({ force: true });     // 第三趟：回到水位（不再全表重扫）
+    expect(gather.mock.calls[0]?.[0], "不退回去＝每 30 秒全表重扫一次").toBeGreaterThanOrEqual(before);
+    expect(localStorage.getItem(LAST_KEY), "重扫过要记一笔时刻（节流用）").not.toBeNull();
+    client.stop();
+  });
+
+  it("②对照臂：服务器不比本机少（一样多/更多）⇒ 不挂标记、起点照旧是水位", async () => {
+    const gather = vi.fn<(floor?: number, exclude?: ReadonlyMap<string, number>) => Promise<GatherResult>>(async () => makeGather());
+    const client = newClient(gather);
+    localStorage.setItem(SYNC_TIME_KEY, "0");
+    respondWith({ summaries: 5, notes: 2, maps: 9, graphs: 9 });
+
+    await client.syncOnce({ force: true });
+
+    expect(localStorage.getItem(NOTE_KEY), "没少也挂标记＝每趟全表重扫").toBeNull();
+
+    gather.mockClear();
+    await client.syncOnce({ force: true });
+    expect(gather.mock.calls[0]?.[0], "正常情形起点就该是水位").toBeGreaterThan(0);
+    client.stop();
+  });
+
+  it("③节流：刚全量重扫过（< 24 小时）⇒ 再报少也不挂", async () => {
+    const gather = vi.fn<(floor?: number, exclude?: ReadonlyMap<string, number>) => Promise<GatherResult>>(async () => makeGather());
+    const client = newClient(gather);
+    localStorage.setItem(SYNC_TIME_KEY, "0");
+    localStorage.setItem(LAST_KEY, String(Date.now() - 60_000));   // 一分钟前刚扫过
+    respondWith({ summaries: 0, notes: 1, maps: 0, graphs: 0 });
+
+    await client.syncOnce({ force: true });
+
+    expect(localStorage.getItem(NOTE_KEY), "一个长期偏小的读数会把每一趟都变成全表重扫").toBeNull();
     client.stop();
   });
 });

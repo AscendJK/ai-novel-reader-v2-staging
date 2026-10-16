@@ -34,6 +34,7 @@ import {
   type CloudSession,
 } from "./client";
 import { getLiveSession, loadCloudConfig } from "./auth";
+import { clearUnsent, noteUnsent } from "./unsent";
 
 /** ㉛ 那句"差得离谱"落成的一个数：两把戳差过一天＝那把设备钟不可信 */
 export const CLOUD_CLOCK_ABSURD_MS = 24 * 60 * 60 * 1000;
@@ -128,7 +129,11 @@ export async function pushNovelProgress(novelId: string, deps: ProgressDeps = {}
   const deviceMs = target.pos.updatedAt ?? deps.now ?? Date.now();
   const json = progressJsonOf(target.pos);
   const sig = sentSig(target.key, json, deviceMs);
-  if (lastSent.get(target.key) === sig) return { status: "unchanged", key: target.key };
+  // `unchanged` 也算"云上已经是这一格"（`lastSent` 只在成功那一发或取回之后才写）⇒ 账要销掉
+  if (lastSent.get(target.key) === sig) {
+    clearUnsent(CLOUD_PROGRESS_KIND, target.key);
+    return { status: "unchanged", key: target.key };
+  }
 
   try {
     await upsertCloudData(gate.cfg, gate.session, {
@@ -139,8 +144,11 @@ export async function pushNovelProgress(novelId: string, deps: ProgressDeps = {}
       updated_at: isoOf(deviceMs),
     }, { cloudFetch: deps.cloudFetch });
     lastSent.set(target.key, sig);
+    clearUnsent(CLOUD_PROGRESS_KIND, target.key);
     return { status: "pushed", key: target.key };
   } catch (e) {
+    // E4：这一格没上去要挂账，不然掉线期间改的那一次永远上不去、界面上一个字都不说
+    noteUnsent(CLOUD_PROGRESS_KIND, target.key);
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
 }

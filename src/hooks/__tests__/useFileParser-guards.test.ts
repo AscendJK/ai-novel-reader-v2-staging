@@ -45,6 +45,7 @@ import { apiFetch } from "@/lib/api-client";
 import { showToast } from "@/lib/toast-store";
 import { broadcast } from "@/lib/broadcast";
 import { markRetired, isRetired, RETIRED_BOOKS_KEY } from "@/sync/retired-books";
+import { wasSeen } from "@/sync/seen-on-server";
 
 const parsed = {
   title: "测试书",
@@ -191,6 +192,62 @@ describe("解析与落库", () => {
     expect(shelved.id).toBeTruthy();
     expect(broadcast.send).toHaveBeenCalledWith("data-changed", { kind: "novel-added", id: shelved.id });
     expect(result.current.isParsing).toBe(false);
+  });
+});
+
+/**
+ * C1（`docs/三端同步情形总表.md` §C 第 1 行）：**只有云端在（后端✗）时导入一本**。
+ *
+ * 后端那一腿（`POST /api/novels`）两次都不成，界面上那句是
+ * 「小说已保存到本地，上传到服务器失败，**将在有网络时自动同步**」。
+ * 上面那条只钉了前半句（"已保存到本地"），**承诺那半句平时没人管**——
+ * 而它是真的：同步那一趟有一条"本机有、服务器名单里没有 ⇒ POST"的补传腿
+ * （`useSyncOrchestration` 的名单循环，H7 控制臂①量的就是那条腿）。
+ *
+ * 承诺能落到那条腿上，靠的是这本**两个记号都没记上**：
+ * ① 不是"我在服务器名单里见过它"（`seen-on-server`：见过却又不在名单里＝要弹确认框问用户，
+ *    那句"自动同步"当场变成"下次开机问你一句"）；② 不是退役（`retired-books`：补传那条腿会跳过它）。
+ * 少任何一条，这句话就是空的——所以在导入这一侧把"原话一个字不少"与"两个前提都成立"一起钉住。
+ */
+describe("C1｜后端不在时导入：那句「将在有网络时自动同步」是真的", () => {
+  const HASH = "a".repeat(64);
+  const posts = () =>
+    vi.mocked(apiFetch).mock.calls.filter(
+      ([u, i]) => u === "/api/novels" && (i as { method?: string } | undefined)?.method === "POST",
+    );
+
+  it("两次都不成 ⇒ 原话（含承诺那半句）＋warn、书上架、没被记成「见过」也没被记成「退役」、真打了两次", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ ok: false, status: 500, json: async () => ({}) } as never);
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("离线.txt", MB));
+    });
+
+    // ①原话：承诺那半句一个字都不许少（换个近义词就算不上）
+    expect(showToast).toHaveBeenCalledWith(
+      "小说已保存到本地，上传到服务器失败，将在有网络时自动同步",
+      "warn",
+    );
+    // ②承诺的对象还在（本地那份得先立住，不然"以后自动同步"同步的是谁）
+    expect(addNovel).toHaveBeenCalledTimes(1);
+    const id = addNovel.mock.calls[0][0].id;
+    expect(id, "前置：这一本真走到上架那一段才算数").toBe(HASH);
+    // ③两个前提：没被记成"见过"（记住＝下一趟要弹确认框），也没被记成退役（记住＝补传那条腿跳过它）
+    expect(wasSeen(id), "记成「见过」⇒ 下一趟弹确认框问用户，那句「自动同步」就成了假话").toBe(false);
+    expect(isRetired(id), "记成退役 ⇒ 自动补传那条腿会跳过它，这本再也上不去").toBe(false);
+    // ④"重试"不是修辞：真打了两发（不然"有网络时"压根没被等过）
+    expect(posts(), "只打一发就说'重试失败'＝没给后端第二次机会").toHaveLength(2);
+  });
+
+  it("对照臂：成功那趟不许出现这句（成功了还说'上传失败'也是假话）", async () => {
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("在线.txt", MB));
+    });
+
+    const said = vi.mocked(showToast).mock.calls.map((c) => String(c[0]));
+    expect(said.some((s) => s.includes("上传到服务器失败")), "后端收下了却说'上传失败'").toBe(false);
+    expect(posts(), "成功那趟不该有重试").toHaveLength(1);
   });
 });
 

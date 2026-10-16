@@ -10,7 +10,7 @@ import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach } from "vitest";
 import { sharedDB } from "@/db/database";
 import { deleteUserData } from "@/db/repositories";
-import { PREFS_SYNCED_KEYS, prefsUserKeys } from "@/lib/prefs";
+import { PREFS_SCOPED_KEYS, prefsUserKeys } from "@/lib/prefs";
 import { RETIRED_BOOKS_KEY } from "@/sync/retired-books";
 
 const VICTIM = "cloud-victim";
@@ -58,16 +58,19 @@ describe("删用户时把云端地址、云端会话与待传账一起带走", (
 });
 
 /**
- * 期末③甲把口味改成**按用户一把键**（十二格＋本机那把钟＋被换掉那套的留手＋并发那一格的两枚记录），
- * 于是删用户多了一格残留：
+ * 口味是**按用户一把键**（十二格），于是删用户多了一格残留：
  * `deleteUserData` 第 5 步那份名单是**显式的**（改名那一趟按后缀扫，自动跟着走），漏一格的症状是
  * 下一个用同名登录的人直接继承上一个的字号与朗读参数。这一档把它钉上。
+ *
+ * 2026-10-15 口味不上云 ⇒ 这一族原来还带"本机那把钟＋被换掉那套的留手＋并发那两枚记录"，
+ * 那四把随 `cloud/prefs.ts` 一起撤了，名单只剩那十二把键。
  */
 describe("删用户时把那个人的口味键一起带走", () => {
-  it("十六格全没；旁观者那一份与设备自己那把（不带用户名）一个字不动", async () => {
+  it("十二格全没；旁观者那一份与设备自己那把（不带用户名）一个字不动", async () => {
     const victimKeys = prefsUserKeys(VICTIM);
     // 正向对照：名单压根是空的＝下面那条"全没"是假的（坑账那条"0 命中的刀不算刀"）
-    expect(victimKeys.length, "白名单十二格＋时刻＋留手＋并发那两枚（云上那套的存根／那枚锚）＝16").toBe(PREFS_SYNCED_KEYS.length + 4);
+    expect(victimKeys.length, "口味那一族今天就这十二把键").toBe(PREFS_SCOPED_KEYS.length);
+    expect(victimKeys.length, "名单空了＝下面那条全是空的恒真").toBeGreaterThan(0);
     for (const key of victimKeys) localStorage.setItem(key, "x");
     localStorage.setItem(`novel-reader-theme:${BYSTANDER}`, "dark");
     localStorage.setItem("novel-reader-theme", "light");

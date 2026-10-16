@@ -32,7 +32,9 @@ import { apiFetch } from "@/lib/api-client";
 import { buildAndPollRAGIndex, downloadAndCacheIndex } from "@/rag/build-index";
 import { onCacheEviction } from "@/rag/rag-cache-utils";
 import { enqueuePendingLeave, clearPendingLeave, markCloudDelivered } from "@/sync/pending-leave";
-import { markRetired } from "@/sync/retired-books";
+import { clearRetired, markRetired } from "@/sync/retired-books";
+import { reuploadNovelToServer } from "@/sync/reupload-novel";
+import { clearMissingOnServer, loadMissingOnServer } from "@/sync/server-missing";
 import { NovelBuildWindow } from "@/components/common/NovelBuildWindow";
 import { NovelCard } from "./NovelCard";
 import {
@@ -49,7 +51,7 @@ import { cloudPendingText, flushCloudPending } from "@/cloud/write";
 import { progressPullText, pullCloudProgress } from "@/cloud/progress";
 import { cellPullText, pullCloudCells } from "@/cloud/cell";
 import { pullCloudStacks, stackPullText } from "@/cloud/stack";
-import { prefsPullText, pullCloudPrefs } from "@/cloud/prefs";
+import { flushUnsent, flushUnsentText, loadUnsent, unsentSummaryText, type UnsentEntry } from "@/cloud/unsent";
 import { retreatCloudBook, retreatCloudBookText } from "@/cloud/reconcile";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import { HashBackfill } from "@/components/settings/HashBackfill";
@@ -116,6 +118,11 @@ export function BookSelect() {
   const [folderAck, setFolderAck] = useState(false);
   /** 取消之后的回执（"这一批我没导"也得在界面说一声，别让人以为还在跑） */
   const [notice, setNotice] = useState<string | null>(null);
+  /**
+   * H7（2026-10-15 夜）：**架上有、服务器上没有**那几本的读数。检测与那个确认框在同步那一趟里
+   * （`useSyncOrchestration` 的 bootTrip），这里只**读本机那份**（挂载读一次、不发请求）＋给一颗可逆入口。
+   */
+  const [serverMissing, setServerMissing] = useState<string[]>([]);
 
   /**
    * 云端书库那一档（口径 ㉒：整块可选）。这一组状态**只读本机**：
@@ -137,6 +144,12 @@ export function BookSelect() {
    */
   const [cloudPending, setCloudPending] = useState<CloudPendingItem[]>([]);
   const [cloudFlushing, setCloudFlushing] = useState(false);
+  /**
+   * E4（2026-10-15 夜「E4 走 1」）：那五格（进度／笔记／摘要／地图／图谱）的**待补推账**。
+   * 与上面那一份的区别：那一份是"原文没传上去"，这一份是"原文在云上，但那几格小数据没推上去"
+   * （掉线期间改的）。同一只「补发」管两本账；这一份也只读本机，挂载时读一次、不发请求。
+   */
+  const [cloudUnsent, setCloudUnsent] = useState<UnsentEntry[]>([]);
   /** 会话里"我是谁"（`userSub`）：共享池里要分得出「我传的」与「别人传的」（口径 ㉚㉜） */
   const [cloudMe, setCloudMe] = useState("");
 
@@ -148,6 +161,7 @@ export function BookSelect() {
   useEffect(() => {
     let alive = true;
     (async () => {
+      if (alive) setServerMissing(loadMissingOnServer());
       const cfg = await loadCloudConfig();
       if (!alive) return;
       setCloudCfg(cfg);
@@ -156,6 +170,7 @@ export function BookSelect() {
         if (alive) setCloudSignedIn(!!session);
         const pending = await loadCloudPending();
         if (alive) setCloudPending(pending);
+        if (alive) setCloudUnsent(loadUnsent());
       }
     })();
     return () => { alive = false; };
@@ -519,13 +534,8 @@ export function BookSelect() {
       for (const [kind, s] of stacks) {
         if (s.status !== "done" || s.added + s.replaced + s.deleted + s.unknownShape + s.orphan > 0) receipt.push(stackPullText(kind, s));
       }
-      // 期末＝偏好那一格（②甲：不属于任何一本书，云上那一把 `key` 是固定字面 `global`；③甲：本机这一份按用户一把键）。
-      // 同一条规矩：红了不许把目录那一发盖掉，只往 summary 里收。真没动什么时它自己回空串。
-      const prefs = await pullCloudPrefs({}, { cfg: cloudCfg, session: live.session });
-      if (prefs.status !== "done" || prefs.applied + prefs.unknownShape > 0) {
-        const text = prefsPullText(prefs);
-        if (text) receipt.push(text);
-      }
+      // 口味那一格**不在这里**：2026-10-15 制作人拍「乙」——口味不上云（理由与代价见 §K.6）。
+      // 这一颗按钮现在是"那五格各取一回"。
       // 一句不剩地并上：这一栏只有 20 秒，说三句会盖掉前一句，所以真没动什么时一个字都不说
       if (receipt.length) setCloudNotice(receipt.join("；"));
       setCloudScanned(true);
@@ -615,7 +625,30 @@ export function BookSelect() {
   /**
    * 「补发」＝把挂着的那几本一次推上去（口径 ㉖-A 的手动那一半）。
    * 没做自动重试：那朵云的免费档「一周无访问即 paused」会把退避刷成一串没用的红。
+   *
+   * E4 之后这只手管**两本账**：①原文没传上去的那几本（`cloud-pending`）
+   * ②那五格小数据没推上去的那几处（`cloud-unsent`，掉线期间改的进度／笔记／摘要／地图／图谱）。
+   * 自动那一半只挂在开机／登录那一趟（`useSyncOrchestration` 里那一发 `flushUnsent`），
+   * 这里是人手动按的那一下。
    */
+  /**
+   * H7 那颗「补上去」：把这几本补回服务器（书＋章节；云上那份要另走「指认原文件」）。
+   * 先 `clearRetired`：用户按了这一颗＝"我改主意了，推上去"——之前【取消】留下的那笔账作废。
+   */
+  const reuploadMissing = useCallback(async () => {
+    const ids = loadMissingOnServer();
+    if (ids.length === 0) { setServerMissing([]); return; }
+    let done = 0;
+    for (const id of ids) {
+      clearRetired(id);
+      const r = await reuploadNovelToServer(id).catch(() => ({ ok: false, hashDropped: false }));
+      if (r.ok) done += 1;
+    }
+    clearMissingOnServer();
+    setServerMissing([]);
+    setNotice(done > 0 ? `已把 ${done} 本补回服务器` : "一本都没补上（后端可能没连上），下次同步那一趟再试");
+  }, []);
+
   const flushCloud = useCallback(async () => {
     if (cloudCfg?.enabled !== true) return;
     setCloudFlushing(true);
@@ -625,9 +658,12 @@ export function BookSelect() {
       const done = outcomes.filter((o) => o.status === "uploaded" || o.status === "already_there").length;
       const still = outcomes.filter((o) => o.status === "queued").length;
       setCloudPending(await loadCloudPending());
-      setCloudNotice(done > 0
+      const unsent = await flushUnsent();
+      setCloudUnsent(loadUnsent());
+      const 原文那句 = done > 0
         ? `补发好了 ${done} 本${still > 0 ? `，还有 ${still} 本没上去，逐条原因在上面` : ""}`
-        : `这一跑一本都没补上（还挂着 ${still} 本），逐条原因在上面`);
+        : `这一跑一本都没补上（还挂着 ${still} 本），逐条原因在上面`;
+      setCloudNotice([flushUnsentText(unsent), 原文那句].filter(Boolean).join("；"));
     } finally {
       setCloudFlushing(false);
     }
@@ -1009,6 +1045,20 @@ export function BookSelect() {
                 {notice}
               </p>
             )}
+            {/*
+              H7：**架上有、服务器上没有**那几本的可逆入口。用户点过那个确认框的【取消】之后，
+              这行字就是他的出口——点「补上去」＝清掉"先不补"那笔账＋把这本补传回服务器。
+            */}
+            {serverMissing.length > 0 && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded border border-dashed p-2.5" data-server-missing>
+                <p className="text-xs text-muted-foreground">
+                  有 {serverMissing.length} 本书服务器上没有（在书架上照旧能读）——「补上去」＝把书与章节传回服务器；云上那份要另走「指认原文件」
+                </p>
+                <Button variant="outline" size="sm" id="server-missing-repush" onClick={() => void reuploadMissing()}>
+                  补上去
+                </Button>
+              </div>
+            )}
             {/* 编码纠错入口：自动识别有失败面（繁体 Big5 被判成 GBK 等），
                 识别错时整本书都是形近错字，必须留一条手动指定的路（R-57） */}
             <div className="flex items-center gap-2 text-xs text-muted-foreground" onClick={(e) => e.stopPropagation()}>
@@ -1172,6 +1222,17 @@ export function BookSelect() {
                 云端是可选的：现在没登录，这一段就不会去外面要任何东西。要用的话到「设置 → 云端书库」里填地址并登录。
               </p>
             )}
+            {/*
+              F2（2026-10-15 夜清点时量到、制作人当场拍「F2 → 1：不改行为、把话说清」）：
+              那五格是**一改就上云、要用才取回来**——**别的设备改的不会自己到这台**，
+              只有三种时机才会：①开机／登录那一趟 ②这一趟真搬下来过正文 ③手点「读取云端书库」。
+              两台都连同一个后端时不受这条影响（后端那条腿每 30 秒就把那六张表带过来了），
+              所以这一句说的是"只用云端、不共用后端"那种用法。行为一个字没改，只是把话说出来。
+            */}
+            <p className="text-xs text-muted-foreground" data-cloud-pull-cadence>
+              进度／笔记／摘要／地图／图谱这几样是「一改就上云、要用才取回来」：别的设备改的，要在这台点一次「读取云端书库」
+              （或下次开机、登录）才到这台；两台都连同一个后端时不受这条影响——后端那条腿每 30 秒会把它们带过来。
+            </p>
             {cloudError && <p className="text-xs text-destructive" data-cloud-error>{cloudError}</p>}
             {cloudNotice && <p className="text-xs text-muted-foreground" data-cloud-notice>{cloudNotice}</p>}
             {/*
@@ -1193,6 +1254,20 @@ export function BookSelect() {
                 ))}
               </div>
             )}
+            {/*
+              E4：那五格小数据的待补推账。与上面那一块是**两格不同的事实**（上面那块说的是"原文没上去"，
+              这块说的是"原文在云上、但那几格小数据没推上去"），不许合并。同一只「补发」管两本账。
+            */}
+            {cloudUnsent.length > 0 && (
+              <div className="space-y-1.5 rounded border border-dashed p-3" data-cloud-unsent-list>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-muted-foreground">{unsentSummaryText(cloudUnsent)}</p>
+                  <Button variant="outline" size="sm" id="cloud-flush-unsent" onClick={flushCloud} disabled={cloudFlushing}>
+                    {cloudFlushing ? "补发中..." : "补发"}
+                  </Button>
+                </div>
+              </div>
+            )}
             {cloudScanned && cloudBooks.length === 0 && !cloudError && (
               <p className="text-sm text-muted-foreground text-center py-4" data-cloud-empty>云端书库里还没有书——谁传上来的都会列在这儿</p>
             )}
@@ -1204,6 +1279,9 @@ export function BookSelect() {
             */}
             <HashBackfill
               novels={savedNovels}
+              // H7 云那半：**读过一次云端目录之后**才把"云上有哪几枚指纹"递进去——
+              // 没读过就说"云上缺这一份"是编的（`cloudScanned` 之前 `cloudBooks` 是空的）。
+              cloudCatalogue={cloudScanned ? new Set(cloudBooks.map((b) => b.content_hash)) : undefined}
               onAttached={(novelId, hash) =>
                 setSavedNovels((prev) => prev.map((n) => (n.id === novelId ? { ...n, contentHash: hash } : n)))}
             />

@@ -6,7 +6,7 @@
  */
 
 import { create } from "zustand";
-import { onPrefsApplied, readPref, writePref } from "@/lib/prefs";
+import { readPref, writePref } from "@/lib/prefs";
 
 export type TTSEngine = "server" | "zipvoice" | "webspeech";
 
@@ -228,8 +228,8 @@ export function __resetTTSSettingsCache(): void {
 
 function saveSettings(s: PersistedSettings) {
   _cachedSettings = s; // Update cache
-  // 走 `writePref`：抬一次本机那把钟并喊一嗓子，云那一层据此排一次推（`modelDownloaded` 不在 payload 里，
-  // 所以"只是这台下完了模型"这种写入不会多发一发——签名没变，`prefs.ts` 判 unchanged）
+  // 只写本机那一格：口味不上云、也不走后端那条腿（见 `lib/prefs.ts` 顶上那段口径）。
+  // `modelDownloaded` 就存在这只 blob 里——那是"**这台**下过模型"的设备事实，跟着人走会让对面以为它也有。
   writePref(TTS_SETTINGS_KEY, JSON.stringify(s));
 }
 
@@ -457,8 +457,9 @@ export const useTTSStore = create<TTSState>((set, get) => ({
 }));
 
 /**
- * 从云上／按「换回那一份」整份落进本机之后，把活着的这一份重新读出来。
- * **`modelDownloaded` 不动**：那是"这台下过模型"的设备事实，对面那份盖不过来（`lib/prefs.ts` 里也滤掉，两头都堵）。
+ * 换身份之后（登录那一趟）把活着的这一份重新读出来：口味按用户名分键、本标签页换身份不 reload，
+ * 不重读就还挂着上一位的音色与语速。
+ * **`modelDownloaded` 照旧留着**：那是"这台下过模型"的设备事实，与身份无关。
  */
 export function rehydrateTTSPrefs(): void {
   _cachedSettings = null;
@@ -477,5 +478,3 @@ export function rehydrateTTSPrefs(): void {
     autoNextChapter: p.autoNextChapter,
   });
 }
-
-onPrefsApplied(() => rehydrateTTSPrefs());

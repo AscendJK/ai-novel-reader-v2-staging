@@ -528,22 +528,29 @@ export async function fetchCloudUsageBytes(
 // 有一条静态判据按源码扫着钉这件事：`src/cloud/__tests__/cloud-no-user-facing-delete.test.ts`
 // （那条判据扫的是**含注释的源码**，所以这里只描述、不把那些名字再写一遍——写一遍就把自己判红了）。
 
-// ── 六类小数据那张通用表 `public.cloud_data`（口径 ①／②／㉚／㉛；2026-10-09 第 5 步在他真云建好的那张）──
+// ── 小数据那张通用表 `public.cloud_data`（口径 ①／②／㉚／㉛；2026-10-09 第 5 步在他真云建好的那张）──
 
 export const CLOUD_TABLE_DATA = "cloud_data";
 
 /**
- * 云端那一列的 CHECK 只收这六枚。第 5 步 A7 在他真云量到：送一枚不在清单里的 kind，
+ * 云端那一列的 CHECK 只收这**五枚**。第 5 步 A7 在他真云量到：送一枚不在清单里的 kind，
  * REST 回 **400 `23514` `cloud_data_kind_in`**——所以这一列不能靠调用方随手填字符串。
+ *
+ * ⚠ 2026-10-15 制作人拍「乙」＝**口味不上云** ⇒ 原来那第六枚 `preferences` 从这里、从 `cloud-schema.sql`
+ * 的 CHECK、从管理页那份名单上一起撤了（那五类都按书走，`key` 一律＝那本书的 `content_hash`）。
+ * 建库脚本对**老库**是先删掉可能存在的 `preferences` 行再收紧 CHECK，见那份脚本 §3 的注释。
  */
-export const CLOUD_DATA_KINDS = ["progress", "notes", "summaries", "maps", "graphs", "preferences"] as const;
+export const CLOUD_DATA_KINDS = ["progress", "notes", "summaries", "maps", "graphs"] as const;
 export type CloudDataKind = (typeof CLOUD_DATA_KINDS)[number];
-export const CLOUD_PROGRESS_KIND: CloudDataKind = "progress";
+// 形状与下面四枚对齐（`as const satisfies`）：戴 `: CloudDataKind` 那顶帽子会把类型放宽成**五枚全集**，
+// 于是"从这枚常量上取一个更窄的联合"（`unsent.ts` 的 `UnsentKind`）会悄悄变成"五类都收"，
+// 而 `CLOUD_DATA_KINDS` 那张 Record／switch 的穷尽性也跟着失效。
+export const CLOUD_PROGRESS_KIND = "progress" as const satisfies CloudDataKind;
 /**
  * 二期那两类（制作人 2026-10-09 深夜拍「一格装这本书的这一类整叠」，文档 §34／§43.5）。
  *
- * 写成字面量再 `satisfies`，而不是直接戴 `: CloudDataKind` 那顶帽子：帽子会把类型放宽成**六枚全集**，
- * 于是 `CloudCellKind` 跟着变成"六类都收"，编译期那道"这一层只管两类"的闸（`CLOUD_CELL_LABEL` 那个 Record）当场失效
+ * 写成字面量再 `satisfies`，而不是直接戴 `: CloudDataKind` 那顶帽子：帽子会把类型放宽成**五枚全集**，
+ * 于是 `CloudCellKind` 跟着变成"五类都收"，编译期那道"这一层只管两类"的闸（`CLOUD_CELL_LABEL` 那个 Record）当场失效
  * ——这是 typecheck 真抓到的一格，不是猜的。
  */
 export const CLOUD_NOTES_KIND = "notes" as const satisfies CloudDataKind;
@@ -555,13 +562,6 @@ export const CLOUD_SUMMARIES_KIND = "summaries" as const satisfies CloudDataKind
  */
 export const CLOUD_MAPS_KIND = "maps" as const satisfies CloudDataKind;
 export const CLOUD_GRAPHS_KIND = "graphs" as const satisfies CloudDataKind;
-/**
- * 期末那一类（制作人 2026-10-11 拂晓拍「甲甲甲」）。形状与三期同格（一格一份、冲突整包换），
- * 但**不属于任何一本书** ⇒ 这一格的 `key` 用固定字面 `global`。这一条**改写 ㉜**：
- * 按书走的五类用 `content_hash`，偏好这一格不按书。编排住在 `src/cloud/prefs.ts`，本机那一份在 `src/lib/prefs.ts`。
- */
-export const CLOUD_PREFERENCES_KIND = "preferences" as const satisfies CloudDataKind;
-export const CLOUD_PREFS_KEY = "global";
 
 /** 那一行的全部列。名字照表上的列名，不另造一套话（表里没有 `id`：主键是 `(owner_id, kind, key)`） */
 export interface CloudDataRow {

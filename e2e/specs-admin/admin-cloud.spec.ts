@@ -124,7 +124,8 @@ test("AC7 确认之后：先删对象再删行，删完必须重新列一次（�
   await signInAsAdmin(page);
   page.once("dialog", (d) => void d.accept());
   await page.locator("#cloudList tbody tr").first().getByRole("button", { name: "删云端这一份" }).click();
-  await expect(page.locator("#toast")).toHaveText("云端这一份已删除", { timeout: 20_000 });
+  // 丁（2026-10-15 夜）：那一份删掉之后还多打一发——**那本书名下的五格**也一起清（这本一格都没有 ⇒ 如实说）
+  await expect(page.locator("#toast")).toHaveText("云端这一份已删除；那本名下本来就没有格", { timeout: 20_000 });
   await expect(page.locator("#cloudList tbody tr")).toHaveCount(1);
   const st = await cloudState();
   const log = st.log as string[];
@@ -133,10 +134,43 @@ test("AC7 确认之后：先删对象再删行，删完必须重新列一次（�
     "GET /rest/v1/cloud_books?select=*&order=uploaded_at.desc",
     "DELETE /storage/v1/object/library/novels/" + "a".repeat(64) + ".txt",
     "DELETE /rest/v1/cloud_books?content_hash=eq." + "a".repeat(64),
+    "DELETE /rest/v1/cloud_data?kind=in.(progress,notes,summaries,maps,graphs)&key=eq." + "a".repeat(64),
     "GET /rest/v1/cloud_books?select=*&order=uploaded_at.desc",
   ]);
   // 对象那边也要真的少一只（返回值只算局部面）
   expect(st.objects).toEqual(["novels/" + "b".repeat(64) + ".epub"]);
+});
+
+/**
+ * 丁（2026-10-15 夜）：**删云端那一份时，那本书名下的五格也一起清**。
+ *
+ * 为什么单独一条：AC7 那本书名下压根没有格（走的是"本来就没有格"那一支），所以那一条判不出
+ * "清没清"——这里把两格摆上（**两个不同的 owner**：这本是全家共用的，格是每人一格）。
+ * 过滤只按 `kind＋key`（不带 owner_id）＝这一发清的是**全家**在这本书上的格，与"只清这一格"那条不同形状。
+ */
+test("AC7b 删云端那一份：连那本书名下的五格一起清（跨 owner），读数要说清清了几格", async ({ page }) => {
+  const HASH_A = "a".repeat(64);
+  const JIA = "2f89c2c8-1111-4444-8888-000000000001";
+  const YI = "23dac5b7-1111-4444-8888-000000000002";
+  await adminProbe("/__probe/cloud", "POST", {
+    data: [
+      { owner_id: JIA, kind: "progress", key: HASH_A, json: { chapterIndex: 7 }, updated_at: "2026-10-09T09:00:00.000Z", arrived_at: "2026-10-09T09:00:03.000Z", deleted: false },
+      { owner_id: YI, kind: "notes", key: HASH_A, json: { v: 1, items: [] }, updated_at: "2026-10-08T20:00:00.000Z", arrived_at: "2026-10-08T20:00:02.000Z", deleted: false },
+      { owner_id: YI, kind: "notes", key: "别的书", json: { v: 1, items: [] }, updated_at: "2026-10-08T20:00:00.000Z", arrived_at: "2026-10-08T20:00:02.000Z", deleted: false },
+    ],
+  });
+  await signInAsAdmin(page);
+  page.once("dialog", (d) => void d.accept());
+  await page.locator("#cloudList tbody tr").first().getByRole("button", { name: "删云端这一份" }).click();
+
+  await expect(page.locator("#toast")).toHaveText("云端这一份已删除；那本名下的五格清了 2 格", { timeout: 20_000 });
+  const st = await cloudState();
+  // 假云那一档的现场按「哪一类／哪一枚锚（首字符）／谁的格（uid 末位）」回字符串（老约定），不是原始行
+  expect(st.data, "那两格得真没了、别的那一本那格一个字不动（返回值只算局部面，重列才算落住）").toEqual(["notes/别@2"]);
+  const del = (st.log as string[]).filter((l) => l.startsWith("DELETE /rest/v1/cloud_data"));
+  expect(del, "一发，且过滤只有 kind＋key 两段（跨 owner 才清得掉全家的）").toEqual([
+    "DELETE /rest/v1/cloud_data?kind=in.(progress,notes,summaries,maps,graphs)&key=eq." + HASH_A,
+  ]);
 });
 
 test("AC8 云端把删除挡掉时不许说「已删除」，复列之后那一本必须还在", async ({ page }) => {
@@ -160,19 +194,19 @@ test("AC9 「清除这次的会话」之后，页面不再拿旧会话去打云�
   expect((await cloudState()).log.length).toBe(before);
 });
 
-test("AC11 六类那一档：没按「重新列六类」之前一发都不许出去，按了恰好一发 GET", async ({ page }) => {
+test("AC11 五类那一档：没按「重新列五类」之前一发都不许出去，按了恰好一发 GET", async ({ page }) => {
   await signInAsAdmin(page);
-  // 书那一档自动列，六类**不自动列**：那一档是"管理员要不要看全家的内容"的开关，多打一发公网不该是默认
+  // 书那一档自动列，五类**不自动列**：那一档是"管理员要不要看全家的内容"的开关，多打一发公网不该是默认
   expect((await cloudState()).log.filter((l: string) => l.includes("cloud_data"))).toEqual([]);
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataList tbody tr")).toHaveCount(4, { timeout: 20_000 });
   const log = (await cloudState()).log as string[];
   expect(log.filter((l) => l.includes("cloud_data")))
     .toEqual(["GET /rest/v1/cloud_data?select=*&order=arrived_at.desc"]);
-  await expect(page.locator("#dataCount")).toHaveText("六类小数据读到 4 格（全家的）");
+  await expect(page.locator("#dataCount")).toHaveText("五类小数据读到 4 格（全家的）");
 });
 
-test("AC12 这把账号不是管理员 ⇒ 六类那一档只给管理员用，且那一发都不许出去（闸长在这一页上）", async ({ page }) => {
+test("AC12 这把账号不是管理员 ⇒ 五类那一档只给管理员用，且那一发都不许出去（闸长在这一页上）", async ({ page }) => {
   await adminProbe("/__probe/cloud", "POST", { role: "user" });
   await page.getByRole("button", { name: "云端", exact: true }).click();
   await page.fill("#cUrl", CLOUD_URL(tok));
@@ -181,18 +215,18 @@ test("AC12 这把账号不是管理员 ⇒ 六类那一档只给管理员用，�
   await page.fill("#cPass", "hunter2");
   await page.getByRole("button", { name: "登录云端", exact: true }).click();
   await expect(page.locator("#cloudStatus")).toContainText("不是管理员", { timeout: 20_000 });
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await page.waitForTimeout(400);
   await expect(page.locator("#dataErr")).toContainText("只给管理员用");
   // 第 4 步之后云端的 select 对全家放开 ⇒ 不许再拿"云端看不见"当话术，要说准这是这一页自己的闸
   await expect(page.locator("#dataErr")).toContainText("不是云端不给它看");
-  await expect(page.locator("#dataList")).toContainText("登录后才会列六类小数据");
+  await expect(page.locator("#dataList")).toContainText("登录后才会列五类小数据");
   expect((await cloudState()).log.filter((l: string) => l.includes("cloud_data"))).toEqual([]);
 });
 
 test("AC13 列表形状：主人／哪一类／那一格／内容／两把戳／哪把算／状态，软删那一格也列出来", async ({ page }) => {
   await signInAsAdmin(page);
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   const rows = page.locator("#dataList tbody tr");
   await expect(rows).toHaveCount(4, { timeout: 20_000 });
   await expect(page.locator("#dataList thead")).toContainText("设备那把");
@@ -210,7 +244,7 @@ test("AC13 列表形状：主人／哪一类／那一格／内容／两把戳／
 
 test("AC14 换类别只在本地筛：不许换一次下拉就多打一发公网", async ({ page }) => {
   await signInAsAdmin(page);
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataList tbody tr")).toHaveCount(4, { timeout: 20_000 });
   await page.selectOption("#dKind", "progress");
   await expect(page.locator("#dataList tbody tr")).toHaveCount(2);
@@ -223,7 +257,7 @@ test("AC14 换类别只在本地筛：不许换一次下拉就多打一发公网
 
 test("AC15 清理先给确认，三格实话都得说（硬删／本机不动／对方收不到通知）；点【取消】则云端收不到任何 DELETE", async ({ page }) => {
   await signInAsAdmin(page);
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataList tbody tr")).toHaveCount(4, { timeout: 20_000 });
   let seen = "";
   page.once("dialog", (d) => { seen = d.message(); void d.dismiss(); });
@@ -240,7 +274,7 @@ test("AC15 清理先给确认，三格实话都得说（硬删／本机不动／
 
 test("AC16 确认之后：那一发 DELETE 必须带全三段过滤，删完必须重新列一次", async ({ page }) => {
   await signInAsAdmin(page);
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataList tbody tr")).toHaveCount(4, { timeout: 20_000 });
   page.once("dialog", (d) => void d.accept());
   await page.locator("#dataList tbody tr").first().getByRole("button", { name: "清理云端这一格" }).click();
@@ -262,7 +296,7 @@ test("AC16 确认之后：那一发 DELETE 必须带全三段过滤，删完必�
 test("AC17 云端把删除挡掉（403）时不许说「已清理」，复列之后那一格还在", async ({ page }) => {
   await adminProbe("/__probe/cloud", "POST", { denyDataDelete: true });
   await signInAsAdmin(page);
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataList tbody tr")).toHaveCount(4, { timeout: 20_000 });
   page.once("dialog", (d) => void d.accept());
   await page.locator("#dataList tbody tr").first().getByRole("button", { name: "清理云端这一格" }).click();
@@ -275,7 +309,7 @@ test("AC17 云端把删除挡掉（403）时不许说「已清理」，复列之
 test("AC18 云端回 200 但 0 行（策略没放开那一形）也不许说成已清理——这一形与 403 分得开", async ({ page }) => {
   await adminProbe("/__probe/cloud", "POST", { dataDeleteEmpty: true });
   await signInAsAdmin(page);
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataList tbody tr")).toHaveCount(4, { timeout: 20_000 });
   page.once("dialog", (d) => void d.accept());
   await page.locator("#dataList tbody tr").first().getByRole("button", { name: "清理云端这一格" }).click();
@@ -286,20 +320,20 @@ test("AC18 云端回 200 但 0 行（策略没放开那一形）也不许说成�
 
 test("AC19 ㉛「看得出哪把赢」：两把戳差过一天那一格改用云端那把，没差的那一格用设备那把", async ({ page }) => {
   await signInAsAdmin(page);
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataList tbody tr")).toHaveCount(4, { timeout: 20_000 });
   const rows = page.locator("#dataList tbody tr");
-  // 第 2 行是 preferences：updated_at=2026-01-01、arrived_at=2026-10-09（差过 24 小时＝那把钟不可信）
+  // 第 2 行是那一本的地图格：updated_at=2026-01-01、arrived_at=2026-10-09（差过 24 小时＝那把钟不可信）
   await expect(rows.nth(1)).toContainText("云端收到的那把");
   await expect(rows.nth(1)).toContainText("离谱");
   // 第 1 行是刚写的进度：两把差 3 秒＝按设备那把说事
   await expect(rows.nth(0)).toContainText("设备那把");
 });
 
-test("AC20 六类读不到时要说准是哪一种红：缺表不许说成『云端没有这个文件』，没授权不许并成『没登录』", async ({ page }) => {
+test("AC20 五类读不到时要说准是哪一种红：缺表不许说成『云端没有这个文件』，没授权不许并成『没登录』", async ({ page }) => {
   await adminProbe("/__probe/cloud", "POST", { dataTableMissing: true });
   await signInAsAdmin(page);
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataErr")).toContainText("这张表还没建", { timeout: 20_000 });
   await expect(page.locator("#dataErr")).toContainText("cloud_data");
   // 对照：书那张表的原话不许出现在这一档（§39 那条同一格毛病就是在这儿犯的）
@@ -307,7 +341,7 @@ test("AC20 六类读不到时要说准是哪一种红：缺表不许说成『云
   await expect(page.locator("#dataErr")).not.toContainText("cloud_books");
 
   await adminProbe("/__probe/cloud", "POST", { dataTableMissing: false, dataGrantMissing: true });
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataErr")).toContainText("没被授权读它", { timeout: 20_000 });
 });
 
@@ -316,8 +350,8 @@ test("AC10 走完登录→列→删整圈之后，浏览器存储里三样都还
   page.once("dialog", (d) => void d.accept());
   await page.locator("#cloudList tbody tr").first().getByRole("button", { name: "删云端这一份" }).click();
   await expect(page.locator("#cloudList tbody tr")).toHaveCount(1, { timeout: 20_000 });
-  // 六类那一档也走一遍（新加的那只手同样不许落盘）：列一次＋清理一格
-  await page.getByRole("button", { name: "重新列六类", exact: true }).click();
+  // 五类那一档也走一遍（新加的那只手同样不许落盘）：列一次＋清理一格
+  await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataList tbody tr")).toHaveCount(4, { timeout: 20_000 });
   page.once("dialog", (d) => void d.accept());
   await page.locator("#dataList tbody tr").first().getByRole("button", { name: "清理云端这一格" }).click();

@@ -117,8 +117,6 @@ import { loadNovel } from "@/db/repositories";
 import { useNovelStore } from "@/stores/novel-store";
 import { useSummaryStore } from "@/stores/summary-store";
 import { useUIStore } from "@/stores/ui-store";
-import { readPrefsFork, readPrefsKnown, writePrefsFork, writePrefsKnown } from "@/lib/prefs";
-import { prefsForkText } from "@/cloud/prefs";
 
 const USER_OLD = "orch-old";
 const USER_NEW = "orch-new";
@@ -398,36 +396,30 @@ describe("孤儿数据补传那一发", () => {
 });
 
 /**
- * 改名那趟要把「口味」这一族按用户键一起搬走——含并发那一格新加的两枚（锚与存根）。
+ * 改名那趟要把「口味」这一族按用户键一起搬走。
  *
  * 制作人 2026-10-11 中午「按照你的建议进行」批的就是这一条，而这条**不是修缺陷**：
  * `renameUserScopedKeys` 走的是 `:<旧用户名>` 后缀扫描，新增的用户态键天然被搬，今天没病。
  * 该钉的是"这条防线全靠后缀扫描、一处判据都没有"——上一批只有共享库那五枚有判据
  * （`rename-user-scoped-settings.test.ts`），而它用的正是**白名单**（漏一枚就真的丢）。
- * 这两枚里丢掉的若是**锚**，后果是界面上多出一句假话：下一次取回会把"我自己上一次推的那一套"
- * 认成"对面挑的"（两套内容其实一模一样）——`known` 分开的正是那两种形状（文档 §58.9）。
- * 按坑 175：这种靠机制绿着的防线要有一把"打通它"的刀（M1＝把后缀扫描换成漏掉这两枚的白名单）。
+ * 按坑 175：这种靠机制绿着的防线要有一把"打通它"的刀（M1＝把后缀扫描换成漏掉这几枚的白名单）。
+ *
+ * 2026-10-15 口味不上云 ⇒ 这一族从"十二枚键＋时刻＋留手＋并发那两枚"缩成**十二枚键**
+ * （那两枚云上专用的锚与存根连同 `cloud/prefs.ts` 一起撤了，所以下面不再种它们）。
  */
 describe("改名那趟要把口味这一族搬到新名字下", () => {
   const USER_OTHER = "orch-bystander";
   const FONT = "novel-reader-font-size";
-  const CLOCK = "novel-reader-prefs-at";
-  const SUPERSEDED = "novel-reader-prefs-superseded";
-  const KNOWN = "novel-reader-prefs-known";
-  const FORK = "novel-reader-prefs-fork";
-  const MOM = 1_700_000_000_000;
+  const TTS = "novel-reader-tts-settings";
 
-  /** 旧用户名下摆一整套：口味本体＋时刻＋留手＋并发那两枚；再摆别人与设备那两格当对照 */
+  /** 旧用户名下摆一整套口味；再摆别人与设备那两格当对照 */
   function seedUnderOldUser() {
     localStorage.setItem("sync-username", USER_OLD);
     localStorage.setItem(`${FONT}:${USER_OLD}`, "26");
-    localStorage.setItem(`${CLOCK}:${USER_OLD}`, String(MOM));
-    localStorage.setItem(`${SUPERSEDED}:${USER_OLD}`, JSON.stringify({ data: { [FONT]: "18" }, updatedAt: MOM - 1000, replacedAt: MOM - 900, from: "cloud" }));
-    writePrefsKnown({ sig: `2:${"a".repeat(64)}`, updatedAt: MOM });
-    writePrefsFork({ data: { [FONT]: "26" }, updatedAt: MOM, seenAt: MOM + 500 });
+    localStorage.setItem(`${TTS}:${USER_OLD}`, JSON.stringify({ engine: "zipvoice" }));
     // 两格对照臂：别人那一套、设备那把不带后缀的键——改名不许碰它们
     localStorage.setItem(`${FONT}:${USER_OTHER}`, "13");
-    localStorage.setItem(`${FORK}:${USER_OTHER}`, "别人的存根不许动");
+    localStorage.setItem(`${TTS}:${USER_OTHER}`, "别人的朗读包不许动");
     localStorage.setItem(FONT, "19");
   }
 
@@ -442,38 +434,19 @@ describe("改名那趟要把口味这一族搬到新名字下", () => {
     await act(async () => { await cfg.onConflict!(USER_OLD); });
   }
 
-  it("口味这五枚搬到新用户名下、字节原样，旧键一个都不留", async () => {
+  it("口味这一族搬到新用户名下、字节原样，旧键一个都不留", async () => {
     seedUnderOldUser();
-    const before = [FONT, CLOCK, SUPERSEDED, KNOWN, FORK].map((base) => localStorage.getItem(`${base}:${USER_OLD}`));
-    expect(before.every((v) => v !== null), "桩没种上：五枚里有一枚压根没写进去").toBe(true);
+    const before = [FONT, TTS].map((base) => localStorage.getItem(`${base}:${USER_OLD}`));
+    expect(before.every((v) => v !== null), "桩没种上：两枚里有一枚压根没写进去").toBe(true);
 
     await renameViaConflict();
 
-    for (let i = 0; i < 5; i += 1) {
-      const base = [FONT, CLOCK, SUPERSEDED, KNOWN, FORK][i];
+    for (let i = 0; i < 2; i += 1) {
+      const base = [FONT, TTS][i];
       expect(localStorage.getItem(`${base}:${USER_NEW}`), `${base} 没搬进新用户名下`).toBe(before[i]);
       expect(localStorage.getItem(`${base}:${USER_OLD}`), `${base} 旧键还在＝两头都有一份，旧名登回来会复活`).toBeNull();
     }
     expect(localStorage.getItem(FONT), "设备那把不带后缀的键是这台自己的，改名不该动它").toBe("19");
-  });
-
-  it("搬完之后产品自己那两只手读得到同一枚锚与同一个存根，那一行话一个字没变", async () => {
-    seedUnderOldUser();
-    const textBefore = prefsForkText();
-    expect(textBefore, "桩没落住：这一行话压根没出现，后面的对照就没意义").toContain("这次没换掉你这台");
-
-    await renameViaConflict();
-
-    // sync-username 已被改成新名字 ⇒ 这三只手读的就是新用户名下那一格
-    expect(localStorage.getItem("sync-username")).toBe(USER_NEW);
-    const fork = readPrefsFork();
-    expect(fork, "存根没搬过来＝那颗新手与那一行话一起没了（甲的出口丢了）").toBeTruthy();
-    expect(fork!.data[FONT]).toBe("26");
-    expect(fork!.updatedAt).toBe(MOM);
-    const known = readPrefsKnown();
-    expect(known, "锚没搬过来＝下一次取回会把'我自己推的'喊成'对面挑的'").toBeTruthy();
-    expect(known!.sig).toBe(`2:${"a".repeat(64)}`);
-    expect(prefsForkText(), "改名不该改写那句实话（内容没变，只有名字变了）").toBe(textBefore);
   });
 
   it("别人那一套口味与设备那一把都不许被搬走", async () => {
@@ -482,7 +455,7 @@ describe("改名那趟要把口味这一族搬到新名字下", () => {
     await renameViaConflict();
 
     expect(localStorage.getItem(`${FONT}:${USER_OTHER}`)).toBe("13");
-    expect(localStorage.getItem(`${FORK}:${USER_OTHER}`)).toBe("别人的存根不许动");
+    expect(localStorage.getItem(`${TTS}:${USER_OTHER}`), "别人那套朗读参数不许动").toBe("别人的朗读包不许动");
     expect(localStorage.getItem(`${FONT}:${USER_NEW}`)).toBe("26");
   });
 

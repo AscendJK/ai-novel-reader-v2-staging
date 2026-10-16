@@ -38,6 +38,7 @@ import {
 import { getLiveSession, loadCloudConfig } from "./auth";
 import { markCellSynced } from "./marks";
 import { effectiveProgressTime } from "./progress";
+import { clearUnsent, noteUnsent } from "./unsent";
 
 /** 只收这两枚：给 `CLOUD_MAPS_KIND` 戴回 `: CloudDataKind` 那顶帽子，下面那张标签表就悄悄变成六类都收 */
 export type CloudStackKind = typeof CLOUD_MAPS_KIND | typeof CLOUD_GRAPHS_KIND;
@@ -151,13 +152,19 @@ export async function pushNovelStack(novelId: string, kind: CloudStackKind, deps
   try {
     row = (await stackTable(kind).get(novelId)) as StackRow | undefined;
   } catch (e) {
+    // 这一叠没送出去（读本机那一步就断了）⇒ 同"写被拒"一样要挂账（E4）
+    noteUnsent(kind, key);
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
   // 这台从没生成过那一叠（连墓碑都没有）⇒ 云上那一格不该被"没有"这两个字抹掉
   if (!row) return { status: "skipped", why: "empty" };
 
   const sig = stackSig(row);
-  if (lastSent.get(`${kind}|${key}`) === sig) return { status: "unchanged", key };
+  // `unchanged` 也算"云上已经是这一叠"（`lastSent` 只在成功那一发或取回之后才写）⇒ 账要销掉
+  if (lastSent.get(`${kind}|${key}`) === sig) {
+    clearUnsent(kind, key);
+    return { status: "unchanged", key };
+  }
 
   const json: StackJson = { v: 1, data: row.data, updatedAt: row.updatedAt };
   if (typeof row.deleted === "number") json.deleted = row.deleted;
@@ -170,10 +177,13 @@ export async function pushNovelStack(novelId: string, kind: CloudStackKind, deps
       { cloudFetch: deps.cloudFetch },
     );
     lastSent.set(`${kind}|${key}`, sig);
+    clearUnsent(kind, key);
     // 水位往前推一格：这一刻起云端那一格已经有了这一叠（含它自己的墓碑），GC 才可以物理抹更老的墓碑
     markCellSynced(kind, novelId, row.updatedAt);
     return { status: "pushed", key, deleted: tombstone };
   } catch (e) {
+    // E4：这一叠没上去要挂账（掉线期间改的地图／图谱，不然永远上不去、界面上一个字都不说）
+    noteUnsent(kind, key);
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
 }

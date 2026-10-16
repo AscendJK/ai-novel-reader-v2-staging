@@ -52,6 +52,15 @@ export function markRetired(novelId: string): void {
   write(ids);
 }
 
+/**
+ * 整张名单（＝这一台**不再往上推**的那几本）。
+ * 给"上行收集"那一侧用（`sync-bridge.ts` 的 `gatherChanges`）：那一趟要按 `novelId` 逐行问
+ * "这本退役了吗"，而 `isRetired` 每次都重读一遍 localStorage ⇒ 先取一份快照再逐行判。
+ */
+export function loadRetired(): Set<string> {
+  return new Set(read());
+}
+
 /** 这台退过这一本吗（同步搬书那两圈读它） */
 export function isRetired(novelId: string): boolean {
   return read().includes(novelId);

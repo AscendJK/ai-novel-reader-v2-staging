@@ -40,6 +40,8 @@ import { useSyncOrchestration } from "@/hooks/useSyncOrchestration";
 import { getUserDB, setCurrentUser } from "@/db/database";
 import { useNovelStore } from "@/stores/novel-store";
 import { markRetired, isRetired } from "@/sync/retired-books";
+import { markSeen } from "@/sync/seen-on-server";
+import { loadMissingOnServer } from "@/sync/server-missing";
 
 const USER = "orch-joined-user";
 const CHAPTER = (id: string, index: number, extra: Record<string, unknown> = {}) => ({
@@ -336,3 +338,180 @@ describe("R4-5 这台刚退过的书，同步那一趟不许搬回来", () => {
   });
 });
 
+
+/**
+ * A5（2026-10-15 夜量的那格）：**服务器那行的 `content_hash` 空着，而这台有** ⇒ 同步这一趟顺手补一次。
+ *
+ * 为什么要这条腿：`HashBackfill` 指认原文件时会给后端打一发 `PATCH /api/novels/:id/hash`；
+ * 后端不在的那一发就没了——而那时界面上写的是「下次上传这本时会自己再补一次」，**那是假话**：
+ * 同一份字节重新导入会走 `findShelfNovelByHash` 认亲、回执「已经在书架上了…这次没动它」并**压根不再上传**
+ * （`useFileParser.ts:123-129`），一本已经上传好的书也没有"下次上传"。
+ * 实测后果：后端那一格长期空着 ⇒ **别的设备**从后端拉这本时拿不到指纹 ⇒ 那本在那边落进「没有指纹」栏。
+ *
+ * 判据就在名单里（`listNovelsWithUserStatus` 带 `contentHash`，`server/database.js:444`）：
+ * **服务器空 + 本机有** ⇒ 打一发；**补上即停**（幂等，补上之后那趟不再白打公网）。
+ */
+describe("A5 补腿：服务器那行没指纹、这台有 ⇒ 同步顺手补一次", () => {
+  const HASH = "a".repeat(64);
+  const patches = () =>
+    apiFetch.mock.calls.filter(([u, i]) => /\/api\/novels\/[^/]+\/hash$/.test(u) && (i as { method?: string })?.method === "PATCH");
+
+  async function seedLocalWithHash(id: string) {
+    const db = getUserDB();
+    await db.novels.put({ id, title: "老书", fileName: "x.txt", fileFormat: "txt", totalChars: 60, chapterCount: 1, createdAt: 1, contentHash: HASH } as never);
+    await db.chapters.bulkPut([CHAPTER(`${id}-ch0`, 0, { novelId: id })] as never);
+  }
+
+  it("台架前置：这一趟确实跑过（不然下面那条 0 发是恒真）", async () => {
+    await seedLocalWithHash("srv-9");
+    serve([{ id: "srv-9", title: "老书", fileName: "x.txt", fileFormat: "txt", totalChars: 60, chapterCount: 1, createdAt: 1, joined: true, contentHash: null }]);
+
+    await run();
+
+    expect(apiFetch.mock.calls.filter(([u, i]) => (i as { method?: string })?.method !== "POST" && u.startsWith("/api/novels?")).length,
+      "这一趟压根没去列名单 ⇒ 下面那条『打了 1 发』量的不是这条腿").toBe(1);
+  });
+
+  it("服务器那行没指纹 ⇒ 恰好一发 PATCH，正文带本机那枚指纹", async () => {
+    await seedLocalWithHash("srv-9");
+    serve([{ id: "srv-9", title: "老书", fileName: "x.txt", fileFormat: "txt", totalChars: 60, chapterCount: 1, createdAt: 1, joined: true, contentHash: null }]);
+
+    await run();
+
+    expect(patches(), "服务器那行空着、这台有 ⇒ 这一趟要补一次").toHaveLength(1);
+    expect(patches()[0][0]).toBe("/api/novels/srv-9/hash");
+    expect(JSON.parse(String((patches()[0][1] as { body?: string })?.body ?? "{}"))).toEqual({ contentHash: HASH });
+  });
+
+  it("服务器那行已经有指纹 ⇒ 一发都不打（幂等：不许每 30 秒白打公网）", async () => {
+    await seedLocalWithHash("srv-9");
+    serve([{ id: "srv-9", title: "老书", fileName: "x.txt", fileFormat: "txt", totalChars: 60, chapterCount: 1, createdAt: 1, joined: true, contentHash: HASH }]);
+
+    await run();
+
+    expect(patches()).toHaveLength(0);
+  });
+
+  it("本机那枚不是 64 位十六进制（老行/脏数据）⇒ 也不打：后端只会回 400，打了是白刷", async () => {
+    const db = getUserDB();
+    await db.novels.put({ id: "srv-9", title: "老书", fileName: "x.txt", fileFormat: "txt", totalChars: 60, chapterCount: 1, createdAt: 1, contentHash: "不是十六进制" } as never);
+    await db.chapters.bulkPut([CHAPTER("srv-9-ch0", 0, { novelId: "srv-9" })] as never);
+    serve([{ id: "srv-9", title: "老书", fileName: "x.txt", fileFormat: "txt", totalChars: 60, chapterCount: 1, createdAt: 1, joined: true, contentHash: null }]);
+
+    await run();
+
+    expect(patches()).toHaveLength(0);
+  });
+});
+
+/**
+ * H7（2026-10-15 夜制作人拍「可以扩」）：**架上有、服务器上没有** ⇒ 开机那一趟问一次。
+ *
+ * 三条边界（判据都钉在这三条上）：
+ *  ①**分得开两种"服务器上没有"**：从没见过＝刚导入还没传上去 ⇒ **照旧自动补传、不问**（control 臂，C1 那条路不动）；
+ *    见过、现在没了 ⇒ 被（管理页）删过 ⇒ 问。少了这枚记号就会误伤前者。
+ *  ②**确认** ⇒ 把它补回服务器（书＋章节＋join），书架那行读数清掉。
+ *  ③**取消** ⇒ **不补、也不许偷偷补**：那本记成"这台不推它"（`retired-books` 的记号）——
+ *    `sync-bridge` 的 `gatherChanges` 按这枚记号过滤 ⇒ 它名下的行不再把整本书当孤儿推回去（H7 那条复活路径）；
+ *    而**书架那行读数要留着**（那是用户改主意的唯一入口：点「补上去」＝`clearRetired`＋重传）。
+ */
+describe("H7｜架上有、服务器上没有 ⇒ 问一次（确认＝补传；取消＝这台不再推它）", () => {
+  const HASH = "a".repeat(64);
+  const localOnly = async (id: string, title: string) => {
+    const db = getUserDB();
+    await db.novels.put({ id, title, fileName: "x.txt", fileFormat: "txt", totalChars: 60, chapterCount: 1, createdAt: 1, contentHash: HASH } as never);
+    await db.chapters.bulkPut([CHAPTER(`${id}-ch0`, 0, { novelId: id })] as never);
+  };
+  const posts = () => apiFetch.mock.calls.filter(([u, i]) => u === "/api/novels" && (i as { method?: string })?.method === "POST");
+  /** 同一个 hook 实例连打两趟开机（"每页只问一次"要跨调用才看得出来，同 `runTwo` 那套） */
+  const runBootTwice = async () => {
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    serve([]);
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+    serve([]);
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+  };
+
+  it("①控制臂：**从没见过**（刚导入、当时后端不在）⇒ 不弹、照旧自动补传", async () => {
+    await localOnly("srv-a", "刚导入的那本");
+    const confirmSpy = vi.fn<(msg?: string) => boolean>(() => true);
+
+    vi.stubGlobal("confirm", confirmSpy);
+    await run();
+
+    expect(confirmSpy, "用户刚做的事，不该再问一遍").not.toHaveBeenCalled();
+    expect(posts(), "这一本该走原来那条自动补传").toHaveLength(1);
+  });
+
+  it("②见过 + 名单里没有 ⇒ 弹一次；确认 ⇒ 补传（书＋章节＋join）且书架那行读数清掉", async () => {
+    await localOnly("srv-b", "被删过的那本");
+    markSeen(["srv-b"]);
+    const confirmSpy = vi.fn<(msg?: string) => boolean>(() => true);
+
+    vi.stubGlobal("confirm", confirmSpy);
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    serve([]);
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+
+    expect(confirmSpy, "开机那一趟只问一次").toHaveBeenCalledTimes(1);
+    expect(String(confirmSpy.mock.calls[0]?.[0] ?? "")).toContain("服务器上已经没有");
+    expect(posts()).toHaveLength(1);
+    expect(apiFetch.mock.calls.some(([u, i]) => u === "/api/novels/srv-b/join" && (i as { method?: string })?.method === "POST")).toBe(true);
+    expect(loadMissingOnServer(), "全补上了，书架那行读数就该没").toEqual([]);
+  });
+
+  it("③取消 ⇒ 一发都不补、那本记成'这台不推它'，**而书架那行读数要留着**（用户改主意的唯一入口）", async () => {
+    await localOnly("srv-c", "先不补的那本");
+    markSeen(["srv-c"]);
+    const confirmSpy = vi.fn<(msg?: string) => boolean>(() => false);
+
+    vi.stubGlobal("confirm", confirmSpy);
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    serve([]);
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+
+    expect(posts(), "点了【取消】还补传＝把用户的决定当耳旁风").toHaveLength(0);
+    expect(isRetired("srv-c"), "不记这一笔 ⇒ 它名下的行下一趟又会把整本书当孤儿推回去").toBe(true);
+    expect(loadMissingOnServer(), "读数被清掉＝书架那行消失，用户再想补就没入口了").toEqual(["srv-c"]);
+
+    // ⚠ **这三条必须在第二趟也看**——第一趟那本还没退役、账也没被收过，什么都看得出来。
+    // 这里曾经只有一条"读数要留着"，而它**过得是错的理由**：第二趟那笔退役账已被
+    // "只留服务器仍说 joined 的"那把 prune 抹掉 ⇒ `toAsk == knownMissing` ⇒ 读数被重算回来。
+    // 所以那把刀（读数改成只记 `toAsk`）当时不红＝这条判据没牙（坑：判据过得是错的理由）。
+    serve([]);
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+    expect(isRetired("srv-c"), "第二趟那笔账不许被'只留服务器仍说 joined 的'收账抹掉").toBe(true);
+    expect(posts(), "账被抹掉 ⇒ 第二趟它就被重新推回后端＝用户那次【取消】被静默盖掉").toHaveLength(0);
+    expect(loadMissingOnServer(), "第二趟它已经退役了；读数若只记'还没退役的候选'，这行就没了＝唯一的出口没了").toEqual(["srv-c"]);
+  });
+
+  it("④同一个身份连打两趟开机 ⇒ 只弹一次（不许每趟都问）", async () => {
+    await localOnly("srv-d", "要被问第二次的那本");
+    markSeen(["srv-d"]);
+    const confirmSpy = vi.fn<(msg?: string) => boolean>(() => false);
+
+    vi.stubGlobal("confirm", confirmSpy);
+    await runBootTwice();
+
+    expect(confirmSpy, "第二趟还问＝每次开机都拿同一句话烦人").toHaveBeenCalledTimes(1);
+  });
+
+  it("⑤跨身份：换一位之后那位自己的账说了算（第一位的'问过'不替第二位关掉）", async () => {
+    await localOnly("srv-e", "第二位的书");
+    markSeen(["srv-e"]);
+    const confirmSpy = vi.fn<(msg?: string) => boolean>(() => false);
+
+    vi.stubGlobal("confirm", confirmSpy);
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    serve([]);
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+
+    localStorage.setItem("sync-username", "另一位");
+    markSeen(["srv-e"]);          // 第二位自己的账里也有它（同一个 novelId）
+    serve([]);
+    await act(async () => { await result.current.syncJoinedNovels({ bootTrip: true }); });
+
+    expect(confirmSpy, "第一位的'问过'不许替第二位关掉（`askedMissing` 按身份记）").toHaveBeenCalledTimes(2);
+  });
+});

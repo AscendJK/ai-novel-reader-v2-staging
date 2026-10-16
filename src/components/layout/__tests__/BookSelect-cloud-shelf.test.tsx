@@ -30,7 +30,7 @@ import { apiFetch } from "@/lib/api-client";
 import { clearPendingLeave, enqueuePendingLeave, markCloudDelivered } from "@/sync/pending-leave";
 import { createFakeCloud, fakeBook, FAKE_ACCOUNT, type FakeCloud } from "@/cloud/fake-cloud";
 import { clearProgressSchedule } from "@/cloud/progress";
-import { CLOUD_ERROR_TEXT, CLOUD_NOTES_KIND, CLOUD_PREFERENCES_KIND, CLOUD_PREFS_KEY } from "@/cloud/client";
+import { CLOUD_ERROR_TEXT, CLOUD_NOTES_KIND } from "@/cloud/client";
 import { CLOUD_SHELF_KINDS } from "@/cloud/reconcile";
 import type { NovelMeta } from "@/parsers/types";
 
@@ -293,11 +293,11 @@ describe("三态分得开（§19-D-3）", () => {
     // 三期＝地图／图谱那一叠再 +2 → **5 枚**。这一条换锚之前先红过一次是真的：
     // 产品接上那两发的同一刻，还写着三枚的这一条报的是 `expected ['graphs','maps','notes','progress','summaries'] to deeply equal ['notes','progress','summaries']`
     // ——它数的是"哪几类各打了这一发"，所以某一类没打与某一类白打第二遍都当场露（坑 135 同一族）
-    // 期末＝偏好那一格再 +1 → **6 枚**（同一颗按钮、每一类恰好一发）。这一条是**跟着产品新写那一发同批**改的，
-    // 不是补作业：那一发在真云上是公网一发，多打与漏打都判得到（同 10-11 那批「运营面表头钉十列」的教训反过来用）
+    // 期末＝偏好那一格**曾经再 +1 → 6 枚**，2026-10-15 制作人拍「乙」＝口味不上云 ⇒ 那一发连人带格一起撤了，
+    // 这一条因此收回到 **5 枚**（撤的时候改的是这条判据本身，不是给它打补丁）。
     const kindOf = (u: { url: string }) => (u.url.match(/kind=eq\.(\w+)/) ?? [])[1] ?? "?";
     const byKind = dataCalls().filter((c) => c.method === "GET").map((c) => kindOf(c)).sort();
-    expect(byKind).toEqual(["graphs", "maps", "notes", "preferences", "progress", "summaries"]);
+    expect(byKind).toEqual(["graphs", "maps", "notes", "progress", "summaries"]);
   });
 
   /**
@@ -324,6 +324,21 @@ describe("三态分得开（§19-D-3）", () => {
     expect(notice).toContain("云端进度没取回来");
     expect(notice).toContain("读不出自己的书架");
     expect(notice).not.toContain("云端回了一个没认出来的错");
+  });
+
+  /**
+   * F2（2026-10-15 夜清点时量到、制作人当场拍「不改行为、把话说清楚」）：云端那五格是
+   * **"改动即推、要用才拉"**——另一台改的内容不会在 30 秒那趟同步里自动到这台，
+   * 只有①开机／登录那一趟 ②这趟真搬了书 ③手点「读取云端书库」三种时机。
+   * 两台都连同一个后端时不受影响（后端那条腿 30 秒就把六张表带过来了）；卡的是只用云端那种用法。
+   */
+  it("F2 那句实话要在云端那一段里：别的设备改的，要读取一次才到这台", async () => {
+    cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
+    const { container } = render(<BookSelect />);
+    await settle(2);
+
+    const 云端段 = container.querySelector("[data-cloud-state]")?.textContent ?? "";
+    expect(云端段, "这一句不在＝用户会以为同步坏了").toContain("别的设备改的");
   });
 
   it("库里有书：书名、作者、章数都摆出来", async () => {
@@ -638,12 +653,11 @@ describe("『取回』只是一只读手：一个字都不往云上写（㊁）"
   const mine = () => fake.dataRows().filter((r) => r.owner_id === FAKE_ACCOUNT.sub);
   const noticeOf = (c: HTMLElement) => c.querySelector("[data-cloud-notice]")?.textContent ?? "";
 
-  /** 摆好"云上这一本名下五格齐全，外加一格别人的、一格口味"，并把书架扫出来 */
+  /** 摆好"云上这一本名下五格齐全，外加一格别人的"，并把书架扫出来 */
   async function renderWithCloudCells() {
     for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: "h1", json: { items: [] } });
     fake.putData({ kind: CLOUD_NOTES_KIND, key: "别的书", json: { items: [] } });
     fake.putData({ kind: CLOUD_NOTES_KIND, key: "h1", json: { items: [] }, owner_id: OTHER_SUB });
-    fake.putData({ kind: CLOUD_PREFERENCES_KIND, key: CLOUD_PREFS_KEY, json: { v: 1 } });
     vi.mocked(loadAllNovelMeta).mockResolvedValue([]);
     cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
     await mintSession();
@@ -669,7 +683,6 @@ describe("『取回』只是一只读手：一个字都不往云上写（㊁）"
     expect(deletes()).toHaveLength(0);
     expect(mine().filter((r) => r.key === "h1"), "没删过的那本凭什么被摘").toHaveLength(CLOUD_SHELF_KINDS.length);
     expect(fake.dataRows().some((r) => r.kind === CLOUD_NOTES_KIND && r.owner_id === OTHER_SUB), "㊀-D：别人名下那一格不许被带走").toBe(true);
-    expect(fake.dataRows().some((r) => r.kind === CLOUD_PREFERENCES_KIND), "口味那一格不属于任何一本书").toBe(true);
     expect(fake.dataRows().some((r) => r.key === "别的书"), "取回这一本，不许把另一本也带走").toBe(true);
   });
 
@@ -781,7 +794,6 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
   it("开着云、这本有指纹 ⇒ 云上那一枚指纹那五格一行不剩，别的格照旧，回执当场报格数", async () => {
     for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: H, json: { items: [] } });
     fake.putData({ kind: CLOUD_NOTES_KIND, key: "别的书", json: { items: [] } });
-    fake.putData({ kind: CLOUD_PREFERENCES_KIND, key: CLOUD_PREFS_KEY, json: { v: 1 } });
     const container = await shelfWithBook({ enabled: true, hash: H });
     vi.spyOn(window, "confirm").mockReturnValue(true);
 
@@ -794,7 +806,6 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
     expect(markCloudDelivered).toHaveBeenCalledWith(["local-1"]);
     expect(fake.dataRows().some((r) => r.key === H), "摘完这一本名下要一行不剩").toBe(false);
     expect(fake.dataRows().some((r) => r.key === "别的书"), "只点这一本，不许把另一本带走").toBe(true);
-    expect(fake.dataRows().some((r) => r.kind === CLOUD_PREFERENCES_KIND), "口味那一格不属于任何一本书").toBe(true);
     expect(deletes().every((c) => c.path.includes("/rest/v1/cloud_data"))).toBe(true);
     expect(deletes().every((c) => c.hasSession)).toBe(true);
     await waitFor(() => expect(noticeOf(container)).toContain("摘掉 5 格"));
@@ -1052,7 +1063,9 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
 
     await waitFor(() => expect(hashStore.get(NOHASH)?.contentHash).toBe(PICK_HASH));
     expect(dataWrites(), "没有会话就不该有一发写").toHaveLength(0);
-    expect(noticeOf(c)).toContain("没登录");
+    // 回执是这一串的**最后一格**（前面还有后端那一发与云端那几发），要等它出
+    // ——等"指纹落本机"那一步只说明链条开头跑完了（这一条与下一条原先都是查得太急，全量跑时偶发红）
+    await waitFor(() => expect(noticeOf(c)).toContain("没登录"));
     expect(noticeOf(c)).not.toContain("已上云");
   });
 
@@ -1063,7 +1076,7 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     pickFile(c, PICK_NAME, PICK_BODY);
 
     await waitFor(() => expect(hashStore.get(NOHASH)?.contentHash).toBe(PICK_HASH));
-    expect(noticeOf(c)).toContain("还没有阅读进度");
+    await waitFor(() => expect(noticeOf(c)).toContain("还没有阅读进度"));
     expect(noticeOf(c)).not.toContain("已上云");
     expect(dataWrites()).toHaveLength(0);
   });

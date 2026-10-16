@@ -28,7 +28,7 @@ import { setNovelContentHash } from "@/db/repositories";
 import { apiFetch } from "@/lib/api-client";
 import { sha256Hex } from "@/cloud/content-hash";
 import { loadCloudConfig } from "@/cloud/auth";
-import { CLOUD_NOTES_KIND, CLOUD_SUMMARIES_KIND, CLOUD_MAPS_KIND, CLOUD_GRAPHS_KIND, type CloudConfig } from "@/cloud/client";
+import { CLOUD_ERROR_TEXT, CLOUD_NOTES_KIND, CLOUD_SUMMARIES_KIND, CLOUD_MAPS_KIND, CLOUD_GRAPHS_KIND, type CloudConfig } from "@/cloud/client";
 import { pushNovelProgress, progressPushText } from "@/cloud/progress";
 import { pushNovelCell, CLOUD_CELL_LABEL, type CloudCellKind } from "@/cloud/cell";
 import { pushNovelStack, CLOUD_STACK_LABEL, type CloudStackKind } from "@/cloud/stack";
@@ -49,11 +49,20 @@ const isIOS =
   { kind: CLOUD_GRAPHS_KIND, label: CLOUD_STACK_LABEL.graphs, push: (id) => pushNovelStack(id, CLOUD_GRAPHS_KIND) },
 ];
 
-export function HashBackfill({ novels, onAttached }: {
-  /** 本机那份书架列表（与书架那一栏读的是同一份，别在这里自己再读一遍——两处各读一次就会漂） */
+export function HashBackfill({ novels, onAttached, cloudCatalogue }: {
+  /** 本机那份书架列表（与书架那一栏读的是同一份，别在这里自己再读一次——两处各读一次就会漂） */
   novels: NovelMeta[];
   /** 补完之后告诉父组件"这一行的 `contentHash` 变了"，让它自己那份 state 跟上 */
   onAttached?: (novelId: string, hash: string) => void;
+  /**
+   * H7 云那半（2026-10-15 夜制作人拍「可以扩」）：**云上目录里有的那几枚指纹**。
+   * 只有它给出来时第二类名单（本机有指纹、云上却没这一份）才成立——书架那一栏在
+   * 「读取云端书库」之后把它递进来（`cloudBooks` 的 `content_hash`）；设置页那只工具不给
+   * ⇒ 那一类不在设置页出现（那边没有云目录可读，凭空说"云上缺"就是编）。
+   * 为什么需要这一类：云上那份**原文**只有"导入那一刻"与这一只手能送，而删过之后
+   * 重新导入同一份字节会认亲、压根不再上传 ⇒ 不扩这一格，云上那份就永远补不回来。
+   */
+  cloudCatalogue?: ReadonlySet<string>;
 }) {
   const [cloudCfg, setCloudCfg] = useState<CloudConfig | null>(null);
   const [hashingId, setHashingId] = useState<string | null>(null);
@@ -69,6 +78,14 @@ export function HashBackfill({ novels, onAttached }: {
   }, []);
 
   const noHashNovels = novels.filter((n) => !n.contentHash);
+
+  /**
+   * 第二类：**本机有指纹、云上目录里却没有这一份**（被管理页删过、或换过一朵云）。
+   * 只在调用方把云目录递进来时成立（见 `cloudCatalogue` 的注释）。
+   */
+  const cloudMissingNovels = cloudCfg?.enabled === true && cloudCatalogue
+    ? novels.filter((n) => !!n.contentHash && !cloudCatalogue.has(n.contentHash))
+    : [];
 
   const startAttachHash = useCallback((novelId: string) => {
     hashTargetRef.current = novelId;
@@ -97,12 +114,20 @@ export function HashBackfill({ novels, onAttached }: {
     setHashingId(novelId);
     try {
       const hash = await sha256Hex(new Uint8Array(await file.arrayBuffer()));
+      // H7 云那半：这本**已经有指纹**（第二类名单）⇒ 这是"把云上缺的那一份原文补回来"，不是补指纹。
+      // 硬前提：这只文件算出来的指纹必须与书架上那本**逐字符相同**——不同就是另一本书，
+      // 拿它去推等于把别人的字节挂在这本的目录行上（那一发覆写下去回不来：别人读的也是同一枚哈希）。
+      const reuploadingCloudCopy = !!novel.contentHash;
+      if (reuploadingCloudCopy && hash !== novel.contentHash) {
+        setHashNotice(`这只文件算出来的指纹与《${novel.title}》在书架上的那一枚不一样——它会是**另一本书**，所以这一格一个字都没动。（要补的是当初导入的那份原文件。）`);
+        return;
+      }
       // 只写那一格（`setNovelContentHash` 只碰 `contentHash`）。回 false＝这台机器里没有那一行
-      if (!(await setNovelContentHash(novelId, hash))) {
+      if (!reuploadingCloudCopy && !(await setNovelContentHash(novelId, hash))) {
         setHashNotice(`《${novel.title}》的指纹没落住：这台机器里找不到那一本（刷新书架再看一次）`);
         return;
       }
-      onAttached?.(novelId, hash);
+      if (!reuploadingCloudCopy) onAttached?.(novelId, hash);
       const parts: string[] = [];
 
       // 后端那一格：这一发补的是**别的设备**按内容认出这本的凭据（客户端只补得动自己那一行）。
@@ -110,7 +135,15 @@ export function HashBackfill({ novels, onAttached }: {
       const backendNote = await patchBackendHash(novelId, hash);
 
       if (cloudOn) {
-        parts.push(progressPushText(novel.title, await pushNovelProgress(novelId)));
+        const prog = await pushNovelProgress(novelId);
+        if (reuploadingCloudCopy) {
+          // 这一支**不是**"补指纹"（它本来就有）：进度那一句按它自己的话说，别借用`progressPushText`
+          // 那句以"指纹已补上"开头的文案（判据②当场抓到过这句假话）。
+          if (prog.status === "pushed") parts.push("进度那一格也顺手推了一发");
+          else if (prog.status === "failed") parts.push(`进度那一格没送上去：${CLOUD_ERROR_TEXT[prog.reason] ?? "云端回了一个没认出来的错"}`);
+        } else {
+          parts.push(progressPushText(novel.title, prog));
+        }
         // 便宜件：那五格是"数据一变动才发一发"，补完指纹只是把门打开，旧内容不会自己上去。
         // 本机没有那一类时回 `skipped:empty`（零发），所以只有真推上去的才点名。
         const pushed: string[] = [];
@@ -131,11 +164,14 @@ export function HashBackfill({ novels, onAttached }: {
           bytes: file,
         }), novel.title);
         if (uploadLine) parts.push(uploadLine);
+      } else if (reuploadingCloudCopy) {
+        parts.push(`《${novel.title}》云上缺的那一份没补：云端开关是关的`);
       } else {
         parts.push(`《${novel.title}》的指纹已补上`);
       }
 
       if (backendNote) parts.push(backendNote);
+      if (reuploadingCloudCopy && cloudOn) parts.push(`《${novel.title}》云上缺的那一份（目录行与原文）补上了`);
       setHashNotice(parts.join("；"));
     } catch (e) {
       setHashNotice(`《${novel.title}》的指纹没算出来：${e instanceof Error ? e.message : "读那只文件失败"}`);
@@ -144,7 +180,7 @@ export function HashBackfill({ novels, onAttached }: {
     }
   }, [cloudCfg, novels, onAttached]);
 
-  if (noHashNovels.length === 0 && !hashNotice) return null;
+  if (noHashNovels.length === 0 && cloudMissingNovels.length === 0 && !hashNotice) return null;
 
   return (
     <div className="space-y-1.5">
@@ -170,6 +206,31 @@ export function HashBackfill({ novels, onAttached }: {
                 disabled={hashingId !== null}
               >
                 {hashingId === n.id ? (cloudCfg?.enabled === true ? "算指纹／上传中…" : "算指纹中…") : "指认原文件"}
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+      {cloudMissingNovels.length > 0 && (
+        <div className="space-y-1.5 rounded border border-dashed p-3" data-hash-cloud-missing-list>
+          <p className="text-xs text-muted-foreground">
+            有 {cloudMissingNovels.length} 本**本机有、云上却没有这一份**（被管理页删过，或换过一朵云）。
+            云上那份原文只有导入那一刻送得上去，所以要请你把当初那只原文件再指认一次——指纹必须与书架上那枚相同，
+            否则它会认成另一本（不一致时这一个字都不动）。
+          </p>
+          {cloudMissingNovels.map((n) => (
+            <div key={n.id} className="flex items-center justify-between gap-2" data-hash-cloud-missing={n.id}>
+              <p className="text-xs truncate min-w-0">
+                《{n.title}》<span className="text-muted-foreground">（{n.fileName}）</span>
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                data-hash-cloud-pick={n.id}
+                onClick={() => startAttachHash(n.id)}
+                disabled={hashingId !== null}
+              >
+                {hashingId === n.id ? "补云上那一份中…" : "指认原文件"}
               </Button>
             </div>
           ))}
@@ -209,10 +270,10 @@ async function patchBackendHash(novelId: string, contentHash: string): Promise<s
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ contentHash }),
     });
-    if (!res.ok) return `后端那一格没补上（HTTP ${res.status}）——下次上传这本时会自己再补一次`;
+    if (!res.ok) return `后端那一格没补上（HTTP ${res.status}）——下次同步会自己再补一次`;
     const body = await res.json() as { changed?: boolean };
     return body.changed === false ? "后端那一格已经有一枚指纹了，没改写" : null;
   } catch (e) {
-    return `后端那一格没补上（${e instanceof Error ? e.message : "连不上后端"}）——下次上传这本时会自己再补一次`;
+    return `后端那一格没补上（${e instanceof Error ? e.message : "连不上后端"}）——下次同步会自己再补一次`;
   }
 }
