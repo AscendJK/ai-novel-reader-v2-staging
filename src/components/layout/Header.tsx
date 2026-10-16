@@ -1,9 +1,12 @@
 import { useState, memo } from "react";
-import { ArrowLeft, Book, Settings, Moon, Sun, LogOut, User, StickyNote, WifiOff, Wifi, Loader2 } from "lucide-react";
+import { ArrowLeft, Book, Cloud, CloudOff, Settings, Moon, Sun, LogOut, User, StickyNote, WifiOff, Wifi, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useUIStore } from "@/stores/ui-store";
 import { useRAGStore } from "@/stores/rag-store";
 import { syncClient } from "@/sync/sync-client";
+import { saveCloudConfig } from "@/cloud/auth";
+import { CLOUD_ERROR_TEXT } from "@/cloud/client";
+import { clockText, useCloudStatusStore } from "@/cloud/status";
 
 interface HeaderProps {
   inBook: boolean;
@@ -13,32 +16,92 @@ interface HeaderProps {
   onNotes: () => void;
 }
 
+/** 一条腿的一格：颜色＋图标＋文案（顶栏只放图标与短文案，面板里说全） */
+type Tone = "ok" | "paused" | "bad" | "idle";
+const TONE_CLASS: Record<Tone, string> = {
+  ok: "text-green-500",
+  paused: "text-blue-500",
+  bad: "text-amber-500",
+  idle: "text-muted-foreground",
+};
+
+interface LegView {
+  tone: Tone;
+  label: string;
+  /** 面板里那一行细说（后端/云各一句） */
+  detail: string;
+  /** 这一格此刻能不能被"暂停/恢复"那一类动作碰到 */
+  actionable: boolean;
+}
+
 export const Header = memo(function Header({ inBook, bookTitle, onBack, onSettings, onNotes }: HeaderProps) {
   const theme = useUIStore((s) => s.theme);
   const toggleTheme = useUIStore((s) => s.toggleTheme);
   const offlineMode = useUIStore((s) => s.offlineMode);
   const setOfflineMode = useUIStore((s) => s.setOfflineMode);
+  const cloud = useCloudStatusStore();
   const username = syncClient.user || localStorage.getItem("sync-username");
   const [showUser, setShowUser] = useState(false);
-  const [showOfflineTip, setShowOfflineTip] = useState(false);
+  const [showPanel, setShowPanel] = useState(false);
 
-  // 判断是否为手动离线（非自动离线）
+  /*
+    两条腿各自的读数（2026-10-16 制作人拍：顶栏要把云端也算进来）。
+    **语义没变**：离线模式仍然只管后端那条腿，云端只认它自己的开关——这里多出来的是**显示**，
+    以及面板里那两枚各自的动作（含"连云端一起停"这一个组合动作）。
+  */
   const isManualOffline = offlineMode && !syncClient.isAutoOffline;
 
-  const handleToggleOffline = () => {
+  const backend: LegView = !username
+    ? { tone: "idle", label: "未登录", detail: "这台还没登录，后端同步没跑。登录之后这台才会与服务器对账。", actionable: false }
+    : isManualOffline
+      ? { tone: "paused", label: "后端已暂停", detail: "你自己关的：后端同步已停，阅读／笔记／AI 直连照常。", actionable: true }
+      : offlineMode
+        ? { tone: "bad", label: "后端离线", detail: "服务器不可达（自动切的离线）：等它回来自动恢复，也可以手动切回在线。", actionable: true }
+        : { tone: "ok", label: "后端在线", detail: "与后端服务器在同步（15 秒一次心跳）。", actionable: true };
+
+  const cloudLeg: LegView = (() => {
+    if (cloud.gate === "off") return { tone: "idle", label: "云端未开", detail: "云端书库这个开关没开：进度／笔记／摘要／地图／图谱只在本机。要开就到设置里打开。", actionable: false };
+    if (cloud.gate === "signed_out") return { tone: "idle", label: "云端未登录", detail: "开关开着、但没登录云账号：那五格只在本机；登录之后才会上去。", actionable: false };
+    if (cloud.gate === "loading") return { tone: "idle", label: "云端待命", detail: "还没探过（开机会先探一发）。", actionable: false };
+    if (cloud.leg === "degraded") {
+      const why = cloud.reason ? CLOUD_ERROR_TEXT[cloud.reason] : "云端回了一个没认出来的错";
+      return { tone: "bad", label: "云端故障", detail: `云端这一格现在不通：${why}`, actionable: true };
+    }
+    if (cloud.leg === "online") {
+      const pending = cloud.pending > 0 ? `；还有 ${cloud.pending} 处改动没上去` : "";
+      return { tone: "ok", label: "云端在线", detail: `最近一次探通：${clockText(cloud.lastOkAt) || "开机后第一次"}${pending}。`, actionable: true };
+    }
+    return { tone: "idle", label: "云端待命", detail: "还在等第一次探测的结果。", actionable: false };
+  })();
+
+  /** 面板里做完一件事就把它收起来：那层 `fixed inset-0` 遮罩开着时，底下的书架是点不到的 */
+  const closePanel = () => setShowPanel(false);
+
+  const handleToggleBackend = () => {
+    closePanel();
     if (offlineMode) {
       // 切换回在线模式 — 重置自动离线状态
       syncClient.resetAutoOffline();
       setOfflineMode(false);
-      setShowOfflineTip(false);
       // 触发同步
       if (syncClient.isLoggedIn) {
         syncClient.pushNow();
       }
     } else {
-      // 切换到离线模式
       setOfflineMode(true);
     }
+  };
+
+  /** 把云端那条腿停掉（＝关掉「启用云端书库」这个总开关；地址与钥匙留着，下次开还是这套） */
+  const stopCloud = async () => {
+    closePanel();
+    await saveCloudConfig({ enabled: false });
+  };
+
+  /** 「连云端一起停」：后端也置停 ＋ 云也停（两枚开关各自的语义不变，这只是把它们一起按了） */
+  const stopBoth = async () => {
+    if (!offlineMode) setOfflineMode(true);
+    await stopCloud();
   };
 
   const handleLogout = async () => {
@@ -47,6 +110,8 @@ export const Header = memo(function Header({ inBook, bookTitle, onBack, onSettin
     syncClient.logout();
     window.location.reload();
   };
+
+  const panelTitle = `后端：${backend.label} · 云端：${cloudLeg.label} - 点击查看详情`;
 
   return (
     <header className="border-b bg-card px-4 py-2.5 flex items-center justify-between shrink-0 safe-area-top">
@@ -70,80 +135,92 @@ export const Header = memo(function Header({ inBook, bookTitle, onBack, onSettin
       </div>
 
       <div className="flex items-center gap-2 md:gap-3">
-        {/* 离线模式标识 */}
-        {offlineMode && (
-          <div className="relative">
-            <button
-              className={`text-xs flex items-center gap-1 px-1.5 py-0.5 rounded mr-1 transition-colors ${
-                isManualOffline
-                  ? "text-blue-500 bg-blue-500/10 hover:bg-blue-500/20"
-                  : "text-amber-500 bg-amber-500/10 hover:bg-amber-500/20"
-              }`}
-              onClick={() => setShowOfflineTip((v) => !v)}
-              title={isManualOffline ? "手动离线模式 - 点击查看详情" : "自动离线模式 - 点击查看详情"}
-            >
-              {isManualOffline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-              <span className="hidden md:inline">
-                {isManualOffline ? "手动离线" : "离线"}
-              </span>
-            </button>
+        {/*
+          两条腿那一枚（2026-10-16 制作人拍）。**它不再"点一下就进离线"**：点击只开面板，
+          动作都写在面板里（各自暂停／连云端一起停／恢复）——一次误点不再把同步关掉。
+        */}
+        <div className="relative">
+          <button
+            className="text-xs flex items-center gap-1.5 px-1.5 py-0.5 rounded mr-1 transition-colors bg-muted/60 hover:bg-muted"
+            onClick={() => setShowPanel((v) => !v)}
+            title={panelTitle}
+            aria-label={panelTitle}
+          >
+            <span data-leg="backend" className={`flex items-center gap-0.5 ${TONE_CLASS[backend.tone]}`}>
+              {backend.tone === "ok" ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+              <span className="hidden md:inline">{backend.label}</span>
+            </span>
+            <span className="text-muted-foreground/50 hidden md:inline">·</span>
+            <span data-leg="cloud" className={`flex items-center gap-0.5 ${TONE_CLASS[cloudLeg.tone]}`}>
+              {cloudLeg.tone === "ok" ? <Cloud className="h-3 w-3" /> : <CloudOff className="h-3 w-3" />}
+              <span className="hidden md:inline">{cloudLeg.label}</span>
+            </span>
+          </button>
 
-            {/* 离线模式详情弹窗 */}
-            {showOfflineTip && (
-              <>
-                <div className="fixed inset-0 z-40" onClick={() => setShowOfflineTip(false)} />
-                <div className="fixed inset-x-4 top-16 sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-1.5 z-50 bg-popover border rounded-md shadow-md p-3 text-xs sm:whitespace-nowrap">
-                  <div className="space-y-2">
-                    <p className="font-medium">
-                      {isManualOffline ? "手动离线模式" : "自动离线模式"}
+          {showPanel && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setShowPanel(false)} />
+              <div
+                className="fixed inset-x-4 top-16 sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-1.5 z-50 bg-popover border rounded-md shadow-md p-3 text-xs sm:w-[22rem]"
+                data-legs-panel
+              >
+                <div className="space-y-3">
+                  {/* 后端那一行 */}
+                  <div className="space-y-1">
+                    <p className="font-medium flex items-center gap-1">
+                      <span className={TONE_CLASS[backend.tone]}>
+                        {backend.tone === "ok" ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+                      </span>
+                      后端服务器：{backend.label}
                     </p>
-                    <p className="text-muted-foreground">
-                      {isManualOffline
-                        ? "您手动开启了离线模式，服务器同步已暂停。"
-                        : "服务器不可达，已自动切换到离线模式。"}
-                    </p>
-                    <p className="text-muted-foreground">
-                      离线模式下：阅读、笔记、AI 分析（直连 API）可用。
-                    </p>
-                    {/* 这两句是同一件事的两半：这一项关的是后端那一条腿，云端书库只认它自己的开关。 */}
-                    <p className="text-muted-foreground">
-                      这一项只管后端服务器。云端书库是另一条腿：开着就照旧上传与取回，要停云请到设置里关掉「启用云端书库」。
-                    </p>
-                    {!isManualOffline && (
-                      <p className="text-muted-foreground/70">
-                        服务器重启后所有设备需重新认证，在线恢复时同账号的其他设备可能被踢下线。
-                      </p>
+                    <p className="text-muted-foreground">{backend.detail}</p>
+                    {backend.actionable && (
+                      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={handleToggleBackend}>
+                        {offlineMode ? "恢复后端同步" : "暂停后端同步"}
+                      </Button>
                     )}
+                  </div>
+
+                  {/* 云那一行 */}
+                  <div className="space-y-1 border-t pt-2">
+                    <p className="font-medium flex items-center gap-1">
+                      <span className={TONE_CLASS[cloudLeg.tone]}>
+                        {cloudLeg.tone === "ok" ? <Cloud className="h-3 w-3" /> : <CloudOff className="h-3 w-3" />}
+                      </span>
+                      云端书库：{cloudLeg.label}
+                    </p>
+                    <p className="text-muted-foreground">{cloudLeg.detail}</p>
+                    {cloudLeg.actionable && (
+                      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => void stopCloud()} data-stop-cloud>
+                        暂停云端上传与取回
+                      </Button>
+                    )}
+                  </div>
+
+                  {/* 这两句是这一整块的口径（离线模式只管后端那一条腿，云是另一条） */}
+                  <p className="text-muted-foreground border-t pt-2">
+                    这是两条腿：「暂停后端同步」只管后端服务器；云端书库是另一条腿，要停它得关掉「启用云端书库」这个开关。
+                  </p>
+
+                  {offlineMode && cloud.gate !== "off" && cloud.gate !== "signed_out" && (
                     <Button
                       size="sm"
                       className="w-full h-7 text-xs"
-                      onClick={handleToggleOffline}
+                      data-stop-both
+                      onClick={() => void stopBoth()}
                     >
-                      <Wifi className="h-3 w-3 mr-1" />
-                      切换回在线
+                      <CloudOff className="h-3 w-3 mr-1" />
+                      连云端一起停
                     </Button>
-                  </div>
+                  )}
                 </div>
-              </>
-            )}
-          </div>
-        )}
+              </div>
+            </>
+          )}
+        </div>
 
         {/* 模型下载状态 */}
         <ModelDownloadIndicator />
-
-        {/* 在线状态（可点击切换到离线） */}
-        {!offlineMode && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="min-h-[44px] min-w-[44px] p-1 md:h-8 md:w-8 md:p-0 text-green-500"
-            onClick={handleToggleOffline}
-            title="在线 - 点击切换到离线模式"
-          >
-            <Wifi className="h-4 w-4" />
-          </Button>
-        )}
 
         {/* Username + logout */}
         {username && (

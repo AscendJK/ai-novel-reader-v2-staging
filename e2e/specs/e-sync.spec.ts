@@ -2,6 +2,8 @@ import { test, expect, type Page } from "@playwright/test";
 import { stubBackend, idleTtsStatus, type Backend, type StubTable } from "../fixtures/backend";
 import { sel, openApp, expectUnblocked } from "../pages/app";
 import { importFiles, miniNovel, shelfCard, txtFile, openBook, navChapter, backToShelf } from "../pages/shelf";
+import { stubCloud, cloudBaseUrl, CLOUD_ACCOUNT } from "../fixtures/cloud";
+import { enableCloudFromUi, leaveSettings, loginThroughUi } from "../pages/settings";
 
 /**
  * E 组：同步与登录遮罩。这一组盯的是"客户端拿到服务器响应之后做了什么"——
@@ -160,7 +162,9 @@ test("E6 心跳连续失败三次：自动进离线，标记是「自动」而�
   }));
 
   let beats = 0;
-  const badge = page.getByTitle("自动离线模式 - 点击查看详情");
+  // 2026-10-16：顶栏那枚现在是**常驻的两个格**（后端／云）⇒ 判"后端那格此刻说的是哪一句"，
+  // 而不是"徽章在不在"（它一直都在）
+  const backendCell = page.locator('[data-leg="backend"]');
   const offlineToast = page.getByText("服务器不可达，已自动切换到离线模式。阅读和笔记仍可用。");
   // 再注册一层带计数的桩：把"两次还不够自动离线"钉在真实失败次数上，而不是墙上时间上
   await stubBackend(page, baseTable({
@@ -171,12 +175,11 @@ test("E6 心跳连续失败三次：自动进离线，标记是「自动」而�
   }));
 
   expect(await advanceUntil(page, () => beats >= 1)).toBe(true);
-  await expect(badge).toHaveCount(0);
+  await expect(backendCell).toHaveText(/后端在线/);
   expect(await advanceUntil(page, () => beats >= 2)).toBe(true);
-  await expect(badge).toHaveCount(0);
+  await expect(backendCell).toHaveText(/后端在线/);
   expect(await advanceUntil(page, () => beats >= 3), "三次失败才该自动离线").toBe(true);
-  await expect(badge).toBeVisible();
-  await expect(badge).toHaveText("离线");
+  await expect(backendCell).toHaveText(/后端离线/);
   await expect(offlineToast).toBeVisible();
   // 判"能继续读"不能只看元素在不在：遮罩挡住了才算真断了
   await expectUnblocked(sel.folderImportButton(page));
@@ -192,13 +195,12 @@ test("E7 服务器恢复：自动退出离线，并立刻补一次同步", async
   }));
 
   expect(await advanceUntil(page, () => heartbeats >= 3), "要先真的失败三次").toBe(true);
-  await expect(page.getByTitle("自动离线模式 - 点击查看详情")).toBeVisible();
+  await expect(page.locator('[data-leg="backend"]')).toHaveText(/后端离线/);
 
   const pushesBefore = backend.count("POST", "/api/sync/push");
   expect(await advanceUntil(page, () => heartbeats >= 4), "第四次心跳该恢复").toBe(true);
 
-  await expect(page.getByTitle("在线 - 点击切换到离线模式")).toBeVisible();
-  await expect(page.getByTitle("自动离线模式 - 点击查看详情")).toHaveCount(0);
+  await expect(page.locator('[data-leg="backend"]')).toHaveText(/后端在线/);
   await expect(page.getByText("已重新连接到服务器。")).toBeVisible();
   // 实测口径（与原计划不同）：恢复那一刻**不立刻补推**——doHeartbeat 的恢复分支只
   // 关掉离线并广播 sync-reconnected（sync-client.ts:686-693），推送要等下一轮
@@ -238,7 +240,7 @@ test("E4 自动离线期间读到的章节，恢复之后会随 push 补上去�
   await openBook(page, "离线进度");
 
   expect(await advanceUntil(page, () => beats >= 3), "先靠三次心跳失败进自动离线").toBe(true);
-  await expect(page.getByTitle("自动离线模式 - 点击查看详情")).toBeVisible();
+  await expect(page.locator('[data-leg="backend"]')).toHaveText(/后端离线/);
 
   // 离线期间的变更：读到第三章
   await navChapter(page, 2).click();
@@ -387,4 +389,38 @@ test("E9 两个标签页同一个用户：A 页删掉的书必须从 B 页书架
   // 再钉一次：`toHaveCount(0)` 看到一次成立就通过，抓不住"消失之后又长回来"（E8 踩过）
   await second.waitForTimeout(1_500);
   await expect(shelfCard(second, "会被删掉的书")).toHaveCount(0);
+});
+
+/**
+ * E10：**顶栏那枚现在有两条腿**（2026-10-16 制作人拍：把云端也算进来）。
+ *
+ * 真浏览器里要证的那一件：云那一条腿坏了的时候，**后端那格不许跟着变红**（也不许反过来）。
+ * 这里用"假云拒绝读"（401 `permission denied`＝授权没配 ⇒ 语义类，**一次就翻牌**）——
+ * 而"网络抖动"那一类要连着 2 次、间隔 3 分钟，不适合放进这一档。
+ * 触发探测走的是**产品自己的那条路**：`visibilitychange`（切回前台补一发），不另开测试后门。
+ */
+test("E10 云那条腿坏了（假云 401）⇒ 顶栏云那格变琥珀、后端那格仍绿", async ({ page }) => {
+  test.setTimeout(120_000);
+  const cloud = await stubCloud(page, { books: [] });
+  await signInOnline(page, baseTable());
+  // 云那一段：开关＋地址＋钥匙＋登录（与 B 组共用 `pages/settings` 里那两只手）
+  await enableCloudFromUi(page, cloudBaseUrl(page), cloud.cloud.key);
+  await loginThroughUi(page, CLOUD_ACCOUNT.email, CLOUD_ACCOUNT.password);
+  await leaveSettings(page);
+
+  // 让"读一发"回 401 permission denied（＝云端没给这个角色授权）：这是语义类，一次就翻牌
+  await page.route("**/cloud/rest/v1/cloud_books*", (r) =>
+    r.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ code: "42501", message: "permission denied for table cloud_books" }) }));
+
+  // 用产品自己那条路叫它探一发：切回前台会补发一次（`useCloudStatusProbe` 的 visibilitychange）
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+
+  const cloudCell = page.locator('[data-leg="cloud"]');
+  await expect(cloudCell, "云那格该翻成故障").toContainText("云端故障", { timeout: 20_000 });
+  await expect(cloudCell).toHaveClass(/text-amber-500/);
+  // 两条腿各画各的：后端那格不许被云连坐
+  await expect(page.locator('[data-leg="backend"]'), "后端那格仍是在线（15 秒心跳好着）").toHaveClass(/text-green-500/);
+  // 点开面板能看见原因原话（复用的是 CLOUD_ERROR_TEXT 那套）
+  await page.locator("button:has([data-leg=\"backend\"])").click();
+  await expect(page.locator("[data-legs-panel]")).toContainText("云端没给这个登录角色授权");
 });

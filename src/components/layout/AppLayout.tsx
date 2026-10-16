@@ -14,6 +14,7 @@ import { setupModelLoader, verifyDownloadedModels } from "@/rag/model-loader";
 import { broadcast } from "@/lib/broadcast";
 import { setCurrentNovelIdGetter } from "@/rag/rag-cache-utils";
 import { useSyncOrchestration } from "@/hooks/useSyncOrchestration";
+import { useCloudStatusProbe } from "@/cloud/useCloudStatusProbe";
 import { checkVersion } from "@/lib/check-version";
 import { getServerUrl } from "@/lib/api-client";
 import { VersionMismatchDialog } from "@/components/common/VersionMismatchDialog";
@@ -105,6 +106,10 @@ export function AppLayout() {
       } catch { /* ignore */ }
     })();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 顶栏那格"云"的读数（2026-10-16 制作人拍：顶栏要把两条腿都算进来）——3 分钟一发轻探针，
+  // 只在页面可见时发。它只写一枚显示用的 store，不参与任何同步决策。
+  useCloudStatusProbe();
 
   // ── 启动自检：嵌入模型标记校验（失同步修复）+ 软删除记录定期 GC ──
   useEffect(() => {

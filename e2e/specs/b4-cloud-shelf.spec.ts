@@ -96,7 +96,13 @@ async function 等到<T>(读: () => Promise<T>, 要: T, 上限毫秒 = 30_000): 
  * 下面这几条判的是"列目录不许白打第二遍"，所以一律按表数——拿 `/rest/v1/` 总数判会把这一族
  * 悄悄退化成"两发都算目录"，第二遍白打的目录就再也抓不住了（改口径不许顺手把牙磨掉）。
  */
-const booksHits = (cloud: CloudStub) => cloud.hits().filter((h) => h.path.includes("/rest/v1/cloud_books"));
+/**
+ * **列目录**那一发（"点『读取云端书库』只发一发"那几条判的就是它）。
+ * 只认它自己那条查询串：顶栏那格"云"的探针也在 `cloud_books` 上读一行
+ * （`select=content_hash&limit=1`，2026-10-16 加的），按路径总数数会把它算进来——
+ * 加探针那一批这三条判据当场假红过（判据形状跟着"那一发是谁的"走，不是放宽）。
+ */
+const booksHits = (cloud: CloudStub) => cloud.hits().filter((h) => h.url.includes("order=uploaded_at.desc"));
 
 /** 走到「开了云端、填好地址与钥匙」这一步。全部通过界面点，不绕过界面直接写库。 */
 async function signInCloudAndBack(page: Page, cloud: CloudStub): Promise<void> {

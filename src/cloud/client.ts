@@ -331,6 +331,42 @@ export async function probeCloud(cfg: CloudConfig, session: CloudSession | null,
   }
 }
 
+/**
+ * 「云那条腿**现在**通不通」——顶栏那格周期探测用的一发（2026-10-16 制作人拍：顶栏要把两条腿都算进来）。
+ *
+ * 为什么**不复用 `probeCloud`**：那只列**全目录**（`select=*&order=…`）还顺手带两读，用来判"通不通"太重，
+ * 而这只探针是周期发的。这里只要一行、一列：`select=content_hash&limit=1`。
+ * **实测**（他真云，`cloud_books` 有书）：一发往返 ≈ **2.2 KB**（其中 795 字节是 JWT）⇒ 3 分钟一发时
+ * 一台设备每月几 MB，占免费档 egress（5 GB）的零头。
+ *
+ * 返回"通"或"错在哪一类"（错类就用 `classifyCloudResponse` 那套，与别处同一口径 ⇒ 面板上能照
+ * `CLOUD_ERROR_TEXT` 说人话）。
+ */
+export async function pingCloud(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  deps: { cloudFetch?: CloudFetch; timeoutMs?: number } = {},
+): Promise<{ ok: true } | { ok: false; kind: CloudErrorKind }> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) return { ok: false, kind: "no_config" };
+  try { assertSendable(cfg); } catch (e) { return { ok: false, kind: e instanceof CloudError ? e.kind : "server" }; }
+
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 10_000 } = deps;
+  let res: Response;
+  try {
+    res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_BOOKS, "select=content_hash&limit=1"), {
+      headers: cloudHeaders(cfg, session),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    // 与 `listCloudBooks` 同一口径：抛出来就是"没收到过回话" ⇒ offline（不是 server）
+    return { ok: false, kind: "offline" };
+  }
+  if (res.ok) return { ok: true };
+  const text = await res.text().catch(() => "");
+  return { ok: false, kind: classifyCloudResponse(res.status, text, !!session) };
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 写腿（P2，口径 ㉔-A／㉕-A／㉖-A／㉗-A）。这五只手是**只有** `write.ts` 会调的原语：
 // 编排（幂等、pending、配额）不放在这一层，免得"打公网的一层"里混进本机决策。

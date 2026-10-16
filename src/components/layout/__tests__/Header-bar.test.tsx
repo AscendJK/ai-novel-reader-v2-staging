@@ -19,6 +19,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useUIStore } from "@/stores/ui-store";
 import { useRAGStore } from "@/stores/rag-store";
 import { Header } from "@/components/layout/Header";
+import { useCloudStatusStore, type CloudLegStatus } from "@/cloud/status";
 
 type Props = {
   inBook: boolean;
@@ -56,6 +57,10 @@ const m = vi.hoisted(() => ({
 // 这里只判 Header 怎么用它，所以换成一只字段可改、方法可数的假对象。
 vi.mock("@/sync/sync-client", () => ({ syncClient: m.sync }));
 
+// 云那枚总开关的保存手：只判 Header 有没有「真的去关云」（`enabled: false`），落库不在这里判
+const saveCloudConfig = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("@/cloud/auth", () => ({ saveCloudConfig }));
+
 vi.mock("lucide-react", () => {
   const icon = (name: string) => (p: IconProps) => <svg data-icon={name} className={p.className} />;
   return {
@@ -69,6 +74,8 @@ vi.mock("lucide-react", () => {
     StickyNote: icon("StickyNote"),
     WifiOff: icon("WifiOff"),
     Wifi: icon("Wifi"),
+    Cloud: icon("Cloud"),
+    CloudOff: icon("CloudOff"),
     Loader2: icon("Loader2"),
   };
 });
@@ -90,14 +97,6 @@ const iconCount = (name: string) => view.container.querySelectorAll(`[data-icon=
 const btn = (name: string) => screen.getByRole("button", { name });
 /** 弹窗「点外面关掉」那层遮罩（`:94` 与 `:157` 各一枚，同一时刻只可能开着一枚） */
 const overlay = () => document.querySelector('div[class*="fixed inset-0"]') as HTMLElement;
-
-function offlineBadge() {
-  const found = Array.from(document.querySelectorAll("button")).find((b) =>
-    (b.getAttribute("title") || "").includes("离线模式 - 点击查看详情"),
-  );
-  expect(found, "离线徽章得是枚按得动的按钮").toBeTruthy();
-  return found as HTMLButtonElement;
-}
 
 /** 离线徽章的两种语义：手动离线（自己关的）与自动离线（服务器不可达） */
 function setOffline(manual: boolean) {
@@ -123,6 +122,7 @@ beforeEach(() => {
   localStorage.clear();
   useUIStore.setState({ theme: "light", offlineMode: false } as never);
   useRAGStore.setState({ currentDownload: null, downloadProgress: "" } as never);
+  useCloudStatusStore.setState({ gate: "loading", leg: "unknown", reason: null, lastOkAt: null, pending: 0, failStreak: 0 } as never);
 });
 
 afterEach(() => {
@@ -197,134 +197,185 @@ describe("主题那枚", () => {
   });
 });
 
-describe("在线/离线那一枚", () => {
-  it("在线时是一枚绿色 Wifi，点下去进离线", () => {
+/**
+ * 两条腿那一枚（2026-10-16 制作人拍：顶栏要把云端也算进来）。
+ *
+ * 换形状的地方：**它不再"点一下就进离线"**——点击只开面板，动作都在面板里（各自暂停／连云端一起停／恢复）。
+ * 后端那格的读数还是老的两套语义（手动离线／自动离线）；云那格的读数来自 `useCloudStatusStore`
+ * （探针写的，见 `src/cloud/__tests__/useCloudStatusProbe.test.tsx`）——这里只判**怎么显示**。
+ */
+const legsBadge = () => {
+  const found = Array.from(document.querySelectorAll("button")).find((b) =>
+    (b.getAttribute("title") || "").includes("点击查看详情"),
+  );
+  expect(found, "两条腿那一枚得是枚按得动的按钮").toBeTruthy();
+  return found as HTMLButtonElement;
+};
+const leg = (which: "backend" | "cloud") => {
+  const el = view.container.querySelector(`[data-leg="${which}"]`);
+  expect(el, `那一枚里得有 ${which} 那一格`).toBeTruthy();
+  return el as HTMLElement;
+};
+/** 云的读数由探针写；这里直接摆（判的是显示，不是探针） */
+function setCloud(over: Partial<CloudLegStatus>) {
+  useCloudStatusStore.setState(over as never);
+}
+const CLOUD_ON: Partial<CloudLegStatus> = { gate: "ready", leg: "online", reason: null, lastOkAt: Date.now() - 20_000, pending: 0, failStreak: 0 };
+
+describe("两条腿那一枚：后端那格", () => {
+  it("在线 ⇒ 绿 + Wifi；且**点它不再直接进离线**（改开面板）", () => {
+    m.sync.user = "甲";
+    setCloud(CLOUD_ON);
     show();
-    fireEvent.click(btn("在线 - 点击切换到离线模式"));
-    expect(useUIStore.getState().offlineMode).toBe(true);
+    expect(leg("backend").className).toContain("text-green-500");
+    expect(leg("backend").querySelector('[data-icon="Wifi"]')).toBeTruthy();
+    fireEvent.click(legsBadge());
+    expect(useUIStore.getState().offlineMode, "点一下就进离线＝一次误点把同步关掉").toBe(false);
+    expect(screen.getByText(/后端服务器：后端在线/)).toBeInTheDocument();
   });
 
-  it("进离线那一下不推送、也不重置自动离线（人都还没上线）", () => {
-    m.sync.isLoggedIn = true;
-    show();
-    fireEvent.click(btn("在线 - 点击切换到离线模式"));
-    expect(m.sync.pushNow, "切离线时推送会把还没同步的改动打在断掉的链路上").not.toHaveBeenCalled();
-    expect(m.sync.resetAutoOffline).not.toHaveBeenCalled();
-  });
-
-  it("离线时那枚绿色「在线」收起来，换成语义正确的徽章", () => {
+  it("手动暂停 ⇒ 蓝 + 「后端已暂停」；自动离线 ⇒ 琥珀 + 「后端离线」", () => {
+    m.sync.user = "甲";
+    setCloud(CLOUD_ON);
     setOffline(true);
     show();
-    expect(screen.queryByRole("button", { name: "在线 - 点击切换到离线模式" })).toBeNull();
-    expect(offlineBadge().getAttribute("title")).toBe("手动离线模式 - 点击查看详情");
-  });
+    expect(leg("backend").className).toContain("text-blue-500");
+    expect(leg("backend").textContent).toContain("后端已暂停");
+    view.unmount();
 
-  it("手动离线 = 蓝底 + Wifi 满格（是我自己关的，不是断线）", () => {
-    setOffline(true);
-    show();
-    const badge = offlineBadge();
-    expect(badge.textContent).toContain("手动离线");
-    expect(badge.className).toContain("text-blue-500");
-    expect(badge.querySelector('[data-icon="Wifi"]'), "自己关的离线不该画成断线").toBeTruthy();
-    expect(badge.querySelector('[data-icon="WifiOff"]')).toBeNull();
-  });
-
-  it("自动离线 = 琥珀底 + WifiOff + 文案只说「离线」", () => {
     setOffline(false);
     show();
-    const badge = offlineBadge();
-    expect(badge.textContent).toContain("离线");
-    expect(badge.textContent, "服务器自己断的不能写成用户手动开的").not.toContain("手动");
-    expect(badge.className).toContain("text-amber-500");
-    expect(badge.querySelector('[data-icon="WifiOff"]'), "断线就得画成断线").toBeTruthy();
-    expect(badge.querySelector('[data-icon="Wifi"]')).toBeNull();
+    expect(leg("backend").className).toContain("text-amber-500");
+    expect(leg("backend").textContent).toContain("后端离线");
+    expect(leg("backend").textContent, "服务器自己断的不能写成用户手动开的").not.toContain("手动");
   });
 
-  it("点徽章只开详情弹窗，不许假装上线", () => {
-    setOffline(false);
+  it("这台还没登录 ⇒ 灰 + 「未登录」，且面板里那枚暂停按钮不出现（没跑的东西没什么可停）", () => {
+    m.sync.user = "";
+    localStorage.clear();
+    setCloud(CLOUD_ON);
     show();
-    fireEvent.click(offlineBadge());
-    expect(useUIStore.getState().offlineMode, "自动离线点一下不该直接上线——服务器可能还没起来").toBe(true);
-    expect(m.sync.resetAutoOffline).not.toHaveBeenCalled();
-    expect(screen.getByText("自动离线模式")).toBeInTheDocument();
-  });
-
-  it("弹窗再点徽章收起来，两轮 toggle 都跟得上", () => {
-    setOffline(true);
-    show();
-    fireEvent.click(offlineBadge());
-    expect(screen.getByText("手动离线模式")).toBeInTheDocument();
-    fireEvent.click(offlineBadge());
-    expect(screen.queryByText("手动离线模式")).toBeNull();
+    expect(leg("backend").textContent).toContain("未登录");
+    fireEvent.click(legsBadge());
+    expect(screen.queryByRole("button", { name: "暂停后端同步" })).toBeNull();
   });
 });
 
-describe("离线详情弹窗与「切换回在线」", () => {
-  it("手动离线的文案不提「服务器不可达」，也不吓唬重新认证", () => {
-    setOffline(true);
+describe("两条腿那一枚：云那格（三格 + 故障）", () => {
+  it("没开 ⇒ 灰「云端未开」；开了没登录 ⇒ 「云端未登录」；探过且通 ⇒ 绿「云端在线」", () => {
+    m.sync.user = "甲";
+    setCloud({ gate: "off", leg: "unknown", reason: null, lastOkAt: null, pending: 0, failStreak: 0 });
     show();
-    fireEvent.click(offlineBadge());
-    expect(screen.getByText("您手动开启了离线模式，服务器同步已暂停。")).toBeInTheDocument();
-    expect(screen.queryByText(/重新认证/), "自己关的离线不该提示要重新登录").toBeNull();
+    expect(leg("cloud").textContent).toContain("云端未开");
+    view.unmount();
+
+    setCloud({ gate: "signed_out", leg: "unknown", reason: null, lastOkAt: null, pending: 0, failStreak: 0 });
+    show();
+    expect(leg("cloud").textContent).toContain("云端未登录");
+    view.unmount();
+
+    setCloud(CLOUD_ON);
+    show();
+    expect(leg("cloud").className).toContain("text-green-500");
+    expect(leg("cloud").textContent).toContain("云端在线");
   });
 
-  it("自动离线才说服务器不可达，并把「同账号其他设备可能被踢」讲出来", () => {
-    setOffline(false);
+  it("故障 ⇒ 琥珀，且面板里写的是**云端那句原因原话**（复用 CLOUD_ERROR_TEXT）", () => {
+    m.sync.user = "甲";
+    setCloud({ gate: "ready", leg: "degraded", reason: "grant_missing", lastOkAt: Date.now() - 60_000, pending: 0, failStreak: 2 });
     show();
-    fireEvent.click(offlineBadge());
-    expect(screen.getByText("服务器不可达，已自动切换到离线模式。")).toBeInTheDocument();
-    expect(screen.getByText(/重新认证/)).toBeInTheDocument();
+    expect(leg("cloud").className).toContain("text-amber-500");
+    expect(leg("cloud").textContent).toContain("云端故障");
+    fireEvent.click(legsBadge());
+    expect(screen.getByText(/云端这一格现在不通/)).toBeInTheDocument();
+    expect(screen.getByText(/云端没给这个登录角色授权/)).toBeInTheDocument();
   });
 
-  /**
-   * 10-11 实测：离线模式开着时云端那一条腿照发（导一本书 4 发、跳一章 2 发）——云端只认自己的开关。
-   * 手动／自动两支气泡都必须说清这一点，否则"离线"两个字会被读成"这台什么都不往外发"。
-   */
-  it.each([["手动"], ["自动"]])("%s离线的气泡里得有一句点名云端书库", (kind) => {
-    setOffline(kind === "手动");
+  it("有东西没上去时，面板里把那处数说出来（读本机账，不发请求）", () => {
+    m.sync.user = "甲";
+    setCloud({ ...CLOUD_ON, pending: 3 });
     show();
-    fireEvent.click(offlineBadge());
-    expect(screen.getAllByText(/云端书库/).length, `${kind}离线那一支要说清云端是另一条腿`).toBeGreaterThan(0);
+    fireEvent.click(legsBadge());
+    expect(screen.getByText(/还有 3 处改动没上去/)).toBeInTheDocument();
   });
+});
 
-  it("「切换回在线」一次做完三件事：重置自动离线、退出离线、关掉弹窗", () => {
+describe("四种组合各说各的（这是他提的核心那一格）", () => {
+  it.each([
+    ["后端在线", "云端在线", true, CLOUD_ON, "text-green-500", "text-green-500"],
+    ["后端在线", "云端故障", true, { ...CLOUD_ON, leg: "degraded", reason: "offline" }, "text-green-500", "text-amber-500"],
+    ["后端离线", "云端在线", false, CLOUD_ON, "text-amber-500", "text-green-500"],
+    ["都离线", "云端未开", false, { gate: "off", leg: "unknown", reason: null, lastOkAt: null, pending: 0, failStreak: 0 }, "text-amber-500", "text-muted-foreground"],
+  ] as const)("%s ＋ %s ⇒ 两格各画各的颜色（后端 %s／云 %s）", (_b, _c, backendUp, cloudState, wantBackend, wantCloud) => {
+    m.sync.user = "甲";
+    setCloud(cloudState);
+    if (!backendUp) setOffline(false); // 自动离线那一形
+    show();
+    expect(leg("backend").className).toContain(wantBackend);
+    expect(leg("cloud").className).toContain(wantCloud);
+  });
+});
+
+describe("面板里那三枚动作", () => {
+  it("「暂停后端同步」＝置离线；「恢复后端同步」＝重置自动离线 ＋ 退出离线（登录着就顺手推一把）", () => {
+    m.sync.user = "甲";
     m.sync.isLoggedIn = true;
-    setOffline(false);
+    setCloud(CLOUD_ON);
     show();
-    fireEvent.click(offlineBadge());
-    fireEvent.click(btn("切换回在线"));
+    fireEvent.click(legsBadge());
+    fireEvent.click(btn("暂停后端同步"));
+    expect(useUIStore.getState().offlineMode).toBe(true);
+    expect(m.sync.pushNow, "切离线时推送会把还没同步的改动打在断掉的链路上").not.toHaveBeenCalled();
+    // 做完一件事面板就收起来（那层遮罩开着时底下点不到——e2e D5 判的就是这个），再来一次就再点开
+    expect(screen.queryByText(/后端服务器：/)).toBeNull();
+
+    fireEvent.click(legsBadge());
+    fireEvent.click(btn("恢复后端同步"));
     expect(m.sync.resetAutoOffline, "不清 autoOffline 的话回到在线仍被当成断线重连").toHaveBeenCalledTimes(1);
     expect(useUIStore.getState().offlineMode).toBe(false);
-    expect(screen.queryByText("切换回在线")).toBeNull();
-  });
-
-  it("登录状态才在回在线时立刻推一把", () => {
-    m.sync.isLoggedIn = true;
-    setOffline(true);
-    show();
-    fireEvent.click(offlineBadge());
-    fireEvent.click(btn("切换回在线"));
     expect(m.sync.pushNow).toHaveBeenCalledTimes(1);
   });
 
-  it("没登录就不推（匿名 pushNow 只会砸一次无用的请求）", () => {
-    m.sync.isLoggedIn = false;
-    setOffline(true);
+  it("「暂停云端上传与取回」＝把云那个总开关关掉（地址与钥匙留着）；**不动后端那一条腿**", async () => {
+    m.sync.user = "甲";
+    setCloud(CLOUD_ON);
     show();
-    fireEvent.click(offlineBadge());
-    fireEvent.click(btn("切换回在线"));
-    expect(m.sync.pushNow).not.toHaveBeenCalled();
-    expect(useUIStore.getState().offlineMode).toBe(false);
+    fireEvent.click(legsBadge());
+    await act(async () => { fireEvent.click(btn("暂停云端上传与取回")); });
+    expect(saveCloudConfig, "要关的就是云那个总开关").toHaveBeenCalledWith({ enabled: false });
+    expect(useUIStore.getState().offlineMode, "关云不该顺手把后端也停了——那是两条腿").toBe(false);
   });
 
-  it("点遮罩只关弹窗，不碰离线状态", () => {
+  it("「连云端一起停」＝两枚一起按（后端置停 ＋ 云关掉）", async () => {
+    m.sync.user = "甲";
+    setOffline(true);
+    setCloud(CLOUD_ON);
+    show();
+    fireEvent.click(legsBadge());
+    await act(async () => { fireEvent.click(btn("连云端一起停")); });
+    expect(useUIStore.getState().offlineMode).toBe(true);
+    expect(saveCloudConfig).toHaveBeenCalledWith({ enabled: false });
+  });
+
+  it("点遮罩只关面板，两条腿都不动", () => {
+    m.sync.user = "甲";
+    setCloud(CLOUD_ON);
+    show();
+    fireEvent.click(legsBadge());
+    fireEvent.click(overlay());
+    expect(screen.queryByText(/后端服务器：/)).toBeNull();
+    expect(useUIStore.getState().offlineMode).toBe(false);
+    expect(m.sync.resetAutoOffline).not.toHaveBeenCalled();
+  });
+
+  it("两支面板都得点名云端书库（三处话同源：离线只管后端、云是另一条腿）", () => {
+    m.sync.user = "甲";
+    setCloud(CLOUD_ON);
     setOffline(false);
     show();
-    fireEvent.click(offlineBadge());
-    fireEvent.click(overlay());
-    expect(screen.queryByText("自动离线模式")).toBeNull();
-    expect(useUIStore.getState().offlineMode).toBe(true);
-    expect(m.sync.resetAutoOffline).not.toHaveBeenCalled();
+    fireEvent.click(legsBadge());
+    expect(screen.getAllByText(/云端书库/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/暂停后端同步」只管后端服务器/)).toBeInTheDocument();
   });
 });
 

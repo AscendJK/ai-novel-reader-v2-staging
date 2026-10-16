@@ -138,11 +138,13 @@ test("D4 删除本地用户：它的 IndexedDB 用户库真的被删掉", async 
 });
 
 test("D5 离线开关：切到手动离线之后，书架照样点得到", async ({ page }) => {
-  const online = page.getByTitle("在线 - 点击切换到离线模式");
-  await expectUnblocked(online);
-  await online.click();
+  // 2026-10-16：顶栏那枚改成"两条腿"，点它只开面板，动作在面板里（不再一点就进离线）
+  const badge = page.locator('button:has([data-leg="backend"])');
+  await expectUnblocked(badge);
+  await badge.click();
+  await page.getByRole("button", { name: "暂停后端同步" }).click();
 
-  await expect(page.getByText("手动离线")).toBeVisible();
+  await expect(page.locator('[data-leg="backend"]')).toHaveText(/后端已暂停/);
   // 这条真正的判据：离线不是"锁住界面"
   await expectUnblocked(sel.folderImportButton(page));
 });

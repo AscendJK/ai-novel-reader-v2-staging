@@ -27,6 +27,8 @@ import {
 } from "./client";
 
 const CONFIG_PREFIX = "cloud-config";
+import { notifyCloudGateChanged } from "./status";
+
 const SESSION_PREFIX = "cloud-auth";
 
 /** 提前多久算"该续了"：实测 access token 有效期整 3600 秒 */
@@ -70,6 +72,8 @@ export async function saveCloudConfig(patch: Partial<CloudConfig>): Promise<Clou
     enabled: patch.enabled ?? current.enabled ?? false,
   };
   await sharedDB.settings.put({ key: cloudScopedKey(CONFIG_PREFIX), value: next });
+  // 顶栏那一格的前置变了（开了/关了云）：探针订阅它，立刻重探一发，不必等下一个 3 分钟
+  notifyCloudGateChanged();
   return next;
 }
 
@@ -86,10 +90,12 @@ export async function loadCloudSession(user?: string): Promise<CloudSession | nu
 
 export async function saveCloudSession(session: CloudSession, user?: string): Promise<void> {
   await sharedDB.settings.put({ key: cloudScopedKey(SESSION_PREFIX, user), value: session });
+  notifyCloudGateChanged();
 }
 
 export async function clearCloudSession(user?: string): Promise<void> {
   await sharedDB.settings.delete(cloudScopedKey(SESSION_PREFIX, user));
+  notifyCloudGateChanged();
 }
 
 export interface CloudAuthResponse {
