@@ -55,6 +55,7 @@ import { flushUnsent, flushUnsentText, loadUnsent, unsentSummaryText, type Unsen
 import { retreatCloudBook, retreatCloudBookText } from "@/cloud/reconcile";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import { HashBackfill } from "@/components/settings/HashBackfill";
+import { syncClient } from "@/sync/sync-client";
 import type { NovelMeta } from "@/parsers/types";
 
 /**
@@ -550,6 +551,45 @@ export function BookSelect() {
       setCloudListing(false);
     }
   }, [cloudCfg, reloadShelf]);
+
+  /**
+   * 只重列一次云端**目录**（不碰那五格）。指认原文件之后走它：云上刚多或少了一份原文，
+   * 这一段的两样读数都跟着它变——池子里那张卡（`cloudBooks`）与「本机有、云上缺这一份」那一类
+   * （`cloudCatalogue`，由 `cloudBooks` 现算）。
+   *
+   * 三条闸都在最前面：开关没开、**没读过**（没读过就没有"新鲜不新鲜"这回事，替用户列一遍等于
+   * 替他按了那颗按钮）、会话读不出来——三种都**悄悄不发**。红了也只记一句 `console.warn`：
+   * 这是后台顺手重读，不许拿它盖掉用户刚刚看着的那句回执。
+   */
+  const refreshCloudCatalogue = useCallback(async () => {
+    if (cloudCfg?.enabled !== true || !cloudScanned) return;
+    try {
+      const live = await getLiveSession(cloudCfg);
+      if (!live.ok) return;
+      setCloudBooks(await listCloudBooks(cloudCfg, live.session));
+    } catch (e) {
+      console.warn("[BookSelect] 指认之后重列云端目录失败:", e);
+    }
+  }, [cloudCfg, cloudScanned]);
+
+  /**
+   * 「指认原文件」**做成了**之后的那一声（2026-10-16 制作人：「成功后应该自动重新获取并刷新页面」）。
+   * 补完那一格，这一页上有四样东西跟着变，而它们都不是那只组件的 state：
+   * ①本机书架（那本的 `contentHash` 已落库 ⇒ 名单少一行、卡片跟上）；
+   * ②「架上有、服务器上没有」那行 ＋「还没上云 N 本」＋「那五格待补推」两本账（都是本机读数）；
+   * ③云端目录（池子里那张卡与「云上缺这一份」那一类）；
+   * ④后端那条腿：**立刻来一趟**，让服务器那行缺的指纹当场补上（A5 那条自愈腿就在同步那一趟里），
+   *   而不是等下一个 30 秒。离线时 `pushNow` 自己会空转，这里不必另加判断。
+   */
+  const refreshAfterHashAttach = useCallback(() => {
+    reloadShelf();
+    setServerMissing(loadMissingOnServer());
+    loadCloudPending().then(setCloudPending).catch((err) => console.warn("[cloud] 待传账重读失败:", err));
+    setCloudUnsent(loadUnsent());
+    void refreshCloudCatalogue();
+    // 后端那条腿那一趟是**顺手推一下**，不是用户按的：它自己不成功也不该在控制台甩出一条未处理的拒绝
+    void syncClient.pushNow().catch(() => { /* 推不上去有它自己那条腿与回执管，这里不重复报 */ });
+  }, [reloadShelf, refreshCloudCatalogue]);
 
   /**
    * 读腿：云端字节 → `File` → 现有 `parseFile`。**这是唯一一条入库路**，
@@ -1210,7 +1250,7 @@ export function BookSelect() {
           <div className="space-y-4 mt-8" data-cloud-state={cloudSignedIn ? "on-signed-in" : "on-signed-out"}>
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold flex items-center gap-2 text-muted-foreground">
-                <Cloud className="h-5 w-5" />云端书库（全家共用一份）
+                <Cloud className="h-5 w-5" />云端书库（全用户共用一份）
               </h2>
               <Button variant="outline" size="sm" id="cloud-scan" onClick={scanCloud} disabled={cloudListing || !cloudSignedIn}>
                 <Search className="h-4 w-4 mr-2" />
@@ -1284,6 +1324,7 @@ export function BookSelect() {
               cloudCatalogue={cloudScanned ? new Set(cloudBooks.map((b) => b.content_hash)) : undefined}
               onAttached={(novelId, hash) =>
                 setSavedNovels((prev) => prev.map((n) => (n.id === novelId ? { ...n, contentHash: hash } : n)))}
+              onDone={refreshAfterHashAttach}
             />
             {cloudScanned && cloudBooks.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 md:gap-4" data-cloud-list>
@@ -1314,7 +1355,7 @@ export function BookSelect() {
                           {typeof book.total_chars === "number" && (
                             <Badge variant="secondary" className="text-xs">{formatCharCount(book.total_chars)}</Badge>
                           )}
-                          {/* ㉚：这一段列的是**全家共享池**，所以要说清这一本是谁传上来的（认 `owner_id`，不认书名） */}
+                          {/* ㉚：这一段列的是**全用户共享池**，所以要说清这一本是谁传上来的（认 `owner_id`，不认书名） */}
                           <Badge variant="outline" className="text-xs text-muted-foreground" data-cloud-uploader={book.content_hash}>
                             {!book.owner_id ? "主人不明" : book.owner_id === cloudMe ? "我传的" : "别人传的"}
                           </Badge>
@@ -1334,7 +1375,7 @@ export function BookSelect() {
                             </Button>
                           )}
                           {/*
-                            这里**没有**删除按钮，也不许加回来（口径 ㉝）：池子里那一份是全家共用的，
+                            这里**没有**删除按钮，也不许加回来（口径 ㉝）：池子里那一份是全用户共用的，
                             删它一发会让别人的书架也读不到，所以这权力只在管理页（admin）那一档。
                             有一条静态判据按源码扫着钉这件事（`cloud-no-user-facing-delete.test.ts`）。
                           */}

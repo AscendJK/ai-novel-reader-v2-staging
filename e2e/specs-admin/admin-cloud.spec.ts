@@ -81,7 +81,7 @@ test("AC4 这把账号在云端不是管理员 ⇒ 这一档不给它列清单�
   await page.getByRole("button", { name: "登录云端", exact: true }).click();
   await expect(page.locator("#cloudStatus")).toContainText("不是管理员", { timeout: 20_000 });
   await expect(page.locator("#cloudErr")).toContainText("这一档只给管理员用");
-  // ⚠ 2026-10-09 第 4 步在他真云量过：`select` 放开给全家 ⇒ 非管理员真去列也会拿到全量。
+  // ⚠ 2026-10-09 第 4 步在他真云量过：`select` 放开给全用户 ⇒ 非管理员真去列也会拿到全量。
   //    所以旧那句「列出来的只会是它自己名下那几本」现在是假话，这一条不许它回来。
   await expect(page.locator("#cloudErr")).not.toContainText("自己名下那几本");
   await expect(page.locator("#cloudList")).toContainText("登录后才会列云端清单");
@@ -145,8 +145,8 @@ test("AC7 确认之后：先删对象再删行，删完必须重新列一次（�
  * 丁（2026-10-15 夜）：**删云端那一份时，那本书名下的五格也一起清**。
  *
  * 为什么单独一条：AC7 那本书名下压根没有格（走的是"本来就没有格"那一支），所以那一条判不出
- * "清没清"——这里把两格摆上（**两个不同的 owner**：这本是全家共用的，格是每人一格）。
- * 过滤只按 `kind＋key`（不带 owner_id）＝这一发清的是**全家**在这本书上的格，与"只清这一格"那条不同形状。
+ * "清没清"——这里把两格摆上（**两个不同的 owner**：这本是全用户共用的，格是每人一格）。
+ * 过滤只按 `kind＋key`（不带 owner_id）＝这一发清的是**全用户**在这本书上的格，与"只清这一格"那条不同形状。
  */
 test("AC7b 删云端那一份：连那本书名下的五格一起清（跨 owner），读数要说清清了几格", async ({ page }) => {
   const HASH_A = "a".repeat(64);
@@ -168,7 +168,7 @@ test("AC7b 删云端那一份：连那本书名下的五格一起清（跨 owner
   // 假云那一档的现场按「哪一类／哪一枚锚（首字符）／谁的格（uid 末位）」回字符串（老约定），不是原始行
   expect(st.data, "那两格得真没了、别的那一本那格一个字不动（返回值只算局部面，重列才算落住）").toEqual(["notes/别@2"]);
   const del = (st.log as string[]).filter((l) => l.startsWith("DELETE /rest/v1/cloud_data"));
-  expect(del, "一发，且过滤只有 kind＋key 两段（跨 owner 才清得掉全家的）").toEqual([
+  expect(del, "一发，且过滤只有 kind＋key 两段（跨 owner 才清得掉全用户的）").toEqual([
     "DELETE /rest/v1/cloud_data?kind=in.(progress,notes,summaries,maps,graphs)&key=eq." + HASH_A,
   ]);
 });
@@ -196,14 +196,14 @@ test("AC9 「清除这次的会话」之后，页面不再拿旧会话去打云�
 
 test("AC11 五类那一档：没按「重新列五类」之前一发都不许出去，按了恰好一发 GET", async ({ page }) => {
   await signInAsAdmin(page);
-  // 书那一档自动列，五类**不自动列**：那一档是"管理员要不要看全家的内容"的开关，多打一发公网不该是默认
+  // 书那一档自动列，五类**不自动列**：那一档是"管理员要不要看全用户的内容"的开关，多打一发公网不该是默认
   expect((await cloudState()).log.filter((l: string) => l.includes("cloud_data"))).toEqual([]);
   await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await expect(page.locator("#dataList tbody tr")).toHaveCount(4, { timeout: 20_000 });
   const log = (await cloudState()).log as string[];
   expect(log.filter((l) => l.includes("cloud_data")))
     .toEqual(["GET /rest/v1/cloud_data?select=*&order=arrived_at.desc"]);
-  await expect(page.locator("#dataCount")).toHaveText("五类小数据读到 4 格（全家的）");
+  await expect(page.locator("#dataCount")).toHaveText("五类小数据读到 4 格（全用户的）");
 });
 
 test("AC12 这把账号不是管理员 ⇒ 五类那一档只给管理员用，且那一发都不许出去（闸长在这一页上）", async ({ page }) => {
@@ -218,7 +218,7 @@ test("AC12 这把账号不是管理员 ⇒ 五类那一档只给管理员用，�
   await page.getByRole("button", { name: "重新列五类", exact: true }).click();
   await page.waitForTimeout(400);
   await expect(page.locator("#dataErr")).toContainText("只给管理员用");
-  // 第 4 步之后云端的 select 对全家放开 ⇒ 不许再拿"云端看不见"当话术，要说准这是这一页自己的闸
+  // 第 4 步之后云端的 select 对全用户放开 ⇒ 不许再拿"云端看不见"当话术，要说准这是这一页自己的闸
   await expect(page.locator("#dataErr")).toContainText("不是云端不给它看");
   await expect(page.locator("#dataList")).toContainText("登录后才会列五类小数据");
   expect((await cloudState()).log.filter((l: string) => l.includes("cloud_data"))).toEqual([]);

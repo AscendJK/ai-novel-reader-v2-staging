@@ -279,6 +279,77 @@ describe("A5：后端那一格补不上时，回执如实说、本机那格不�
     await waitFor(() => expect(noticeOf(container)).toContain("指纹已补上"));
     expect(noticeOf(container), "后端明明收下了还说没补上＝把成功说成失败").not.toContain("没补上");
   });
+
+  /**
+   * A5 的第二形（2026-10-16 制作人在自己那台真机上撞到的就是这一形）：后端回 **401**。
+   * 那是"这一发没登录"——会话过期，或者这台压根还没连上后端那条腿；**不是"这一格写坏了"**。
+   * 旧文案只写「下次同步会自己再补一次」，在没有会话之前是句空话，读起来像"马上就补"：
+   * 这句必须把前提（先把后端那条腿连上）说出来。
+   */
+  it("后端回 401／403 ⇒ 回执把前提说出来（「先把后端那条腿连上」），不再只说'下次同步'", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ ok: false, status: 401, json: async () => ({}) } as unknown as Response);
+    const { container } = render(<HashBackfill novels={[novel()]} />);
+    await settle(1);
+    fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
+    pickFile(container);
+
+    await waitFor(() => expect(noticeOf(container)).toContain("HTTP 401"));
+    expect(noticeOf(container), "401 是'这一发没登录'，要把这句说出来——不然读的人会去查别处").toContain("没登录");
+    expect(noticeOf(container), "承诺仍在，但带上了前提").toContain("同步那一趟会自己再补一次");
+    expect(hashStore.get(NOHASH)?.contentHash, "401 同样不许连累本机那一格").toBe(PICK_HASH);
+  });
+});
+
+/**
+ * 指认做成之后那一声（`onDone`，2026-10-16 制作人：「成功后应该自动重新获取并刷新页面」）。
+ *
+ * 这一声是"让调用方重读它自己那份"的**唯一信号**：多叫一次＝书架／云目录白重读一遍，
+ * 少叫一次＝用户又得自己去刷页面（这条改进就白做了）。所以这里四条臂里有三条是对照臂：
+ * **没做成**的那几形（没落住／用户取消）一次都不许叫。
+ */
+describe("指认做成之后才叫那一声（onDone）", () => {
+  it("做成 ⇒ 恰好一声，且是**回执已经能读到之后**才叫的（先给结果，再让调用方去重读）", async () => {
+    const onDone = vi.fn();
+    const { container } = render(<HashBackfill novels={[novel()]} onDone={onDone} />);
+    await settle(1);
+    fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
+    pickFile(container);
+
+    await waitFor(() => expect(noticeOf(container)).toContain("指纹已补上"));
+    expect(onDone, "做成一次都不叫＝用户还得自己刷页面").toHaveBeenCalledTimes(1);
+    expect(onDone.mock.invocationCallOrder[0], "那一叫要排在'本机落住'之后")
+      .toBeGreaterThan(vi.mocked(setNovelContentHash).mock.invocationCallOrder[0]);
+  });
+
+  it("对照臂：本机那一行不在（指纹没落住）⇒ 早退，一次都不叫", async () => {
+    const onDone = vi.fn();
+    hashStore.clear(); // 这一行不在 ⇒ `setNovelContentHash` 回 false（真代码同形状）
+    const { container } = render(<HashBackfill novels={[novel()]} onDone={onDone} />);
+    await settle(1);
+    fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
+    pickFile(container);
+
+    await waitFor(() => expect(noticeOf(container)).toContain("没落住"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(onDone, "一个字都没落住还叫一声重读＝让调用方白读一遍").not.toHaveBeenCalled();
+  });
+
+  it("对照臂：文件名对不上、用户在确认框里点了取消 ⇒ 一次都不叫", async () => {
+    const onDone = vi.fn();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { container } = render(<HashBackfill novels={[novel()]} onDone={onDone} />);
+    await settle(1);
+    fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
+    // 名字对不上才会弹那一道确认（拿对的那些字打不出这一形）
+    const input = container.querySelector("#novel-hash-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File([PICK_BODY], "另一个名字.txt", { type: "text/plain" })] } });
+
+    await waitFor(() => expect(noticeOf(container)).toContain("已取消"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(confirmSpy).toHaveBeenCalled();
+    expect(onDone, "用户按的是取消，什么都没做").not.toHaveBeenCalled();
+    expect(hashStore.get(NOHASH)?.contentHash, "取消之后本机那一格也不许动").toBeUndefined();
+  });
 });
 
 describe("便宜件＋块 3：云开着时那五格与原文一起走", () => {

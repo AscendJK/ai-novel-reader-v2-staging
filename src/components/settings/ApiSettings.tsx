@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useAPIStore } from "@/stores/api-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,19 +45,26 @@ export function ApiSettings({ onBack }: { onBack?: () => void }) {
    */
   const [shelfNovels, setShelfNovels] = useState<NovelMeta[]>([]);
   const [seenTool, setSeenTool] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    // 读不出（没登录／库被别的标签页锁住）就当"没有"：这一格是顺手的工具，不许把设置页顶掉
+  /**
+   * 重读本机那一份书架（**只读本机、不发请求**）。两处用它：挂载那一次，
+   * 以及「指认原文件」做成之后那一声（`HashBackfill` 的 `onDone`）——
+   * 指纹那一格是本机库里改的，名单与它读的是同一份库，不重读就停在旧读数上。
+   */
+  const reloadShelfNovels = useCallback(() => {
     loadAllNovelMeta()
       .then((rows) => {
-        if (!alive) return;
         setShelfNovels(rows);
         // 闩只在**真见过**没指纹的书时才落下（不是"读完了就落"），免得给新用户平白多挂一张空卡片
         if (rows.some((n) => !n.contentHash)) setSeenTool(true);
       })
+      // 读不出（没登录／库被别的标签页锁住）就当"没有"：这一格是顺手的工具，不许把设置页顶掉
       .catch(() => { /* 当没有 */ });
-    return () => { alive = false; };
-  }, []);
+    // 两个 setter 都是 useState 那对稳定引用：列进依赖是为了让 React Compiler 那套推断对得上，
+    // 列上之后这个 callback 的引用仍然一辈子不变（下面那个 effect 因此只跑一次）
+  }, [setShelfNovels, setSeenTool]);
+  useEffect(() => {
+    reloadShelfNovels();
+  }, [reloadShelfNovels]);
 
   const handleAdd = () => {
     setEditing({
@@ -441,6 +448,7 @@ export function ApiSettings({ onBack }: { onBack?: () => void }) {
               novels={shelfNovels}
               onAttached={(novelId, hash) =>
                 setShelfNovels((prev) => prev.map((n) => (n.id === novelId ? { ...n, contentHash: hash } : n)))}
+              onDone={reloadShelfNovels}
             />
           </CardContent>
         </Card>

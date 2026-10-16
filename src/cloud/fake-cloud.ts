@@ -281,7 +281,7 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
       return json(400, {
         statusCode: "405",
         error: "MethodNotAllowed",
-        message: "假云拒绝 DELETE：云端那一池是全家共用的，删只归管理页（口径 ㉝／㊀-C）",
+        message: "假云拒绝 DELETE：云端那一池是全用户共用的，删只归管理页（口径 ㉝／㊀-C）",
         code: "MethodNotAllowedByFake",
       });
     }

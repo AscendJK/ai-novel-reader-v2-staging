@@ -251,7 +251,7 @@ describe("三态分得开（§19-D-3）", () => {
     const { container } = render(<BookSelect />);
     await settle(1);
     expect(container.querySelector("[data-cloud-state]")).toBeNull();
-    // 标题现在是「云端书库（全家共用一份）」，所以这里按**子串**找——拿整句精确匹配会退化成一发恒真
+    // 标题现在是「云端书库（全用户共用一份）」，所以这里按**子串**找——拿整句精确匹配会退化成一发恒真
     expect(screen.queryByText(/云端书库/)).toBeNull();
     expect(fake.calls).toHaveLength(0);
   });
@@ -508,7 +508,7 @@ describe("红要分开说（照登录页 aff23c0 那五种实话）", () => {
 });
 
 /**
- * 口径 ㉚／㉜（制作人 2026-10-09 拍）：云端是**全家共用的一个池子**，书架上列的是"我的 ∪ 池子里的"，
+ * 口径 ㉚／㉜（制作人 2026-10-09 拍）：云端是**全用户共用的一个池子**，书架上列的是"我的 ∪ 池子里的"，
  * 所以每一本都得说清**是谁传上来的**——不是按书名认，是按会话里那只 `userSub` 认。
  *
  * 为什么单独钉这一簇：把 `book.owner_id === cloudMe` 写成恒真（或恒假）在界面上看不出区别，
@@ -906,9 +906,22 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
   const PICK_HASH = createHash("sha256").update(Buffer.from(PICK_BODY, "utf8")).digest("hex");
 
   const dataWrites = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data") && c.method !== "GET");
+  /**
+   * **列目录**那一发（书架那条读腿）。只能按它自己那条查询串认，不能按"`cloud_books` 上几个 GET"数：
+   * 指认那一趟自己就带两发（查这一本在不在云上 ＋ 配额那一发 `select=size_bytes`）——拿总数当判据，
+   * 量到的是那两发，不是我这一发（实测踩到：对照臂里"一发都没点过读取"却读到 2）。
+   */
+  const catalogueLists = () => fake.calls.filter((c) =>
+    c.url.includes("/rest/v1/cloud_books") && c.method === "GET" && c.url.includes("order=uploaded_at.desc"));
   const line = (c: HTMLElement, id: string) => c.querySelector(`[data-hash-nohash="${id}"]`);
   const pick = (c: HTMLElement, id: string) => c.querySelector(`[data-hash-pick="${id}"]`) as HTMLButtonElement | null;
   const noticeOf = (c: HTMLElement) => c.querySelector("[data-hash-notice]")?.textContent ?? "";
+
+  /** 本机库里那一格现在是什么（`hashStore` 就是 `setNovelContentHash` 真写过的地方） */
+  const pickedHash = () => {
+    const h = hashStore.get(NOHASH)?.contentHash;
+    return h ? { contentHash: h } : {};
+  };
 
   /** 一只文件进那枚隐藏 input（点「指认原文件」只是把目标记下来并打开选择器） */
   function pickFile(c: HTMLElement, name: string, body: string) {
@@ -923,8 +936,13 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
    */
   async function shelf(over: { signedIn?: boolean; knownRows?: boolean } = {}) {
     const signedIn = over.signedIn !== false;
-    vi.mocked(loadAllNovelMeta).mockResolvedValue([
-      shelfNovel({ id: NOHASH, title: "没指纹那本", fileName: PICK_NAME }) as NovelMeta,
+    /**
+     * 这份读数**跟着 `hashStore` 走**（不是一份写死的数组）：本机那一格是产品写进库里的
+     * （`setNovelContentHash`），而「指认做成之后重读一遍」这条改进正是要读到**刚写下去的那一格**。
+     * 写死的数组会让重读把书架退回旧读数——红在我的桩上，不是产品上（实测踩到过一次）。
+     */
+    vi.mocked(loadAllNovelMeta).mockImplementation(async () => [
+      shelfNovel({ id: NOHASH, title: "没指纹那本", fileName: PICK_NAME, ...pickedHash() }) as NovelMeta,
       shelfNovel({ id: WITHHASH, title: "带指纹那本", fileName: "另一本.txt", contentHash: "already" }) as NovelMeta,
     ]);
     cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
@@ -1092,5 +1110,41 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     expect(noticeOf(c)).not.toContain("已上云");
     expect(dataWrites()).toHaveLength(0);
     expect(line(c, NOHASH), "没落住就还得留在名单上").toBeTruthy();
+  });
+
+  /**
+   * 指认做成之后**这一页自己重读一次**（2026-10-16 制作人：「指认原文件成功后应该自动重新获取并刷新页面」）。
+   * 那一声由 `HashBackfill` 发出，**真正重读的是这一页**——所以判据钉在这一页的两样读数上：
+   * ①本机那一份重读一次（名单、卡片读的都是它）；②云上目录重列一发（池子里那张卡与
+   * 「本机有、云上缺这一份」那一类都跟着它现算）。对照臂：**没读过目录**的那一页一发都不许列。
+   */
+  it("做成之后 ⇒ 本机那一份重读一次 ＋ 云上目录重列一发（人不用自己去按刷新）", async () => {
+    seedPosition();
+    const c = await shelf();
+    fake.setBooks([]);
+    // 先真读一次目录（`cloudScanned` 落下来），"重列一发"才有可比的那一发
+    fireEvent.click(c.querySelector("#cloud-scan") as HTMLButtonElement);
+    await screen.findByText(/云端书库里还没有书/);
+    const listOnce = catalogueLists().length;
+    const shelfReads = vi.mocked(loadAllNovelMeta).mock.calls.length;
+
+    fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
+    pickFile(c, PICK_NAME, PICK_BODY);
+
+    await waitFor(() => expect(noticeOf(c)).toContain("指纹已补上"));
+    await waitFor(() => expect(catalogueLists().length, "云上刚多了一份原文 ⇒ 目录该重列一发").toBe(listOnce + 1));
+    expect(vi.mocked(loadAllNovelMeta).mock.calls.length, "本机那一份也要重读一次").toBeGreaterThan(shelfReads);
+  });
+
+  it("对照臂：没读过云端目录的那一页 ⇒ 指认之后不许凭空列一发（那一发是用户的手）", async () => {
+    seedPosition();
+    const c = await shelf();
+    expect(catalogueLists(), "这一页还没点过「读取云端书库」").toHaveLength(0);
+
+    fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
+    pickFile(c, PICK_NAME, PICK_BODY);
+
+    await waitFor(() => expect(noticeOf(c)).toContain("指纹已补上"));
+    expect(catalogueLists(), "没读过就不许列：替用户按那颗按钮＝凭空打一发公网").toHaveLength(0);
   });
 });

@@ -453,7 +453,7 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走池子
 
     // ㊁ 之后"这一趟有没有 DELETE 出门"已经不是判据（云上真有我那五格时删除**就该**发摘格那一发，
     // 那是 BC13B 的靶），所以这里按**打在哪一张表**判：池子那两份永远零 DELETE（㉝／㊀-E）
-    expect(poolDeletes(cloud), "㉗-A／㊀-E：删本机不许把池子那两份一起带走（那是不可逆的，而且是全家的）").toHaveLength(0);
+    expect(poolDeletes(cloud), "㉗-A／㊀-E：删本机不许把池子那两份一起带走（那是不可逆的，而且是全用户的）").toHaveLength(0);
     // 换到"能看见全量的那一面"重列，而不是信我这一发的返回值（坑 81／86）
     await scanBtn(page).click();
     await expect(cloudTitle(page, CLOUD_TITLE)).toBeVisible();
@@ -660,7 +660,7 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走池子
     await expect(page.locator("[data-cloud-notice]")).toContainText("云端笔记：新增 1 条", { timeout: 20_000 });
   });
   /**
-   * ㉚㉜：这一段列的是**全家共用的一池**，所以每本要标出是谁传上来的。
+   * ㉚㉜：这一段列的是**全用户共用的一池**，所以每本要标出是谁传上来的。
    * 认的是云端盖章的 `owner_id`（假云按登录者的 `sub` 盖，与真表的 `DEFAULT (auth.jwt() ->> 'sub')` 同形），
    * **不是**书名——这一档比 jsdom 那条多判的正是"那把 `sub` 是真从 JWT 里解出来的"。
    */
@@ -893,6 +893,13 @@ const hashNotice = (page: Page) => page.locator("[data-hash-notice]");
  */
 const hashInput = (page: Page) => page.locator("#novel-hash-input");
 const progressRows = (cloud: CloudStub) => cloud.cloud.dataRows().filter((r) => r.kind === "progress");
+/**
+ * **列目录**那一发（书架那条读腿）。只能按它自己那条查询串认：`cloud_books` 上还有别的 GET
+ * （指认那一趟自己就带两发：查这本在不在云上、配额那一发 `select=size_bytes`）。
+ */
+const catalogueLists = (cloud: CloudStub) =>
+  cloud.hits().filter((h) =>
+    h.method === "GET" && h.path.includes("/rest/v1/cloud_books") && h.url.includes("order=uploaded_at.desc"));
 
 /** 云端关着导一本 + 翻一章（那一趟必须零发）→ 回来开云端。三条用例共用。 */
 async function importWhileOff(page: Page, cloud: CloudStub): Promise<void> {
@@ -1009,6 +1016,36 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
     await expect(hashNotice(page)).not.toContainText("已上云");
     expect(dataWrites(cloud), "没有会话就不该有一发写").toHaveLength(0);
     expect(cloud.restHits().filter((h) => h.method !== "GET").length).toBe(0);
+  });
+
+  /**
+   * BC37（2026-10-16 制作人在真机上提的：「指认原文件成功后应该自动重新获取并刷新页面」）：
+   * 做成之后**这一页自己重列一发云端目录**，人不用去按「重新读取」。
+   *
+   * 锚只能打在**列目录那条查询串**上：`cloud_books` 上还有别的 GET（指认那一趟自己会查"这本在不在云上"
+   * 与配额那一发 `select=size_bytes`）——按"几发 GET"数，量到的是它们（jsdom 那一档实测踩到过一次）。
+   */
+  test("BC37：指认做成之后这一页自己重列一发云端目录（人不用去按「重新读取」）", async ({ page }) => {
+    const cloud = await stubCloud(page, { books: [] });
+    await importWhileOff(page, cloud);
+    await signInCloudAndBack(page, cloud);
+    await expect(noHashPanel(page)).toBeVisible();
+
+    // 先真读一次目录（用户自己按的那一下）⇒ 计数有个起点，"多了一发"才说得清
+    await page.locator("#cloud-scan").click();
+    await expect(page.locator("[data-cloud-empty]")).toBeVisible();
+    expect(catalogueLists(cloud), "用户按一下＝一发").toHaveLength(1);
+
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      pickBtn(page, "没指纹那本").click(),
+    ]);
+    await chooser.setFiles(txtFile(H_NAME, H_BODY));
+    await expect(hashNotice(page)).toContainText("已上云");
+
+    await expect
+      .poll(() => catalogueLists(cloud).length, { timeout: 15_000, message: "做成之后这一页该自己重列一发" })
+      .toBe(2);
   });
 });
 

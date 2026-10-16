@@ -533,7 +533,7 @@ function cloudPatchStatus() {
   if (dErr) dErr.textContent = dataNote;
   const dCnt = document.getElementById("dataCount");
   if (dCnt) dCnt.textContent = cloudSignedIn() && cloud.admin && dataRows.length >= 0 && dataShown
-    ? "五类小数据读到 " + dataRows.length + " 格（全家的）" : "";
+    ? "五类小数据读到 " + dataRows.length + " 格（全用户的）" : "";
 }
 
 async function loadCloud() {
@@ -558,7 +558,7 @@ async function loadCloud() {
     <div class="card">
       <h3>五类小数据（每人一格）</h3>
       <div class="hint">进度／笔记／摘要／地图／图谱共用一张表：一行＝一个人的某一类里的一格。
-        这一档给管理员的是**两样**：看见全家的、清理（硬删）任意一格。
+        这一档给管理员的是**两样**：看见全用户的、清理（硬删）任意一格。
         写与改仍锁本人——这一页没有、也不许有"替谁写一格"的手（真云策略今天就是这么配的，文档 §41）。</div>
       <div style="margin-top:10px">
         <label for="dKind">哪一类</label>
@@ -592,7 +592,7 @@ async function loadCloud() {
 function cloudForget() {
   cloud = { url: "", key: "", token: "", exp: 0, email: "", admin: false };
   cloudRows = [];
-  // 五类那一档跟着一起清：会话没了，屏上不该还留着全家的格子（AC9 那条量的是"不再拿旧会话去打云端"）
+  // 五类那一档跟着一起清：会话没了，屏上不该还留着全用户的格子（AC9 那条量的是"不再拿旧会话去打云端"）
   dataRows = []; dataShown = false; dataNote = "";
   cloudNote = "这次的会话与凭证已清掉（内存里也没留）";
   const pw = document.getElementById("cPass"); if (pw) pw.value = "";
@@ -709,7 +709,7 @@ function renderCloudList() {
  */
 async function cloudDelete(row) {
   const name = cloudRowName(row);
-  if (!confirm(`确认删除云端这一份《${name}》？\n\n只删云上那一份原文和它的目录行，本机书库不动。\n连带：这本书名下那五格（进度／笔记／摘要／地图／图谱，每人一格）也一起清掉——那是硬删，家人各自设备上那几格不动，但云端这一份就没了。\n同时记一笔边界：云上这一份【不会】被设备自动补回来（原文只在导入或「指认原文件」那一刻才推）。`)) return;
+  if (!confirm(`确认删除云端这一份《${name}》？\n\n只删云上那一份原文和它的目录行，本机书库不动。\n连带：这本书名下那五格（进度／笔记／摘要／地图／图谱，每人一格）也一起清掉——那是硬删，各人设备上那几格不动，但云端这一份就没了。\n同时记一笔边界：云上这一份【不会】被设备自动补回来（原文只在导入或「指认原文件」那一刻才推）。`)) return;
   const hash = row.content_hash;
   // 对象路径要**整段**带上（桶里的形状是 `novels/<hash>.<ext>`）：只截末段会把删除打到一只不存在的对象上，
   // 而"没找到"照样回 400——那一发就成了一次假的成功。
@@ -745,7 +745,7 @@ async function cloudDelete(row) {
 
   // 丁（2026-10-15 夜）：原文与目录行没了之后，**那本书名下的五格**（每人一格）也一起清——
   // 不清的话它们是"目录里没有这本书、格还在"的孤儿，而这几格只有管理页这只手清得动。
-  // 过滤只按 kind＋key（不带 owner_id）：这一发要清的是**全家**在这本书上的格，与上面那条"只删这一格"
+  // 过滤只按 kind＋key（不带 owner_id）：这一发要清的是**全用户**在这本书上的格，与上面那条"只删这一格"
   // 的形状不同，所以两处不能共用同一条查询；删得到几行照样靠 return=representation 数出来。
   let cellsState = "";
   if (lineState === "deleted" || lineState === "gone") {
@@ -771,7 +771,7 @@ async function cloudDelete(row) {
 
 /**
  * 列五类小数据。两道闸与书那一档同形：没登录不发，不是管理员也不发——
- * 第 4 步之后云端的 `select` 对全家放开，所以"只给管理员用"这道闸只能是**这一页自己的**，
+ * 第 4 步之后云端的 `select` 对全用户放开，所以"只给管理员用"这道闸只能是**这一页自己的**，
  * 不能拿"云端看不见"当话术（AC4 那条为这句红过一次）。
  */
 async function cloudRefreshData() {

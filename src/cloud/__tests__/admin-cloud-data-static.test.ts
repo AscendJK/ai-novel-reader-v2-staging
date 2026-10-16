@@ -84,7 +84,7 @@ describe("管理页五类那一档：形状与禁区", () => {
     const fn = t.slice(t.indexOf("async function cloudRefreshData"), t.indexOf("function dataQuery"));
     expect(fn.length, "没找到那只手＝对照臂扫空了").toBeGreaterThan(80);
     expect(fn).toContain("cloudSignedIn()");
-    expect(fn, "非管理员不给列这件事只能长在这一页上：第 4 步之后云端的 select 对全家放开").toContain("cloud.admin");
+    expect(fn, "非管理员不给列这件事只能长在这一页上：第 4 步之后云端的 select 对全用户放开").toContain("cloud.admin");
     // 判的是**先后**：两道闸都要站在这一发 fetch 前面（摘掉任一道，这一条就红）
     expect(fn.indexOf("cloudSignedIn()")).toBeLessThan(fn.indexOf("await fetch"));
     expect(fn.indexOf("cloud.admin")).toBeLessThan(fn.indexOf("await fetch"));

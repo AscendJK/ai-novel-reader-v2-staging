@@ -49,7 +49,7 @@ const isIOS =
   { kind: CLOUD_GRAPHS_KIND, label: CLOUD_STACK_LABEL.graphs, push: (id) => pushNovelStack(id, CLOUD_GRAPHS_KIND) },
 ];
 
-export function HashBackfill({ novels, onAttached, cloudCatalogue }: {
+export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
   /** 本机那份书架列表（与书架那一栏读的是同一份，别在这里自己再读一次——两处各读一次就会漂） */
   novels: NovelMeta[];
   /** 补完之后告诉父组件"这一行的 `contentHash` 变了"，让它自己那份 state 跟上 */
@@ -63,6 +63,12 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue }: {
    * 重新导入同一份字节会认亲、压根不再上传 ⇒ 不扩这一格，云上那份就永远补不回来。
    */
   cloudCatalogue?: ReadonlySet<string>;
+  /**
+   * 这一回指认**真做成了**之后叫一声（取消／被拦下／抛错都不叫）。调用方据此把这一页的读数重读一次：
+   * 补完这一格，云上目录、书架卡片、待上云／待补发那两本账、后端那一趟都跟着变，而它们都不是这组件
+   * 的 state——不叫这一声，用户得自己刷一次页面才看得见（2026-10-16 制作人在真机上提的这条）。
+   */
+  onDone?: () => void;
 }) {
   const [cloudCfg, setCloudCfg] = useState<CloudConfig | null>(null);
   const [hashingId, setHashingId] = useState<string | null>(null);
@@ -173,12 +179,17 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue }: {
       if (backendNote) parts.push(backendNote);
       if (reuploadingCloudCopy && cloudOn) parts.push(`《${novel.title}》云上缺的那一份（目录行与原文）补上了`);
       setHashNotice(parts.join("；"));
+      // 收工那一声：先让人看见回执，再让调用方去重读它自己那份（本机书架／云目录／两本账）。
+      // 放在 setHashNotice 之后、且在 finally 之前——这一格已经是"真做成了"，下面没有能翻案的步骤了。
+      // **这一声抛了也不许改回执**（外面那个 catch 会把回执写成"指纹没算出来"，而指纹明明算出来了）：
+      // 重读是调用方的事，它自己坏了不该反过来诬陷这一格。
+      try { onDone?.(); } catch (e) { console.warn("[hash] 指认之后那一声重读抛了:", e); }
     } catch (e) {
       setHashNotice(`《${novel.title}》的指纹没算出来：${e instanceof Error ? e.message : "读那只文件失败"}`);
     } finally {
       setHashingId(null);
     }
-  }, [cloudCfg, novels, onAttached]);
+  }, [cloudCfg, novels, onAttached, onDone]);
 
   if (noHashNovels.length === 0 && cloudMissingNovels.length === 0 && !hashNotice) return null;
 
@@ -270,7 +281,16 @@ async function patchBackendHash(novelId: string, contentHash: string): Promise<s
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ contentHash }),
     });
-    if (!res.ok) return `后端那一格没补上（HTTP ${res.status}）——下次同步会自己再补一次`;
+    if (!res.ok) {
+      // 401／403 ＝ 后端说"这一发没登录"（会话过期／这台压根没连上后端那条腿），不是"这一格写坏了"。
+      // 那一句「下次同步会自己再补一次」在没有会话之前是句空话——**会话先回来，同步那一趟才谈得上**，
+      // 所以这一支要把前提说出来（2026-10-16 制作人在真机上撞到的就是这一形：他离线时指认，
+      // 回执只写着"下次同步会自己再补"，读起来像"马上就补"）。
+      if (res.status === 401 || res.status === 403) {
+        return `后端那一格没补上（HTTP ${res.status}：后端说这台现在没登录／会话过期了）——后端那条腿一连上，同步那一趟会自己再补一次`;
+      }
+      return `后端那一格没补上（HTTP ${res.status}）——下次同步会自己再补一次`;
+    }
     const body = await res.json() as { changed?: boolean };
     return body.changed === false ? "后端那一格已经有一枚指纹了，没改写" : null;
   } catch (e) {

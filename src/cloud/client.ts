@@ -226,8 +226,8 @@ export type CloudFetch = (input: string, init?: RequestInit) => Promise<Response
  * 不是闸门（§10.9 S2：A 读到 1 行、B 读到 1 行、互相看不见）。
  *
  * 看见的是"谁的行"由**云那侧的策略**说，产品代码不猜：今天的 `select` 仍是 `owner ∪ admin`，
- * ㉚㉜ 要的那一版（全家共用池子）在第 4 步的策略 SQL 落地之后才成立——那一发不改这里的任何代码，
- * 只是这里回的行从"我名下那几本"变成"全家那几本"。所以界面上每本都带 `owner_id` 那个标签。
+ * ㉚㉜ 要的那一版（全用户共用池子）在第 4 步的策略 SQL 落地之后才成立——那一发不改这里的任何代码，
+ * 只是这里回的行从"我名下那几本"变成"全用户那几本"。所以界面上每本都带 `owner_id` 那个标签。
  */
 /**
  * 读回来的正文必须是**一个 JSON 数组**。空正文（`""`）不是"没有数据"：真云无行时回的是 `[]`
@@ -523,7 +523,7 @@ export async function fetchCloudUsageBytes(
 }
 
 // 2026-10-09 口径 ㉝：这里原来有**两支删除网络原语**（删桶里那一份原文、删目录那一行），
-// 供 App 上那颗「从云端删除」用。云端那一池原文现在是全家共用的（㉚），从 App 删它会把别人
+// 供 App 上那颗「从云端删除」用。云端那一池原文现在是全用户共用的（㉚），从 App 删它会把别人
 // 书架上的一本一起打掉，所以那一族名字整个从产品代码里撤掉，只留在 `server/admin.html`（管理员那一档）。
 // 有一条静态判据按源码扫着钉这件事：`src/cloud/__tests__/cloud-no-user-facing-delete.test.ts`
 // （那条判据扫的是**含注释的源码**，所以这里只描述、不把那些名字再写一遍——写一遍就把自己判红了）。
@@ -626,7 +626,7 @@ export async function upsertCloudData(
   return written;
 }
 
-/** 列这一类的所有行（只到自己名下——㉚：六类是每人一格，家人之间互相看不见；A1 量到别人读不到） */
+/** 列这一类的所有行（只到自己名下——㉚：六类是每人一格，用户之间互相看不见；A1 量到别人读不到） */
 export async function listCloudData(
   cfg: CloudConfig,
   session: CloudSession | null,
