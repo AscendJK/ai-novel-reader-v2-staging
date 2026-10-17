@@ -70,7 +70,7 @@ describe("adminDeleteCloudBook（删共享书：先对象后行，数回行判�
     const signed = await signInCloud(cfg, FAKE_ADMIN.email, FAKE_ADMIN.password, { cloudFetch: fake.fetchImpl });
     if (!signed.ok) throw new Error("登录失败");
     const out = await adminDeleteCloudBook(cfg, signed.session, BOOK_A, { cloudFetch: fake.fetchImpl });
-    expect(out).toEqual({ objectDeleted: true, rowDeleted: 1 });
+    expect(out).toEqual({ objectDeleted: true, rowDeleted: 1, vectorsDeleted: 0 });
     // 原文真没了（字节级），目录重列少一行
     expect(fake.storedObjectBytes(BOOK_A.storage_path)).toBeNull();
     const remaining = await (await import("../../../cloud/client")).listCloudBooks(cfg, signed.session, { cloudFetch: fake.fetchImpl });
@@ -85,7 +85,7 @@ describe("adminDeleteCloudBook（删共享书：先对象后行，数回行判�
     expect(out.rowDeleted).toBe(0);
     // 原文也在（普通会话连桶那一发都被拒）
     expect(fake.storedObjectBytes(BOOK_A.storage_path)).not.toBeNull();
-    expect(fake.calls.filter((c) => c.method === "DELETE")).toHaveLength(2);
+    expect(fake.calls.filter((c) => c.method === "DELETE")).toHaveLength(3); // 桶＋目录行＋向量（0 块也发）
   });
 });
 

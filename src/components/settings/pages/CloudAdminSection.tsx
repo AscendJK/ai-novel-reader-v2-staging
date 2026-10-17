@@ -68,13 +68,15 @@ export function CloudAdminSection({ cloudCfg, enabled }: { cloudCfg: CloudConfig
     try {
       const live = await getLiveSession(cloudCfg);
       if (!live.ok) { setError(CLOUD_ERROR_TEXT[live.kind]); return; }
-      const { objectDeleted, rowDeleted } = await adminDeleteCloudBook(cloudCfg, live.session, row);
+      const { objectDeleted, rowDeleted, vectorsDeleted } = await adminDeleteCloudBook(cloudCfg, live.session, row);
       if (rowDeleted === 0) {
         setError("没删动：云端没有接受这次删除（行数 0）。多半是这把会话不是管理员，或云端策略没配 admin 分支。");
       } else if (!objectDeleted) {
         setNotice(`《${row.title}》目录行已删，但桶里那份原文删除失败（它成了孤儿，可以在云控制台手动清）。`);
+      } else if (vectorsDeleted === -1) {
+        setNotice(`已删除《${row.title}》（原文＋目录行）。向量那一段没量到结果，稍后可在管理块重看。`);
       } else {
-        setNotice(`已删除《${row.title}》（原文＋目录行）。`);
+        setNotice(`已删除《${row.title}》（原文＋目录行＋向量 ${vectorsDeleted} 块）。`);
       }
       if (rowDeleted > 0) setBooks((prev) => prev.filter((b) => b.content_hash !== row.content_hash));
     } catch (e) {

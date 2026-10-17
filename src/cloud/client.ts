@@ -34,6 +34,7 @@ export interface CloudSession {
 }
 
 export const CLOUD_TABLE_BOOKS = "cloud_books";
+export const CLOUD_TABLE_VECTORS = "cloud_rag_vectors";
 export const CLOUD_BUCKET = "library";
 
 /** 桶里的原文路径形状：`novels/<content_hash>.<ext>`（见方案 §4.2） */
@@ -856,7 +857,7 @@ export async function adminDeleteCloudBook(
   session: CloudSession | null,
   row: Pick<CloudListRow, "content_hash" | "storage_path">,
   deps: WriteDeps = {},
-): Promise<{ objectDeleted: boolean; rowDeleted: number }> {
+): Promise<{ objectDeleted: boolean; rowDeleted: number; vectorsDeleted: number }> {
   const baseUrl = normalizeCloudUrl(cfg.baseUrl);
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
   assertSendable(cfg);
@@ -901,5 +902,25 @@ export async function adminDeleteCloudBook(
   const text = await res.text().catch(() => "");
   if (!res.ok) throw new CloudError(classifyCloudResponse(res.status, text, true), res.status, text);
   const rows = parseArrayBody(text, res.status);
-  return { objectDeleted, rowDeleted: rows.length };
+
+  // ③ 这本书的云端向量（组合审查 C17 立的那格）：书没了向量还在＝占着共享池存储的孤儿
+  //   （每本可几十 MB，比正文还占）。原书删掉后检索入口（本机先有书才查）永远到不了它，
+  //   留着纯属死数据。admin 的 delete 策略放行；数回行与 ② 同判据。
+  try {
+    const vq = `novel_hash=eq.${encodeURIComponent(row.content_hash)}`;
+    const vres: Response = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_VECTORS, vq), {
+      method: "DELETE",
+      headers: cloudHeaders(cfg, session, { Prefer: "return=representation" }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!vres.ok) {
+      // 向量腿的红不顶掉删书本身：书已经删了，向量没删成照实带回去让界面说
+      return { objectDeleted, rowDeleted: rows.length, vectorsDeleted: -1 };
+    }
+    const vtext = await vres.text().catch(() => "");
+    const vectorsDeleted = parseArrayBody(vtext, vres.status).length;
+    return { objectDeleted, rowDeleted: rows.length, vectorsDeleted };
+  } catch {
+    return { objectDeleted, rowDeleted: rows.length, vectorsDeleted: -1 }; // -1＝"没量到"（offline 等），界面照实说，不假装删干净
+  }
 }

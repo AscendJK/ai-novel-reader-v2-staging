@@ -293,7 +293,14 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
     // admin 会话放行（真云四条策略都带 admin 分支）。
     // 不许让它悄悄掉进默认分支：桩会拿"200＋一堆字节"回它，谁把池子那只手加回来就只看见一个像成功的回执
     // （坑 93／115——这一条从 10-09 立那天起就是这个理由，只是射程按 ㊀ 换了）。
-    if (method === "DELETE" && !path.includes("/rest/v1/cloud_data") && !tokenLive?.admin) {
+    if (method === "DELETE" && path.includes("/rest/v1/cloud_rag_vectors") && tokenLive?.admin) {
+      const vparams = new URL(url).searchParams;
+      const vh = vparams.get("novel_hash")?.replace(/^eq\./, "");
+      const gone = vectors.filter((v) => (vh ? v.novel_hash === vh : false));
+      vectors = vectors.filter((v) => !gone.includes(v));
+      return json(200, gone.map((v) => ({ ...v })));
+    }
+    if (method === "DELETE" && !path.includes("/rest/v1/cloud_data") && !path.includes("/rest/v1/cloud_rag_vectors") && !tokenLive?.admin) {
       if (tokenLive && path.includes("/rest/v1/cloud_books")) return json(200, []);
       if (tokenLive && path.includes("/storage/v1/object/")) {
         return json(400, { statusCode: "403", error: "Unauthorized", message: "Access denied", code: "AccessDenied" });
