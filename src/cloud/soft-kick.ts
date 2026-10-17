@@ -109,3 +109,12 @@ export function requestTakeover(): void {
 export function shouldYieldMerge(): boolean {
   return softKick.yielded;
 }
+
+/**
+ * 换身份／云闸重摆时清零（对抗复审实锤：模块级状态没有 reset——登出前最后一帧是
+ * "有别人"的话，新账号的实时合并静默不工作、横幅对新账号说假话）。
+ * 由 realtime.ts 的 syncRealtimeWithGate（teardown 路径）调。
+ */
+export function resetSoftKick(): void {
+  setSoftKick({ peerOnline: false, yielded: false, peerName: null });
+}

@@ -57,7 +57,9 @@ beforeEach(async () => {
   // 所以必须把书名行摆上——书名行一旦没了，那些作废章就变成"已退仓那本书压箱底的收据"，
   // 由 GC 那支新的对等分支当场物理抹（见 `shelf-retreat-local.test.ts` 判据 R3），两条腿别混在一只文件里判。
   await db.novels.clear();
-  await db.novels.put({ id: NOVEL, title: "还在书架上的那本", fileName: "b.txt", fileFormat: "txt", totalChars: 100, createdAt: Date.now() - 10 * DAY, updatedAt: Date.now() - 10 * DAY } as never);
+  // 指纹必填：这一档判的全是"这本书有云副本"的现场（有指纹才有云水位可言）；
+    // 没指纹的书走的是"确认无云副本"的赦免分支（repositories.ts 的 hashByNovel），另一档。
+    await db.novels.put({ id: NOVEL, title: "还在书架上的那本", fileName: "b.txt", fileFormat: "txt", totalChars: 100, createdAt: Date.now() - 10 * DAY, updatedAt: Date.now() - 10 * DAY, contentHash: "f".repeat(64) } as never);
 });
 
 describe("判据 T1｜云端那份副本没见过这条删除 ⇒ 墓碑留着（删掉的笔记不许复活）", () => {
@@ -142,5 +144,19 @@ describe("判据 T2｜地图／图谱接上云端之后，这一道也挂在它�
     markCellSynced("maps", NOVEL, OLD + DAY);
     await cleanupDeletedRecords();
     expect(await mapRow("m-back")).toBeTruthy();
+  });
+
+  // GC 复活窗修复的**赦免分支**（对抗复审第四轮实锤的全局退化）：没有指纹的书结构上
+  // 不可能上过云 ⇒ 云端不可能有副本 ⇒ 墓碑照老规矩清——这条不绿＝纯后端用户的 GC 被废掉。
+  it("赦免臂：这本**没有指纹** ⇒ 没有云水位也照样清（纯后端用户的 GC 不许被新判据废掉）", async () => {
+    // 先把书名行的指纹摘掉（模拟"补指纹之前的旧书"）
+    await getUserDB().novels.update(NOVEL, { contentHash: undefined });
+    await saveNote(tombstone("t-nohash", OLD));
+    setBackendWatermark(OLD + 1000);
+    expect(cloudCellMarkOf("notes", NOVEL)).toBeUndefined();
+    await cleanupDeletedRecords();
+    expect(await row("t-nohash")).toBeUndefined();
+    // 恢复指纹（别的用例还依赖它）
+    await getUserDB().novels.update(NOVEL, { contentHash: "f".repeat(64) });
   });
 });

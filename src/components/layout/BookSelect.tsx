@@ -55,6 +55,7 @@ import { flushUnsent, flushUnsentText, loadUnsent, unsentSummaryText, type Unsen
 import { retreatCloudBook, retreatCloudBookText } from "@/cloud/reconcile";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import { HashBackfill } from "@/components/settings/HashBackfill";
+import { SoftKickBanner } from "@/components/settings/SoftKickBanner";
 import { syncClient } from "@/sync/sync-client";
 import type { NovelMeta } from "@/parsers/types";
 
@@ -1087,6 +1088,7 @@ export function BookSelect() {
                 {notice}
               </p>
             )}
+            <SoftKickBanner />
             {/*
               H7：**架上有、服务器上没有**那几本的可逆入口。用户点过那个确认框的【取消】之后，
               这行字就是他的出口——点「补上去」＝清掉"先不补"那笔账＋把这本补传回服务器。

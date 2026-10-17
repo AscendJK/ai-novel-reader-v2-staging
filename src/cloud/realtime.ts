@@ -29,7 +29,7 @@ import { pullCloudProgress } from "./progress";
 import { pullCloudStacks } from "./stack";
 import type { CloudConfig } from "./client";
 import { notifyCloudDataArrived } from "./realtime-notify";
-import { applyPresenceList, cloudDeviceId, cloudDeviceName, shouldYieldMerge } from "./soft-kick";
+import { applyPresenceList, cloudDeviceId, cloudDeviceName, resetSoftKick, shouldYieldMerge } from "./soft-kick";
 
 /** phoenix 心跳间隔（官方客户端默认 30 秒） */
 const HEARTBEAT_MS = 30_000;
@@ -58,6 +58,8 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let epoch = 0;
 /** 合并那一趟的闸：事件风暴时同一刻只许一趟在飞 */
 let mergeInFlight = false;
+/** presence 本地全量名单（软互踢）：diff 增减往这里叠加，全量帧直接替换 */
+let presencePeers: Array<{ deviceId: string; deviceName: string }> = [];
 
 function setState(patch: Partial<RealtimeStatus>): void {
   Object.assign(status, patch);
@@ -124,6 +126,9 @@ function teardown(reason: string): void {
     try { socket.close(); } catch { /* 已经断了的 socket close 再抛没有信息量 */ }
     socket = null;
   }
+  // 软互踢状态跟着清（对抗复审实锤：登出前最后一帧"有别人"残留 ⇒ 新账号实时合并静默不工作＋横幅说假话）
+  presencePeers = [];
+  resetSoftKick();
   console.info(`[realtime] 停用（${reason}）——「读取云端书库」按钮照旧`);
   setState({ state: "down" });
   return;
@@ -162,14 +167,16 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
     // presence join：把自己挂上去（deviceId+deviceName）。**不带 user_id**——
     // presence 名单只在本通道内可见，通道名带 deviceId＝各设备各一间房……不对：
     // 软互踢要的是"同账号的设备互见"，而通道名必须相同才能互相看见。用固定房间名
-    // `anr-presence`（同朵云上同账号的设备都进这间——名单可能混入别的账号的设备，
-    // 但 presence 载荷只有我们自己在 join 时放的 deviceId/deviceName，无凭据无数据，可接受；
-    // 判"该让位"按名单里有没有**别的 deviceId**，混入的陌生设备也会触发提示——保守方向，可接受）。
+    // `anr-presence`。⚠ 代价（对抗复审#1，如实记）：同一 publishableKey 的**所有**用户
+    // 设备同房——混入的陌生设备也会触发本台的让位提示（合并静默降级，手动路径仍在）；
+    // 泄漏面＝UUID＋浏览器名，无账号无内容。按 user_id 分间才是根治，那要官方 SDK 的
+    // Realtime 鉴权那套，暂不做。
     send(ws, presenceTopic, "phx_join", {
       config: {
         presence: { key: cloudDeviceId() },
       },
-      // phoenix presence 的元数据放 extended payload 里
+      // phoenix presence 的元数据：`presence_state`/`presence_diff` 的 metas 里带着它回，
+      // 对手的名字就是从这里读的（对抗复审#3：之前元数据没接线，横幅恒说"另一台设备"）
       device_name: cloudDeviceName(),
     });
     heartbeatTimer = setInterval(() => {
@@ -197,26 +204,33 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
     if (Array.isArray(changes) && changes.length > 0) { void mergeAll(cfg); return; }
     // presence 帧（软互踢）：`presence_state`（全量名单）／`presence_diff`（增减）。
     // state 的形状＝{ [presenceKey]: { metas: [...] } }——presenceKey 就是我们 join 时给的 deviceId。
-    // topic 按各自的 deviceId 拼的：对手的 presence 帧走**它的** topic，前缀匹配才是对的口径
-    if (typeof msg.topic === "string" && msg.topic.startsWith("realtime:anr-presence:") && (msg.event === "presence_state" || msg.event === "presence_diff")) {
-      const p = (msg.payload ?? {}) as { joins?: Record<string, unknown>; leaves?: Record<string, unknown>; state?: Record<string, unknown> };
-      // diff 只带增减：并进一份本地名单再判。简化实现＝每次都要求全量 state；
-      // 真云上 presence_state 在 join 后必来一发全量，diff 只在上下线时来——
-      // diff 到来时向上叠加（joins 并入、leaves 剔除），够判"还有没有别人"。
+    // 帧的 topic 按各自的 deviceId 拼（对手的帧走它的 topic），前缀匹配才是对的口径。
+    // **本地维护全量名单**（对抗复审实锤：diff 只带增减，phoenix presence 没有周期性全量——
+    // 只靠 leave 帧"清空重判"会在对手静默在线时被一次无关 leave 永久误判成"全下线"自动夺回）。
+    if (typeof msg.topic === "string" && msg.topic.startsWith("realtime:anr-presence") && (msg.event === "presence_state" || msg.event === "presence_diff")) {
+      const p = (msg.payload ?? {}) as {
+        joins?: Record<string, { metas?: Array<{ device_name?: string }> }>;
+        leaves?: Record<string, unknown>;
+        state?: Record<string, { metas?: Array<{ device_name?: string }> }>;
+      };
       if (msg.event === "presence_state" && p.state) {
-        const peers = Object.keys(p.state).filter((k) => k !== cloudDeviceId());
-        applyPresenceList(peers.map((k) => ({ deviceId: k, deviceName: "另一台设备" })));
+        // 全量帧：直接替换本地名单
+        presencePeers = Object.entries(p.state)
+          .filter(([k]) => k !== cloudDeviceId())
+          .map(([k, v]) => ({ deviceId: k, deviceName: v?.metas?.[0]?.device_name || "另一台设备" }));
       } else if (msg.event === "presence_diff") {
-        const joinKeys = p.joins ? Object.keys(p.joins).filter((k) => k !== cloudDeviceId()) : [];
-        const leaveKeys = p.leaves ? Object.keys(p.leaves) : [];
-        if (joinKeys.length > 0) applyPresenceList([{ deviceId: joinKeys[0], deviceName: "另一台设备" }]);
-        else if (leaveKeys.length > 0) {
-          // 有人走了：重判（如果走的那台是唯一对手，自动夺回）。本地名单没有全量，
-          // 保守做法＝重新要一发全量（phoenix 无这个原语）——按"走了就当没有别人"处理，
-          // 对手真还在的话它的下一次 presence 心跳 diff 会再把提示拉回来。
-          applyPresenceList([]);
+        // 增减帧：并入/剔除本地名单（名单在我们手里，不再瞎猜全量）
+        const me = cloudDeviceId();
+        if (p.leaves) for (const k of Object.keys(p.leaves)) presencePeers = presencePeers.filter((x) => x.deviceId !== k);
+        if (p.joins) {
+          for (const [k, v] of Object.entries(p.joins)) {
+            if (k === me) continue;
+            presencePeers = presencePeers.filter((x) => x.deviceId !== k);
+            presencePeers.push({ deviceId: k, deviceName: v?.metas?.[0]?.device_name || "另一台设备" });
+          }
         }
       }
+      applyPresenceList(presencePeers);
       return;
     }
   };

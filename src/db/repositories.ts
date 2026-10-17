@@ -705,9 +705,11 @@ async function collectExpired<T extends { id: string; deleted?: number; updatedA
     }
     if (cloudMarkOf) {
       const mark = cloudMarkOf(rec);
-      // 水位 undefined＝这台不知道云端有没有副本 ⇒ 保守保留（防复活）；有水位才按"两副本都见过"判
+      // 水位 undefined＝这台不知道云端有没有副本 ⇒ 保守保留（防复活）
+      // 水位 0＝这本书没有指纹，结构上不可能上过云 ⇒ 云检查跳过（按后端水位那半判）
+      // 有水位才按"两副本都见过"判（云水位比墓碑新 ⇒ 云已带上这次删除 ⇒ 可清）
       if (mark === undefined) return;
-      if (typeof rec.updatedAt === "number" && rec.updatedAt >= mark) return;
+      if (mark > 0 && typeof rec.updatedAt === "number" && rec.updatedAt >= mark) return;
     }
     expired.push(rec);
   });
@@ -740,12 +742,33 @@ async function doCleanupDeletedRecords() {
   // 四枚都挂：notes／summaries 是二期，maps／graphs 是三期——**接上云端的那一刻起就必须挂**，
   // 否则有这个现场：这台删掉地图、云开关关着三十天 → 墓碑被 GC 物理抹掉 → 之后开云第一次取回，
   // 云上那格还活着 ⇒ **删掉的地图在这台复活**（制作人拍二期形状时点名的就是这一格，换了类不换病）。
-  // 从没推过云的那些本子水位是 `undefined` ⇒ 按老规矩走，墓碑不会被永久留在盘上。
+  // 水位 undefined（这本书有指纹、但这一类从没成功上过云）＝"这台不知道云端有没有副本"
+  // ⇒ 保守保留（GC 复活窗修复 2e3019c）；**这本书连指纹都没有** ⇒ 结构上不可能上过云
+  // ⇒ 水位按 0（确认无副本）处理，照老规矩清——没有这条赦免，纯后端用户的墓碑全部永留
+  //（对抗复审第四轮实锤的全局 GC 退化）。
   const cloudMarks = cloudCellMarks();
-  const cloudNoteMark = (rec: { novelId: string }) => cloudMarks.notes?.[rec.novelId];
-  const cloudSummaryMark = (rec: { novelId: string }) => cloudMarks.summaries?.[rec.novelId];
-  const cloudGraphMark = (rec: { novelId: string }) => cloudMarks.graphs?.[rec.novelId];
-  const cloudMapMark = (rec: { novelId: string }) => cloudMarks.maps?.[rec.novelId];
+  // 每本的指纹（GC 复活窗修复的赦免分支用）：墓碑所属的书**没有指纹** ⇒ 结构上不可能上过云
+  //（云推手第一步就是 no_hash 跳过，cell.ts:249-250）⇒ 云端不可能有副本，墓碑照老规矩清——
+  // 没有这一赦免，纯后端用户（永远不配云）的墓碑会全部永留（对抗复审第四轮实锤：全局 GC 退化）。
+  const hashByNovel = new Map<string, string | undefined>(
+    (await db.novels.toArray()).map((n) => [n.id, n.contentHash ?? undefined]),
+  );
+  const cloudNoteMark = (rec: { novelId: string }) => {
+    if (!hashByNovel.get(rec.novelId)) return 0; // 0＝"确认无云副本"，可清
+    return cloudMarks.notes?.[rec.novelId];
+  };
+  const cloudSummaryMark = (rec: { novelId: string }) => {
+    if (!hashByNovel.get(rec.novelId)) return 0;
+    return cloudMarks.summaries?.[rec.novelId];
+  };
+  const cloudGraphMark = (rec: { novelId: string }) => {
+    if (!hashByNovel.get(rec.novelId)) return 0;
+    return cloudMarks.graphs?.[rec.novelId];
+  };
+  const cloudMapMark = (rec: { novelId: string }) => {
+    if (!hashByNovel.get(rec.novelId)) return 0;
+    return cloudMarks.maps?.[rec.novelId];
+  };
   try {
     // 分批收集（游标流式，不一次性加载全表到内存）
     // 其余四表要求 tombstone 已推送（updatedAt < lastPushTime）才物理删除；
