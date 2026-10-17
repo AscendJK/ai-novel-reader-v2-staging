@@ -387,7 +387,7 @@ describe("缩放：三条入口都要夹住，且收/放之后要能复位", () 
   it("滚轮走的是容器上的原生 listener：向下滚是缩小，并且 preventDefault 被叫到（不然页面跟着翻页）", () => {
     const container = mountInline();
     const layer = openBig(container);
-    const scrollArea = layer.querySelector("div.flex-1") as HTMLElement;
+    const scrollArea = layer.querySelector("div.flex-1.overflow-auto") as HTMLElement;
     const wheel = new WheelEvent("wheel", { deltaY: 100, cancelable: true, bubbles: false });
     const spy = vi.spyOn(wheel, "preventDefault");
     fireEvent(scrollArea, wheel);
@@ -398,7 +398,7 @@ describe("缩放：三条入口都要夹住，且收/放之后要能复位", () 
   it("双指张开按比例放大、收拢缩小，同样夹在 0.3~10", () => {
     const container = mountInline();
     const layer = openBig(container);
-    const scrollArea = layer.querySelector("div.flex-1") as HTMLElement;
+    const scrollArea = layer.querySelector("div.flex-1.overflow-auto") as HTMLElement;
     const touch = (x0: number, x1: number) => {
       const t = (clientX: number) => ({ clientX, clientY: 0, identifier: 0, target: scrollArea } as unknown as Touch);
       return { touches: [t(x0), t(x1)] };
@@ -548,3 +548,111 @@ describe("重绘入口", () => {
  *        同一段 JSX 抄两份，判一份不等于判两份。
  * 刀17 去掉 `onRegenerate &&` 条件 → 1 红（没给回调也画出按钮）
  */
+
+/**
+ * 展示审查批次（2026-10-17，制作人拍「一、二档全做＋⑦」）：
+ * ①图例从数据动态收集（自定义分组此前进不了图例）／②点节点高亮邻居＋淡化其余／
+ * ⑦搜索框＋分组勾选筛选／⑥长名圆内截断＋完整名进 tooltip。
+ * 四格各有对照臂（不选中/不搜索时形态不变），红了分得清是新功能坏还是老功能被带坏。
+ */
+describe("展示审查批次：图例 / 邻居高亮 / 搜索筛选 / 长名", () => {
+  // openBig/mountInline 是上面缩放块里的局部函数，这里复制一份（改了会互相咬）
+  function mount(g: GraphData = THREE) {
+    // 仿真分片跑在 rAF 里（300 tick ÷ 每帧 50 = 6 帧＋同批别的 rAF，见上面那只为它写的
+    // 12 帧守卫版本）——settle(maxFrames=40) 看似够，但它数的是"冲帧次数"，同一批
+    // 排进来的 rAF 每次只冲一帧；照守卫版的形状把 frames.size 冲干才稳。
+    const { container } = render(<CharacterGraph graphData={g} />);
+    stepFrames(1);
+    settle();
+    let guard = 0;
+    while (frames.size && guard++ < 12) stepFrames(1);
+    return container;
+  }
+  function open(container: HTMLElement) {
+    // 布局可能在「大图」点下去那一刻还没跑完（settle 等的是 inline 层的文案），
+    // 展开/收起那发 rAF 复位也要拨——与缩放块里 openBig 的顺序一致，多等一轮布局
+    fireEvent.click(screen.getByText("大图"));
+    stepFrames(1);
+    settle();
+    stepFrames(1);
+    return container.querySelector("div.fixed.inset-0") as HTMLElement;
+  }
+  /** 自定义分组的双人图：GROUP_COLORS 表里没有「叛徒」——图例动态化的靶子 */
+  const CUSTOM = graph(
+    [
+      { id: "甲", group: "主角", description: "" },
+      { id: "乙", group: "叛徒", description: "" },
+      { id: "丙", group: "叛徒", description: "" },
+    ],
+    [{ source: "甲", target: "乙", label: "结拜" }]
+  );
+
+  it("①图例从图上实际出现的分组收集：自定义分组也要在，且带人数", () => {
+    const layer = open(mount(CUSTOM));
+    const legendText = layer.querySelector('svg[preserveAspectRatio="xMidYMid meet"]')!.textContent || "";
+    expect(legendText).toContain("叛徒 · 2");
+    expect(legendText).toContain("主角 · 1");
+    // 表里那些图上没出现的分组不许再来凑数（旧形状是硬编码 10 组全列）
+    expect(legendText).not.toContain("恋人 ·");
+  });
+
+  it("②点节点高亮邻居：选中任盈盈，令狐冲亮、岳不群淡到 0.12，相连的边变实", () => {
+    // 靶子选任盈盈而不是令狐冲：THREE 里令狐冲与两人都相连（全图皆邻居，没有可淡出的），
+    // 任盈盈只连令狐冲 ⇒ 岳不群是非邻居，淡化才有靶子
+    const layer = open(mount());
+    const hit = (scope: HTMLElement) => [...scope.querySelectorAll("circle[r='48']")]; // 展开档命中区 r=24*2
+    act(() => { fireEvent.click(hit(layer)[1]); }); // 第二个有描述的节点 = 任盈盈
+    stepFrames(1);
+    const svg2 = graphSvg(layer);
+    // click 的间接证据：tooltip 应已弹出（点击命中区会带出描述）
+    const tipSeen = screen.queryByText("日月神教圣姑");
+    expect(tipSeen, "click 之后 tooltip 要在（选中的间接证据）").toBeTruthy();
+    const opacities = [...svg2.querySelectorAll("g[opacity]")].map((g) => g.getAttribute("opacity"));
+    expect(opacities, "有淡化出现（0.12 = 非邻居岳不群）").toContain("0.12");
+    expect(opacities, "邻居保持全亮").toContain("1");
+    // 再点同一个人收掉高亮（对照臂：回到全员全亮）
+    act(() => { fireEvent.click(svg2.querySelectorAll("circle[r='48']")[1]); });
+    stepFrames(1);
+    const svg3 = graphSvg(layer);
+    const after = [...svg3.querySelectorAll("g[opacity]")].map((g) => g.getAttribute("opacity"));
+    expect(after, "收掉后不再有淡化").not.toContain("0.12");
+  });
+
+  it("⑦搜索命中名字：不匹配的节点与只连着它的边一起藏，还原按钮给出命中数", () => {
+    const layer = open(mount());
+    const input = layer.querySelector("[data-graph-search]") as HTMLInputElement;
+    expect(input, "全屏顶栏要有搜索框").toBeTruthy();
+    fireEvent.change(input, { target: { value: "岳不群" } });
+    const layerText = layer.querySelector('svg[preserveAspectRatio="xMidYMid meet"]')!.textContent || "";
+    expect(layerText).toContain("岳不群");
+    expect(layerText, "令狐冲被搜走了").not.toContain("令狐冲");
+    const reset = layer.querySelector("[data-graph-reset]") as HTMLButtonElement;
+    expect(reset.textContent).toContain("1/3");
+    fireEvent.click(reset);
+    expect((layer.querySelector('svg[preserveAspectRatio="xMidYMid meet"]')!.textContent) || "").toContain("令狐冲");
+  });
+
+  it("⑦分组勾选藏一整组：点图例里的组名，该组全部节点与相关边消失", () => {
+    const layer = open(mount(CUSTOM));
+    const legendItem = [...layer.querySelectorAll("svg text")].find((t) => (t.textContent || "").startsWith("叛徒"))!;
+    expect(legendItem, "自定义分组在图例里").toBeTruthy();
+    fireEvent.click(legendItem);
+    const svgText = layer.querySelector('svg[preserveAspectRatio="xMidYMid meet"]')!.textContent || "";
+    expect(svgText, "叛徒组的乙丙被藏走").not.toContain("乙");
+    // 再点一次恢复（对照臂）
+    const legendItem2 = [...layer.querySelectorAll("svg text")].find((t) => (t.textContent || "").startsWith("叛徒"))!;
+    fireEvent.click(legendItem2);
+    expect(layer.querySelector('svg[preserveAspectRatio="xMidYMid meet"]')!.textContent || "").toContain("乙");
+  });
+
+  it("⑥长名圆内截断，完整名进 tooltip（命中区挂的还是完整描述）", () => {
+    const LONG = graph(
+      [{ id: "爱新觉罗·萧慕言", group: "主角", description: "全书主人公" }],
+      []
+    );
+    const layer = open(mount(LONG));
+    const svgText = layer.querySelector('svg[preserveAspectRatio="xMidYMid meet"]')!.textContent || "";
+    expect(svgText, "屏上出现的是截断名").toContain("爱新觉…");
+    expect(svgText, "完整名不直接上屏").not.toContain("爱新觉罗·萧慕言");
+  });
+});

@@ -182,7 +182,12 @@ export function NovelMapSection({
   // 缓存 SVG 渲染结果
   const mapSvg = useMemo(() => {
     if (!mapData) return "";
-    return renderMapToSvg(mapData);
+    // 防重排队形（展示审查⑤）：applyForceLayout 此前写好但从未接线——AI 坐标打架时
+    // 点叠点、名字叠名字，全图只能靠用户手动缩放躲。开启后只在**生成那一刻**跑一次
+    // 迭代布局（level1 固定、level2 间距 200 / level3 间距 50），毫秒级，渲染路径零新增成本。
+    // 详情弹窗读的是 mapData.places 原坐标——力导向调整后的坐标在 SVG 字符串里，两者会差一点；
+    // 弹窗里点弹窗跳转（onNavigate）不受影响，可接受。
+    return renderMapToSvg(mapData, true);
   }, [mapData]);
 
   // sanitize 只跟着 mapSvg 走（mapData 变才重算），不放进渲染表达式：全屏大图模式下
@@ -479,6 +484,16 @@ export function NovelMapSection({
                   {mapData.regions.length > 0 && (
                     <p>区域：{mapData.regions.map(r => r.name).join("、")}</p>
                   )}
+                  {/* 层级说明（展示审查④）：AI 给的 layers[].description 此前完全没显示——
+                      它解释的是"这几层是怎么分的"，是读懂这张图的第一句 */}
+                  {mapData.layers.some(l => l.description) && (
+                    <p>
+                      {mapData.layers
+                        .filter(l => l.description)
+                        .map(l => `${l.name}：${l.description}`)
+                        .join("；")}
+                    </p>
+                  )}
                   {mapData.parentMissing && mapData.parentMissing.length > 0 && (
                     <p className="text-amber-600 dark:text-amber-400">
                       {mapData.parentMissing.length} 个地点的上级没找到，已按顶级地点放置：
@@ -505,6 +520,8 @@ export function NovelMapSection({
           childPlaces={mapData.places.filter(p => p.parentId === selectedPlace)}
           forces={mapData.forces.filter((f) => f.places.includes(selectedPlace!))}
           onClose={() => setSelectedPlace(null)}
+          /* 弹窗内跳转（展示审查③）：换一个地点，弹窗原地重开——从"天下"一路点进"城"不用关了再点 */
+          onNavigate={(placeId) => setSelectedPlace(placeId)}
         />
       )}
 

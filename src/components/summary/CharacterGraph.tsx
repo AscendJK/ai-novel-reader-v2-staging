@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { forceSimulation, forceLink, forceManyBody, forceCenter, forceCollide } from "d3-force";
 import type { GraphData } from "@/hooks/useSummarizer";
 import { Button } from "@/components/ui/button";
@@ -43,6 +43,13 @@ function getColor(group: string): string {
 interface SimNode { id: string; group: string; description: string; x: number; y: number }
 interface SimEdge { source: SimNode; target: SimNode; label: string; autoLinked?: boolean }
 
+/** 名字超过多宽算"长名"：圆内画得下的是 4 个汉字，更长的截断＋完整名进 tooltip（展示审查⑥） */
+const NAME_INLINE_LIMIT = 4;
+
+function displayName(id: string): string {
+  return id.length > NAME_INLINE_LIMIT ? id.slice(0, NAME_INLINE_LIMIT - 1) + "…" : id;
+}
+
 export function CharacterGraph({ graphData, onRegenerate }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -54,6 +61,60 @@ export function CharacterGraph({ graphData, onRegenerate }: Props) {
   const [zoom, setZoom] = useState(1);
   const [tooltip, setTooltip] = useState<{ desc: string; x: number; y: number } | null>(null);
   const [ttScreen, setTTScreen] = useState<{ sx: number; sy: number }>({ sx: 0, sy: 0 });
+  // 展示审查②＋⑦：选中节点（高亮邻居）、搜索串、勾掉的分组
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [hiddenGroups, setHiddenGroups] = useState<Set<string>>(new Set());
+
+  /** 图上真正出现的分组（从数据收集，不是硬编码表）：模型自定义分组也有图例（展示审查①） */
+  const presentGroups = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of graphData.nodes) counts.set(n.group, (counts.get(n.group) ?? 0) + 1);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [graphData]);
+
+  /** 筛选＋搜索后的可见节点集合。搜索命中名字或描述；分组勾选直接藏一整组。 */
+  const visibleIds = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const s = new Set<string>();
+    for (const n of graphData.nodes) {
+      if (hiddenGroups.has(n.group)) continue;
+      if (q && !(n.id.toLowerCase().includes(q) || (n.description ?? "").toLowerCase().includes(q))) continue;
+      s.add(n.id);
+    }
+    // 搜索/筛选命中的节点之间的边才显示；两端有一端被藏走就跟着藏
+    return s;
+  }, [graphData, query, hiddenGroups]);
+
+  /** 邻居表：选中某人时，他与谁相连（展示审查②） */
+  const neighbors = useMemo(() => {
+    if (!selectedId) return null;
+    const s = new Set<string>([selectedId]);
+    for (const e of graphData.edges) {
+      if (e.source === selectedId) s.add(e.target);
+      if (e.target === selectedId) s.add(e.source);
+    }
+    return s;
+  }, [graphData, selectedId]);
+
+  const dimOpacity = (id: string): number => {
+    if (!neighbors) return 1;
+    return neighbors.has(id) ? 1 : 0.12;
+  };
+  const edgeOpacity = (e: SimEdge): number | undefined => {
+    if (!neighbors) return undefined;
+    const sid = (e.source as SimNode).id;
+    const tid = (e.target as SimNode).id;
+    return neighbors.has(sid) && neighbors.has(tid) ? 0.75 : 0.06;
+  };
+
+  const toggleGroup = useCallback((group: string) => {
+    setHiddenGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(group)) next.delete(group); else next.add(group);
+      return next;
+    });
+  }, []);
 
   // Pinch-to-zoom state
   const pinchStartDist = useRef(0);
@@ -301,38 +362,44 @@ export function CharacterGraph({ graphData, onRegenerate }: Props) {
         <div className="w-full h-full flex items-center justify-center">
           <svg ref={svgRef} viewBox={viewBoxStr}
             className="w-full h-full" preserveAspectRatio="xMidYMid meet">
-            {simData.nodes.map((n) => (
-              <g key={n.id}>
-                <circle cx={n.x} cy={n.y} r={nodeRadius} fill={getColor(n.group)}
-                  stroke="var(--background)" strokeWidth={1.5} />
-                <text x={n.x} y={n.y} textAnchor="middle" dominantBaseline="middle" dy="0.1em"
-                  className="fill-foreground font-medium" fontSize={fontSize}>
-                  {n.id}
-                </text>
-                {n.description && (
-                  <circle cx={n.x} cy={n.y} r={nodeRadius * 2} fill="transparent" style={{ pointerEvents: "all", cursor: "pointer" }}
-                    onMouseEnter={(e) => { setTooltip({ desc: n.description, x: n.x, y: n.y }); setTTScreen({ sx: e.clientX, sy: e.clientY }); }}
-                    onMouseMove={(e) => setTTScreen({ sx: e.clientX, sy: e.clientY })}
-                    onMouseLeave={() => setTooltip(null)}
-                    onClick={() => setTooltip((prev) => prev ? null : { desc: n.description, x: n.x, y: n.y })}
-                  />
-                )}
-              </g>
-            ))}
             {simData.edges.map((e, i) => {
               if (!e.source || !e.target) return null;
+              if (!visibleIds.has((e.source as SimNode).id) || !visibleIds.has((e.target as SimNode).id)) return null;
               const mx = (e.source.x + e.target.x) / 2;
               const my = (e.source.y + e.target.y) / 2;
               return (
                 <g key={`e-${i}`}>
                   <line x1={e.source.x} y1={e.source.y} x2={e.target.x} y2={e.target.y}
-                    stroke="currentColor" strokeOpacity={0.12} strokeWidth={0.8}
+                    stroke="currentColor" strokeOpacity={edgeOpacity(e) ?? 0.12} strokeWidth={0.8}
                     strokeDasharray={e.autoLinked ? "4 3" : undefined} />
                   <text x={mx} y={my} textAnchor="middle" dominantBaseline="middle"
-                    className="fill-muted-foreground" fontSize={fontSize * 0.85} dy={6}>
+                    className="fill-muted-foreground" fontSize={fontSize * 0.85} dy={6}
+                    opacity={dimOpacity((e.source as SimNode).id)}>
                     {e.label}
                   </text>
                 </g>
+              );
+            })}
+            {simData.nodes.map((n) => {
+              if (!visibleIds.has(n.id)) return null;
+              const selected = selectedId === n.id;
+              return (
+              <g key={n.id} opacity={dimOpacity(n.id)}>
+                <circle cx={n.x} cy={n.y} r={nodeRadius} fill={getColor(n.group)}
+                  stroke={selected ? "var(--primary)" : "var(--background)"} strokeWidth={selected ? 3 : 1.5} />
+                <text x={n.x} y={n.y} textAnchor="middle" dominantBaseline="middle" dy="0.1em"
+                  className="fill-foreground font-medium" fontSize={fontSize}>
+                  {displayName(n.id)}
+                </text>
+                {n.description && (
+                  <circle cx={n.x} cy={n.y} r={nodeRadius * 2} fill="transparent" style={{ pointerEvents: "all", cursor: "pointer" }}
+                    onMouseEnter={(e) => { setTooltip({ desc: n.id.length > NAME_INLINE_LIMIT ? `${n.id}\n${n.description}` : n.description, x: n.x, y: n.y }); setTTScreen({ sx: e.clientX, sy: e.clientY }); }}
+                    onMouseMove={(e) => setTTScreen({ sx: e.clientX, sy: e.clientY })}
+                    onMouseLeave={() => setTooltip(null)}
+                    onClick={() => { setSelectedId((prev) => (prev === n.id ? null : n.id)); setTooltip((prev) => prev ? null : { desc: n.description, x: n.x, y: n.y }); }}
+                  />
+                )}
+              </g>
               );
             })}
           </svg>
@@ -386,7 +453,7 @@ export function CharacterGraph({ graphData, onRegenerate }: Props) {
       </div>
       {/* Inline tooltip - fixed positioning to avoid overflow-hidden clipping */}
       {!expanded && tooltip && (
-        <div className="fixed z-[60] px-2 py-1 rounded bg-black/90 text-white text-xs max-w-56 pointer-events-none"
+        <div className="fixed z-[60] px-2 py-1 rounded bg-black/90 text-white text-xs max-w-56 pointer-events-none whitespace-pre-line"
           style={{ left: ttScreen.sx + 12, top: ttScreen.sy - 10 }}>
           {tooltip.desc}
         </div>
@@ -396,7 +463,7 @@ export function CharacterGraph({ graphData, onRegenerate }: Props) {
       {expanded && (
         <div className="fixed inset-0 z-50 bg-background/95 flex flex-col">
           {/* Top bar */}
-          <div className="flex items-center justify-between px-4 py-2 border-b shrink-0">
+          <div className="flex items-center justify-between px-4 py-2 border-b shrink-0 gap-2">
             <div className="flex gap-1.5 items-center">
               <Button variant="outline" size="icon" className="h-7 w-7" onClick={() => handleZoom(-0.2)} title="缩小" aria-label="缩小">
                 <ZoomOut className="h-3.5 w-3.5" />
@@ -405,6 +472,25 @@ export function CharacterGraph({ graphData, onRegenerate }: Props) {
               <Button variant="outline" size="icon" className="h-7 w-7" onClick={() => handleZoom(0.2)} title="放大" aria-label="放大">
                 <ZoomIn className="h-3.5 w-3.5" />
               </Button>
+            </div>
+            {/* 搜索＋清除筛选（展示审查⑦）：找人不靠眼睛扫。筛选态时显示命中数与一键还原 */}
+            <div className="flex items-center gap-1.5 flex-1 max-w-xs">
+              <input
+                id="graph-search"
+                name="graph-search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜名字或描述…"
+                aria-label="搜索人物"
+                data-graph-search
+                className="h-7 text-xs border rounded px-2 bg-background flex-1 min-w-0"
+              />
+              {(query || hiddenGroups.size > 0) && (
+                <Button variant="ghost" size="sm" className="h-7 text-xs shrink-0" data-graph-reset
+                  onClick={() => { setQuery(""); setHiddenGroups(new Set()); }}>
+                  {visibleIds.size}/{simData.nodes.length} · 还原
+                </Button>
+              )}
             </div>
             <Button variant="outline" size="icon" onClick={() => setExpanded(false)} aria-label="关闭全屏">
               <X className="h-4 w-4" />
@@ -437,44 +523,57 @@ export function CharacterGraph({ graphData, onRegenerate }: Props) {
               >
                 {simData.edges.map((e, i) => {
                   if (!e.source || !e.target) return null;
+                  if (!visibleIds.has((e.source as SimNode).id) || !visibleIds.has((e.target as SimNode).id)) return null;
                   const mx = (e.source.x + e.target.x) / 2;
                   const my = (e.source.y + e.target.y) / 2;
                   return (
                     <g key={`ee-${i}`}>
                       <line x1={e.source.x} y1={e.source.y} x2={e.target.x} y2={e.target.y}
-                        stroke="currentColor" strokeOpacity={0.15} strokeWidth={1.5}
+                        stroke="currentColor" strokeOpacity={edgeOpacity(e) ?? 0.15} strokeWidth={1.5}
                         strokeDasharray={e.autoLinked ? "6 4" : undefined} />
                       <text x={mx} y={my} textAnchor="middle" dominantBaseline="middle"
-                        className="fill-muted-foreground" fontSize={fontSize} dy={8}>
+                        className="fill-muted-foreground" fontSize={fontSize} dy={8}
+                        opacity={dimOpacity((e.source as SimNode).id)}>
                         {e.label}
                       </text>
                     </g>
                   );
                 })}
-                {simData.nodes.map((n) => (
-                  <g key={n.id}>
+                {simData.nodes.map((n) => {
+                  if (!visibleIds.has(n.id)) return null;
+                  const selected = selectedId === n.id;
+                  return (
+                  <g key={n.id} opacity={dimOpacity(n.id)}>
                     <circle cx={n.x} cy={n.y} r={nodeRadius} fill={getColor(n.group)}
-                      stroke="var(--background)" strokeWidth={2} />
+                      stroke={selected ? "var(--primary)" : "var(--background)"} strokeWidth={selected ? 3 : 2} />
                     <text x={n.x} y={n.y} textAnchor="middle" dominantBaseline="middle" dy="0.1em"
                       className="fill-foreground font-medium" fontSize={fontSize}>
-                      {n.id}
+                      {displayName(n.id)}
                     </text>
                     {n.description && (
                       <circle cx={n.x} cy={n.y} r={nodeRadius * 2} fill="transparent" style={{ pointerEvents: "all", cursor: "pointer" }}
-                        onMouseEnter={(e) => { setTooltip({ desc: n.description, x: n.x, y: n.y }); setTTScreen({ sx: e.clientX, sy: e.clientY }); }}
+                        onMouseEnter={(e) => { setTooltip({ desc: n.id.length > NAME_INLINE_LIMIT ? `${n.id}\n${n.description}` : n.description, x: n.x, y: n.y }); setTTScreen({ sx: e.clientX, sy: e.clientY }); }}
                         onMouseMove={(e) => setTTScreen({ sx: e.clientX, sy: e.clientY })}
                         onMouseLeave={() => setTooltip(null)}
-                        onClick={() => setTooltip((prev) => prev ? null : { desc: n.description, x: n.x, y: n.y })}
+                        onClick={() => { setSelectedId((prev) => (prev === n.id ? null : n.id)); setTooltip((prev) => prev ? null : { desc: n.description, x: n.x, y: n.y }); }}
                       />
                     )}
                   </g>
-                ))}
-                {/* Legend */}
-                <g transform={`translate(${maxX - 160}, ${minY + 10})`}>
-                  {Object.entries(GROUP_COLORS).slice(0, -1).map(([group, color], i) => (
-                    <g key={group} transform={`translate(0, ${i * 18})`}>
-                      <circle cx={0} cy={0} r={4} fill={color} />
-                      <text x={10} y={3} className="fill-muted-foreground" fontSize={10}>{group}</text>
+                  );
+                })}
+                {/* Legend — 从图上实际出现的分组收集（展示审查①：模型自定义分组此前进不了图例）。
+                    带勾选：点一下藏/显该组（展示审查⑦）。 */}
+                <g transform={`translate(${maxX - 170}, ${minY + 10})`}>
+                  {presentGroups.map(([group, count], i) => (
+                    <g key={group} transform={`translate(0, ${i * 20})`} style={{ cursor: "pointer" }}
+                      onClick={() => toggleGroup(group)}
+                      opacity={hiddenGroups.has(group) ? 0.35 : 1}>
+                      <circle cx={0} cy={0} r={5} fill={getColor(group)}
+                        stroke="var(--background)" strokeWidth={1} />
+                      <text x={11} y={3.5} className="fill-muted-foreground" fontSize={10}
+                        textDecoration={hiddenGroups.has(group) ? "line-through" : undefined}>
+                        {group} · {count}
+                      </text>
                     </g>
                   ))}
                 </g>
@@ -482,7 +581,7 @@ export function CharacterGraph({ graphData, onRegenerate }: Props) {
             </div>
             {/* Tooltip */}
             {tooltip && (
-              <div className="fixed z-[60] px-2 py-1 rounded bg-black/90 text-white text-xs max-w-56 pointer-events-none"
+              <div className="fixed z-[60] px-2 py-1 rounded bg-black/90 text-white text-xs max-w-56 pointer-events-none whitespace-pre-line"
                 style={{ left: ttScreen.sx + 12, top: ttScreen.sy - 10 }}>
                 {tooltip.desc}
               </div>

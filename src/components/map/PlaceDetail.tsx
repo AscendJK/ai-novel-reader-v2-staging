@@ -45,11 +45,15 @@ interface PlaceDetailProps {
   }>;
   /** 关闭回调 */
   onClose: () => void;
+  /** 跳到另一个地点（展示审查③）：上级/下级从静态徽章变成可点——"从天下点进郡再点进城"是
+      地图最自然的用法，此前导航在弹窗里是断的 */
+  onNavigate?: (placeId: string) => void;
 }
 
-export function PlaceDetail({ place, layers, parentPlace, childPlaces, forces, onClose }: PlaceDetailProps) {
-  // 获取层级名称
-  const layerName = layers.find(l => l.level === place.level)?.name || `层级 ${place.level}`;
+export function PlaceDetail({ place, layers, parentPlace, childPlaces, forces, onClose, onNavigate }: PlaceDetailProps) {
+  // 获取层级信息（名字＋那句 AI 给的说明——此前 layers.description 完全没显示，展示审查④）
+  const layer = layers.find(l => l.level === place.level);
+  const layerName = layer?.name || `层级 ${place.level}`;
 
   return (
     // 遮罩这一层必须自己能滚：原来是 `flex items-center justify-center`，卡片比视口高时
@@ -74,6 +78,12 @@ export function PlaceDetail({ place, layers, parentPlace, childPlaces, forces, o
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {/* 层级说明（展示审查④）：AI 给的 layers.description 此前弃用——它说的正是
+              "这一层是什么"（如"大陆之上的行政划分"），放在层级徽章正下方最贴切 */}
+          {layer?.description && (
+            <p className="text-xs text-muted-foreground/80 -mt-1">{layerName}：{layer.description}</p>
+          )}
+
           {/* 描述 */}
           <p className="text-sm text-muted-foreground">{place.description}</p>
 
@@ -100,24 +110,46 @@ export function PlaceDetail({ place, layers, parentPlace, childPlaces, forces, o
             </div>
           )}
 
-          {/* 父级地点 */}
+          {/* 父级地点（展示审查③：可点跳转） */}
           {parentPlace && (
             <div>
               <span className="text-xs text-muted-foreground">上级区域：</span>
-              <Badge variant="outline" className="ml-1">{parentPlace.name}</Badge>
+              {onNavigate ? (
+                <Badge
+                  variant="outline"
+                  className="ml-1 cursor-pointer hover:bg-accent"
+                  role="button"
+                  aria-label={`跳转到 ${parentPlace.name}`}
+                  data-place-nav={parentPlace.id}
+                  onClick={() => onNavigate(parentPlace.id)}
+                >
+                  {parentPlace.name} →
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="ml-1">{parentPlace.name}</Badge>
+              )}
             </div>
           )}
 
-          {/* 子级地点 */}
+          {/* 子级地点（展示审查③：可点跳转） */}
           {childPlaces.length > 0 && (
             <div>
               <p className="text-xs text-muted-foreground mb-1">下级地点：</p>
               <div className="flex flex-wrap gap-1">
-                {childPlaces.map((child) => (
-                  <Badge key={child.id} variant="outline">
-                    {child.name} ({child.type})
-                  </Badge>
-                ))}
+                {childPlaces.map((child) =>
+                  onNavigate ? (
+                    <Badge key={child.id} variant="outline" className="cursor-pointer hover:bg-accent"
+                      role="button" aria-label={`跳转到 ${child.name}`}
+                      data-place-nav={child.id}
+                      onClick={() => onNavigate(child.id)}>
+                      {child.name} ({child.type})
+                    </Badge>
+                  ) : (
+                    <Badge key={child.id} variant="outline">
+                      {child.name} ({child.type})
+                    </Badge>
+                  )
+                )}
               </div>
             </div>
           )}
