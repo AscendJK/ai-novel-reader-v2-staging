@@ -55,10 +55,13 @@
 本地打包（跨平台，PowerShell 7 或 Windows PowerShell 均可）：
 
 ```bash
+npm run bump -- X.Y.Z                     # 抬版本号：只改 package.json 一处，两只 lock 的版本字段自动跟齐并当场核验
 npm run pack:lock                         # 后端依赖有变动时：重生成包内那份 lock（package-server-lock.json）
 npm run pack:backend                      # 只打后端包
 pwsh -File pack-backend.ps1 -IncludeDist  # 额外打前后端全包（需先 npm run build；build 之后又改过 src 会被闸门拦下，重跑 build 即可）
 ```
+
+**版本号的唯一真源是 `package.json`**：打包与部署链（前端界面显示的 v 号、后端包、CI 对 tag 的校验）全部只读它。两只 lock 与 README 里出现的版本号没有消费者——抬号只跑 `npm run bump`，别手工到处改。判据 `src/lib/__tests__/version-source.test.ts` 钉着这一条。
 
 分别生成到 `release/` 目录：`release/ai-novel-reader-v2-backend.zip`（约 115 KB）和 `release/ai-novel-reader-v2-full.zip`（约 1 MB）。该目录已被 `.gitignore` 忽略。
 

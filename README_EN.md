@@ -55,10 +55,13 @@ The package's `admin.bat` / `admin.sh` install dependencies the same way when `n
 Build locally (cross-platform; works with PowerShell 7 or Windows PowerShell):
 
 ```bash
+npm run bump -- X.Y.Z                     # bump version: edits package.json only; both lock files follow automatically and are verified on the spot
 npm run pack:lock                         # regenerate the shipped lock (package-server-lock.json) after touching backend deps
 npm run pack:backend                      # backend package only
 pwsh -File pack-backend.ps1 -IncludeDist  # also build the frontend+backend package (run `npm run build` first; if you edit `src/**` after building, the pack gate stops you until you rebuild)
 ```
+
+**`package.json` is the single source of truth for the version number**: everything in the packaging/deployment chain (the v-number shown in the UI, the backend package, CI's tag check) reads only that file. The version fields inside the two lock files and the README appear nowhere in that chain — bump via `npm run bump`, never by hand-editing. Judged by `src/lib/__tests__/version-source.test.ts`.
 
 They land in the (git-ignored) `release/` directory: `release/ai-novel-reader-v2-backend.zip` (~115 KB) and `release/ai-novel-reader-v2-full.zip` (~1 MB).
 
