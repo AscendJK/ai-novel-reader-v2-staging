@@ -683,7 +683,12 @@ function getLastPushTime(): number {
  *   chapters 不参与同步（无 updatedAt 字段），不做此校验。
  * @param cloudMarkOf 云端（二期笔记／摘要＋三期地图／图谱）那一朵云的水位：**两个副本都得见过这条删除才许物理抹**。
  *   四张参与云端的表都传；`chapters` 没接云端，不传。
- *   水位 `undefined`＝这本这一类从没往云上推过 ⇒ 云端没有它的一份副本，没有东西能复活它，按老规矩走。
+ *   水位 `undefined`＝这本这一类**从没成功上过云** ⇒ 云端可能有这份副本（只是这台不知道），
+ *   墓碑不清——这是 GC 复活窗的堵法（第三轮审查实锤）：云关 30 天后开云第一次取回，
+ *   云上那格还活着，墓碑先被抹掉＝删掉的记录在这台复活。旧判据"undefined 按老规矩走"
+ *   正是地图/图谱三期点名修掉、笔记/摘要二期漏铺的那一格。
+ *   代价＝从没上过云的书墓碑常驻本机（一条几十字节，可接受）。
+ *   墓碑自证不适用的情况（整本书连 novels 行都没了）由 R-17 分支当场清，不受此限。
  */
 async function collectExpired<T extends { id: string; deleted?: number; updatedAt?: number }>(
   table: Table<T, string>,
@@ -700,7 +705,9 @@ async function collectExpired<T extends { id: string; deleted?: number; updatedA
     }
     if (cloudMarkOf) {
       const mark = cloudMarkOf(rec);
-      if (mark !== undefined && typeof rec.updatedAt === "number" && rec.updatedAt >= mark) return;
+      // 水位 undefined＝这台不知道云端有没有副本 ⇒ 保守保留（防复活）；有水位才按"两副本都见过"判
+      if (mark === undefined) return;
+      if (typeof rec.updatedAt === "number" && rec.updatedAt >= mark) return;
     }
     expired.push(rec);
   });

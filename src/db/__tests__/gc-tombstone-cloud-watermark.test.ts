@@ -8,7 +8,9 @@
  * 所以 GC 要认**两个副本**的水位：后端那一份（原有的 `lastPushTime`）与云端那一份（`cloud/marks.ts`）。
  * 三格最容易写错的都在这里各有一支臂：
  * - 云端水位**更新**时必须删得掉（对照臂：只留不删＝这条判据没牙，而且从没开过云的人盘上永远堆着墓碑）；
- * - 没有云端水位（这本这一类压根没推过）＝云端没这一份，按老规矩走；
+ * - 没有云端水位（这本这一类从没成功上过云）＝**保守保留**（2026-10-18 GC 复活窗修复：
+ *   旧口径"undefined 按老规矩照删"正是诈尸的成因——水位 undefined 只说明"这台不知道"，
+ *   不说明"云端没有"；真云验收后的口径＝五类一律两副本判，undefined 留墓碑）；
  * - 这一道挂**四枚类**：notes／summaries 是二期，maps／graphs 是三期（2026-10-10 深夜接上云端，
  *   `cloud/marks.ts` 那四枚 kind 与 GC 那两行跟着换锚——**旧口径"只挂两枚、地图的墓碑按年龄抹"已经作废**，
  *   它的理由是"还没接云端"，那半句话今天不成立了）。
@@ -76,12 +78,12 @@ describe("判据 T1｜云端那份副本没见过这条删除 ⇒ 墓碑留着�
     expect(await row("t-new")).toBeUndefined();
   });
 
-  it("这台**从没往云上推过**这一叠＝没有云端水位，按老规矩照删（不许把没开云的用户的墓碑永久堆在盘上）", async () => {
+  it("这台**从没成功上过云**这一叠＝没有云端水位 ⇒ 墓碑**留着**（GC 复活窗修复，2026-10-18）：水位 undefined＝这台不知道云端有没有副本，云关 30 天后开云取回时云上那格还活着 ⇒ 墓碑先被抹＝删掉的笔记复活。代价＝没上过云的书墓碑常驻本机（一条几十字节）。", async () => {
     await saveNote(tombstone("t-never", OLD));
     setBackendWatermark(OLD + 1000);
     expect(cloudCellMarkOf("notes", NOVEL)).toBeUndefined();
     await cleanupDeletedRecords();
-    expect(await row("t-never")).toBeUndefined();
+    expect(await row("t-never")).toBeTruthy();
   });
 
   it("后端那一份还没推过（老规矩那一半不许被我这一道换掉）→ 一样留着", async () => {
@@ -126,12 +128,12 @@ describe("判据 T2｜地图／图谱接上云端之后，这一道也挂在它�
     expect(await mapRow("m-seen")).toBeUndefined();
   });
 
-  it("地图：这台**从没推过**那一叠＝没有云端水位，按老规矩照删（没开云的读者不该永远堆着墓碑）", async () => {
+  it("地图：这台**从没成功上过云**那一叠＝没有云端水位 ⇒ 墓碑留着（与笔记/摘要同判，五类一道闸）", async () => {
     await putStack("maps", "m-never", OLD, OLD);
     setBackendWatermark(OLD + 1000);
     expect(cloudCellMarkOf("maps", NOVEL)).toBeUndefined();
     await cleanupDeletedRecords();
-    expect(await mapRow("m-never")).toBeUndefined();
+    expect(await mapRow("m-never")).toBeTruthy();
   });
 
   it("地图：后端那一份还没推过 ⇒ 一样留着（云端这一道是**多**一道闸，不是把原来那道换掉）", async () => {
