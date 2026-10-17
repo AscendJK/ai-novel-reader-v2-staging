@@ -203,6 +203,7 @@ export function CloudSettings() {
         <CardDescription>
           云端是可选的第三份副本：不开、不登录，本地阅读与后端书库一点都不受影响。
           这里的地址与钥匙只由你自己填，只存在这台浏览器的本地库里，永不同步到后端。
+          书是全用户共用的：同一朵云里别人传的书你也能取回来看；你的笔记、摘要、图谱、进度是各人一格，别人看不见。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
