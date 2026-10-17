@@ -58,6 +58,9 @@ jobs:
       - name: 同步会话探针 (跨用户写入 403 / kicked 与 session_expired 不混 / 坏载荷过半 422)
         run: npm run probe:sync
 
+      - name: 同步读索引探针 (gatherSyncData 四张表必须走 (username,updated_at) 索引，不许全表扫)
+        run: npm run probe:sync-index
+
       - name: RAG 索引失效探针 (改章/重传后旧向量必须作废)
         run: npm run probe:rag
 
