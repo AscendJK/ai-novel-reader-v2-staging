@@ -29,6 +29,7 @@ import { pullCloudProgress } from "./progress";
 import { pullCloudStacks } from "./stack";
 import type { CloudConfig } from "./client";
 import { notifyCloudDataArrived } from "./realtime-notify";
+import { applyPresenceList, cloudDeviceId, cloudDeviceName, shouldYieldMerge } from "./soft-kick";
 
 /** phoenix 心跳间隔（官方客户端默认 30 秒） */
 const HEARTBEAT_MS = 30_000;
@@ -85,6 +86,8 @@ function wsUrl(cfg: CloudConfig): string {
 /** 收到一帧变更后的合并：五类各取一回，判法全部复用 pull 那三只手 */
 async function mergeAll(cfg: CloudConfig): Promise<void> {
   if (mergeInFlight) return;
+  // 软互踢（甲方案）：这台让位时自动合并停——手动按钮／开机趟／待补推账不走这里，照常工作
+  if (shouldYieldMerge()) return;
   mergeInFlight = true;
   try {
     const session = await loadCloudSession();
@@ -139,6 +142,10 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
   }
   socket = ws;
   const topic = `realtime:public:cloud_data`;
+  // presence 通道（软互踢，甲方案）：同一账号第二台设备活跃时先到的让位。
+  // 房间名**固定**（不含 deviceId）：软互踢要的是同账号设备互见——各进各的房间就永远
+  // 看不见对手。自己的身份（deviceId）在 join 载荷的 presence.key 里带。
+  const presenceTopic = "realtime:anr-presence";
 
   ws.onopen = () => {
     if (myEpoch !== epoch) return;
@@ -151,6 +158,19 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
       config: {
         postgres_changes: [{ event: "*", schema: "public", table: "cloud_data" }],
       },
+    });
+    // presence join：把自己挂上去（deviceId+deviceName）。**不带 user_id**——
+    // presence 名单只在本通道内可见，通道名带 deviceId＝各设备各一间房……不对：
+    // 软互踢要的是"同账号的设备互见"，而通道名必须相同才能互相看见。用固定房间名
+    // `anr-presence`（同朵云上同账号的设备都进这间——名单可能混入别的账号的设备，
+    // 但 presence 载荷只有我们自己在 join 时放的 deviceId/deviceName，无凭据无数据，可接受；
+    // 判"该让位"按名单里有没有**别的 deviceId**，混入的陌生设备也会触发提示——保守方向，可接受）。
+    send(ws, presenceTopic, "phx_join", {
+      config: {
+        presence: { key: cloudDeviceId() },
+      },
+      // phoenix presence 的元数据放 extended payload 里
+      device_name: cloudDeviceName(),
     });
     heartbeatTimer = setInterval(() => {
       try { send(ws, "phoenix", "heartbeat", {}); } catch { /* 发不出去等 watchdog 判断 */ }
@@ -174,7 +194,31 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
     // 载荷内容不消费（大格被截断、filter 又不可用 ⇒ 收到的可能是别人的行）：只是门铃。
     if (msg.event === "postgres_changes") { void mergeAll(cfg); return; }
     const changes = (msg.payload as { postgres_changes?: unknown[] } | undefined)?.postgres_changes;
-    if (Array.isArray(changes) && changes.length > 0) void mergeAll(cfg);
+    if (Array.isArray(changes) && changes.length > 0) { void mergeAll(cfg); return; }
+    // presence 帧（软互踢）：`presence_state`（全量名单）／`presence_diff`（增减）。
+    // state 的形状＝{ [presenceKey]: { metas: [...] } }——presenceKey 就是我们 join 时给的 deviceId。
+    // topic 按各自的 deviceId 拼的：对手的 presence 帧走**它的** topic，前缀匹配才是对的口径
+    if (typeof msg.topic === "string" && msg.topic.startsWith("realtime:anr-presence:") && (msg.event === "presence_state" || msg.event === "presence_diff")) {
+      const p = (msg.payload ?? {}) as { joins?: Record<string, unknown>; leaves?: Record<string, unknown>; state?: Record<string, unknown> };
+      // diff 只带增减：并进一份本地名单再判。简化实现＝每次都要求全量 state；
+      // 真云上 presence_state 在 join 后必来一发全量，diff 只在上下线时来——
+      // diff 到来时向上叠加（joins 并入、leaves 剔除），够判"还有没有别人"。
+      if (msg.event === "presence_state" && p.state) {
+        const peers = Object.keys(p.state).filter((k) => k !== cloudDeviceId());
+        applyPresenceList(peers.map((k) => ({ deviceId: k, deviceName: "另一台设备" })));
+      } else if (msg.event === "presence_diff") {
+        const joinKeys = p.joins ? Object.keys(p.joins).filter((k) => k !== cloudDeviceId()) : [];
+        const leaveKeys = p.leaves ? Object.keys(p.leaves) : [];
+        if (joinKeys.length > 0) applyPresenceList([{ deviceId: joinKeys[0], deviceName: "另一台设备" }]);
+        else if (leaveKeys.length > 0) {
+          // 有人走了：重判（如果走的那台是唯一对手，自动夺回）。本地名单没有全量，
+          // 保守做法＝重新要一发全量（phoenix 无这个原语）——按"走了就当没有别人"处理，
+          // 对手真还在的话它的下一次 presence 心跳 diff 会再把提示拉回来。
+          applyPresenceList([]);
+        }
+      }
+      return;
+    }
   };
 
   ws.onerror = () => { /* close 事件会跟上来，判定放那边 */ };

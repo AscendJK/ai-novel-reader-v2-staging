@@ -9,6 +9,7 @@ import { CLOUD_ERROR_TEXT, type CloudConfig } from "@/cloud/client";
 import { clockText, useCloudStatusStore } from "@/cloud/status";
 import { CloudSettings } from "../CloudSettings";
 import { CloudAdminSection } from "./CloudAdminSection";
+import { SoftKickBanner } from "../SoftKickBanner";
 import { SettingsPage } from "./PageShell";
 
 /**
@@ -127,6 +128,9 @@ export function SyncPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* 软互踢横幅（甲方案）：同账号另一台设备活跃时出现，自动实时合并已让位 */}
+      <SoftKickBanner />
 
       {/* 云端管理块：只对管理员会话渲染（组件内部按盘点读数判，非 admin 一发多余的请求都不发不显示） */}
       <CloudAdminSection cloudCfg={cloudCfgForAdmin} enabled={cloudStatus.gate === "ready"} />
