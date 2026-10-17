@@ -3,16 +3,62 @@ import { EmbeddingRetriever, onLRUEvict, lruAdd, lruDelete, type EmbeddingProgre
 import type { EngineId } from "./engines";
 import { isEmbeddingEngine } from "./engines";
 import { ragLog } from "@/lib/logger";
-import { sharedDB as db } from "@/db/database";
+import { sharedDB as db, getUserDB } from "@/db/database";
 import { loadChapters } from "@/db/repositories";
 import { useRAGStore } from "@/stores/rag-store";
 import { updateRagCacheSize, updateAccessTime, onCacheEviction, enforceIndexedDBQuota } from "./rag-cache-utils";
 import { normalizeChunks } from "./chunk-utils";
 import { invalidateQaContext } from "./qa-context-cache";
 import { withQuotaRetry } from "@/lib/quota-guard";
+import { loadCloudConfig, loadCloudSession } from "@/cloud/auth";
+import { hasEmbedProvider, searchCloudVectors } from "@/cloud/rag-vectors";
+import { getQueryEmbeddingViaProvider } from "./cloud-query";
 
 export { updateRagCacheSize } from "./rag-cache-utils";
 export { normalizeChunks } from "./chunk-utils";
+
+/**
+ * 云端检索路（件三）：本机没索引时问云端有没有这本书的向量。
+ *
+ * 优先级＝本机 embedding > 云端 RPC > TF-IDF；这条只在 `indexCache` 早退之前插，
+ * 纯网页用户（没建过本机索引）才走得到。任何一格走不通（云关着／没登录／没配置
+ * 编码服务／云端没这本书的向量）都**静默回 null**——由调用方退回原有的空结果，
+ * 红不冒头：RAG 检索少了云端那一路不比今天更坏。
+ *
+ * 查询向量由 embedProvider 出（付费服务器／本地模型）；`hasEmbedProvider()` 为假时
+ * 一发请求都不发——「不多发一发」是这一格的判据。
+ */
+async function searchViaCloud(
+  novelId: string,
+  query: string,
+  topK?: number,
+  opts?: { signal?: AbortSignal }
+): Promise<{ text: string; results: { content: string; score: number }[]; engine: string } | null> {
+  if (!hasEmbedProvider()) return null;
+  try {
+    const cfg = await loadCloudConfig();
+    if (cfg?.enabled !== true) return null;
+    const session = await loadCloudSession();
+    if (!session) return null;
+    // 书的身份＝字节指纹（与 cloud_data.key 同一套）；本机这本没指纹＝它没上过云，云端不可能有它的向量
+    const meta = await getUserDB().novels.get(novelId);
+    if (!meta?.contentHash) return null;
+    const qVec = await getQueryEmbeddingViaProvider(query, opts?.signal);
+    if (!qVec) return null;
+    const matches = await searchCloudVectors(cfg, session, qVec, meta.contentHash, topK ?? 8);
+    if (matches.length === 0) return null;
+    // 相似度换算：余弦距离 [0..2] → 上屏口径沿用的 score（1 - distance，越大越像）
+    const results = matches.map((m) => ({ content: m.chunkText, score: 1 - m.distance }));
+    return {
+      engine: "cloud",
+      text: results.map((r) => `[相关度: ${r.score.toFixed(3)}] ${r.content}`).join("\n\n---\n\n"),
+      results,
+    };
+  } catch (e) {
+    ragLog(`云端检索不可用, 按无向量处理: ${e instanceof Error ? e.message : e}`);
+    return null;
+  }
+}
 
 interface IndexEntry {
   novelId: string;
@@ -420,7 +466,13 @@ export async function retrieveRelevantWithDetails(
 ): Promise<{ text: string; results: { content: string; score: number }[]; engine: string }> {
   const effectiveEngine = engine || useRAGStore.getState().engine;
   const entry = indexCache.get(`${novelId}-${effectiveEngine}`);
-  if (!entry) return { text: "", results: [], engine: "none" };
+  if (!entry) {
+    // 云端那一路（件三）：本机索引没条目时先问云端有没有这本书的向量。
+    // 必须在这个早退**之前**插——否则纯网页用户（从没建过本机索引）永远走不到云端。
+    const fromCloud = await searchViaCloud(novelId, query, topK, opts);
+    if (fromCloud) return fromCloud;
+    return { text: "", results: [], engine: "none" };
+  }
 
   const k = topK ?? useRAGStore.getState().getTopK(entry.chunkCount);
 

@@ -204,6 +204,8 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
   const calls: FakeCloudCall[] = [];
   /** `cloud_data` 那张表（第 5 步建的那张）：主键 `(owner_id, kind, key)`，没有单独的 id */
   let data: FakeDataRow[] = [];
+  /** 向量底座那张表（件三）：主键 `(novel_hash, chunk_index)`，select 全放行、写认自己 */
+  let vectors: Array<{ novel_hash: string; chunk_index: number; embedding: number[]; chunk_text: string; chapter_index: number | null; owner_id: string }> = [];
   /** 假云的"云端时钟"偏移：量触发器那把 `arrived_at` 每次写都要不一样，得能让它走起来 */
   let clockOffset = 0;
   /** 每一发真正送出去的正文，按方法留着（判"我们送没送那一列"要看这个，不看返回值） */
@@ -493,6 +495,60 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
         return json(200, touched ? data.filter(matches) : []);
       }
       return json(200, data.filter(matches));
+    }
+
+    // ── 向量底座（件三）：表 + RPC。形状照建库 SQL 第 7 步的 RLS：
+    //    select 全放行（共享口径）、写只认自己（盖 owner 章）、RPC 走 POST。──
+    if (path.includes("/rest/v1/cloud_rag_vectors")) {
+      const vecToken = tokens.get(token);
+      if (!vecToken || vecToken.expiresAt <= Date.now()) {
+        return json(401, { code: "42501", details: null, hint: null, message: "permission denied for table cloud_rag_vectors" });
+      }
+      const params = new URL(url).searchParams;
+      if (method === "GET") {
+        const hashFilter = params.get("novel_hash")?.replace(/^eq\./, "");
+        const rows = vectors.filter((v) => (hashFilter ? v.novel_hash === hashFilter : true)).map((v) => ({ chunk_index: v.chunk_index, novel_hash: v.novel_hash }));
+        return json(200, rows);
+      }
+      if (method === "POST") {
+        const sent = JSON.parse((await textOfBody(init?.body)) || "[]") as Array<Record<string, unknown>>;
+        for (const row of sent) {
+          const ownerId = vecToken.sub; // owner 由云端盖章：客户端送什么都盖不掉
+          const next = {
+            novel_hash: String(row.novel_hash ?? ""),
+            chunk_index: Number(row.chunk_index ?? 0),
+            embedding: row.embedding as number[],
+            chunk_text: String(row.chunk_text ?? ""),
+            chapter_index: row.chapter_index == null ? null : Number(row.chapter_index),
+            owner_id: ownerId,
+          };
+          const at = vectors.findIndex((v) => v.novel_hash === next.novel_hash && v.chunk_index === next.chunk_index);
+          if (at >= 0) vectors = vectors.map((v, i) => (i === at ? next : v));
+          else vectors = [...vectors, next];
+        }
+        return json(201, sent.map((r) => ({ ...r, owner_id: vecToken.sub })));
+      }
+      return json(200, vectors.map((v) => ({ ...v })));
+    }
+
+    if (path.includes("/rest/v1/rpc/match_rag_chunks")) {
+      const rpcToken = tokens.get(token);
+      if (!rpcToken || rpcToken.expiresAt <= Date.now()) {
+        return json(401, { code: "42501", details: null, hint: null, message: "permission denied for function match_rag_chunks" });
+      }
+      const sent = JSON.parse((await textOfBody(init?.body)) || "{}") as { query_embedding?: number[]; novel_hash?: string; match_count?: number };
+      const q = sent.query_embedding ?? [];
+      const hits = vectors
+        .filter((v) => v.novel_hash === sent.novel_hash)
+        .map((v) => {
+          let dot = 0, nq = 0, nv = 0;
+          for (let j = 0; j < q.length; j++) { dot += q[j] * v.embedding[j]; nq += q[j] * q[j]; nv += v.embedding[j] * v.embedding[j]; }
+          const cos = nq && nv ? dot / Math.sqrt(nq * nv) : 0;
+          return { chunk_index: v.chunk_index, chunk_text: v.chunk_text, chapter_index: v.chapter_index, distance: 1 - cos };
+        })
+        .sort((a, b) => a.distance - b.distance)
+        .slice(0, sent.match_count ?? 8);
+      return json(200, hits);
     }
 
     if (path.includes("/storage/v1/object/")) {

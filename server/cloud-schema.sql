@@ -168,7 +168,76 @@ create trigger cloud_data_arrived
 select count(*) from pg_publication where pubname = 'supabase_realtime';
 alter publication supabase_realtime add table public.cloud_data;
 
--- ── 7. 跑完必复验（这几发都是只读，列在这是为了让照做的人能自己核）──────────
+-- ── 7. 向量底座（件三）：一张向量表 + 一只检索函数 + 四条策略 ──────────────────
+--    口径（制作人拍）：**书共享 ⇒ 向量共享**——登录者读得到同一朵云里任何一本书的向量；
+--    写只认自己（往别人名下塞格会被策略挡回 403）；删给本人与 admin。
+--    **编码不在前端做**：向量由制作人搭的付费公共服务器算好、回浏览器，经本机缓存
+--    再批量 upsert 上来；这张表是"存与查"的那一半。
+--
+--    维度 1024 按现有嵌入模型（bge-small-zh 的变体——付费服务器定稿后若换模型，
+--    要 drop 这张表重建（列类型里长着维度），前端那枚常量跟着改）。
+create extension if not exists vector;
+
+create table if not exists public.cloud_rag_vectors (
+  novel_hash   text        not null,             -- 那本书的字节指纹（与 cloud_books.content_hash / cloud_data.key 同一套）
+  chunk_index  int         not null,             -- 书内顺序号（与前端分块的全局序号一致）
+  embedding    vector(1024) not null,
+  chunk_text   text        not null,             -- 那一块的原文（检索回来直接能上屏，不用回查正文）
+  chapter_index int,                              -- 0-based，将来做"只看到读到的那章"那类过滤用
+  owner_id     text        not null default (auth.jwt() ->> 'sub'),
+  arrived_at   timestamptz not null default now(),
+  constraint cloud_rag_vectors_pkey primary key (novel_hash, chunk_index)
+);
+
+create index if not exists cloud_rag_vectors_hnsw
+  on public.cloud_rag_vectors using hnsw (embedding vector_cosine_ops);
+
+alter table public.cloud_rag_vectors enable row level security;
+
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.cloud_rag_vectors to authenticated;
+revoke all on public.cloud_rag_vectors from anon;
+revoke all on public.cloud_rag_vectors from public;
+
+drop policy if exists "anr_vectors_select" on public.cloud_rag_vectors;
+create policy "anr_vectors_select" on public.cloud_rag_vectors as PERMISSIVE for SELECT to authenticated
+  using (true);                                     -- 共享口径：登录者读全量
+
+drop policy if exists "anr_vectors_insert" on public.cloud_rag_vectors;
+create policy "anr_vectors_insert" on public.cloud_rag_vectors as PERMISSIVE for INSERT to authenticated
+  with check (owner_id = (auth.jwt() ->> 'sub'));
+
+drop policy if exists "anr_vectors_update" on public.cloud_rag_vectors;
+create policy "anr_vectors_update" on public.cloud_rag_vectors as PERMISSIVE for UPDATE to authenticated
+  using (owner_id = (auth.jwt() ->> 'sub'))
+  with check (owner_id = (auth.jwt() ->> 'sub'));
+
+drop policy if exists "anr_vectors_delete" on public.cloud_rag_vectors;
+create policy "anr_vectors_delete" on public.cloud_rag_vectors as PERMISSIVE for DELETE to authenticated
+  using ((owner_id = (auth.jwt() ->> 'sub')) or ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'));
+
+-- 检索函数：**security invoker**（走调用者的 RLS，不给绕行的路）。
+-- 返回余弦距离升序的前 match_count 块；`<=>` 就是 pgvector 的余弦距离算子。
+create or replace function public.match_rag_chunks(
+  query_embedding vector(1024),
+  novel_hash text,
+  match_count int default 8
+)
+returns table (chunk_index int, chunk_text text, chapter_index int, distance float)
+language sql stable security invoker
+set search_path = public
+as $$
+  select v.chunk_index, v.chunk_text, v.chapter_index, v.embedding <=> query_embedding as distance
+  from public.cloud_rag_vectors v
+  where v.novel_hash = match_rag_chunks.novel_hash
+  order by v.embedding <=> query_embedding
+  limit match_count
+$$;
+
+revoke all on function public.match_rag_chunks(vector(1024), text, int) from public, anon;
+grant execute on function public.match_rag_chunks(vector(1024), text, int) to authenticated;
+
+-- ── 8. 跑完必复验（这几发都是只读，列在这是为了让照做的人能自己核）──────────
 -- 八条表侧策略＋四条桶侧策略，判据＝12 条：
 --   select schemaname||'.'||tablename||' | '||policyname||' | '||cmd||' | '||coalesce(qual,'-')||' | '||coalesce(with_check,'-')
 --     from pg_policies
@@ -193,4 +262,6 @@ alter publication supabase_realtime add table public.cloud_data;
 --   drop trigger if exists cloud_data_arrived on public.cloud_data;
 --   drop function if exists public.cloud_data_stamp();
 --   drop table if exists public.cloud_data;
+--   drop function if exists public.match_rag_chunks(vector(1024), text, int);
+--   drop table if exists public.cloud_rag_vectors;
 --   drop table if exists public.cloud_books;

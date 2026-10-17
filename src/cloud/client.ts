@@ -60,6 +60,11 @@ function objectUrl(baseUrl: string, storagePath: string): string {
   return `${baseUrl}/storage/v1/object/${CLOUD_BUCKET}/${segments}`;
 }
 
+/** REST 一条 URL 的拼法（导出给 rag-vectors 那层复用——同一只手拼出来的 URL 形状才不会漂） */
+export function restUrlOf(baseUrl: string, table: string, query: string): string {
+  return restUrl(baseUrl, table, query);
+}
+
 function restUrl(baseUrl: string, table: string, query: string): string {
   return `${baseUrl}/rest/v1/${table}${query ? `?${query}` : ""}`;
 }

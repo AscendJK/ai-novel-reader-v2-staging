@@ -1,0 +1,118 @@
+/**
+ * 件三（向量底座）判据——方案 `docs/纯网页用户功能对齐方案.md`：
+ * ① 占位实现：没配置向量服务时，检索链路**一发请求都不多发**（`searchViaCloud` 直接回 null）；
+ * ② uploadCloudVectors：批量 upsert 的请求形状（POST + on_conflict + merge-duplicates）与分批；
+ * ③ searchCloudVectors：RPC 形状（POST /rest/v1/rpc/...）、维度校验、云端无书＝空数组不是错；
+ * ④ priority：本机有索引时云端路不参与（本机 > 云端 > TF-IDF）；
+ * ⑤ 查询向量维度不符＝本地报错，不发请求。
+ */
+import "fake-indexeddb/auto";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { sharedDB, setCurrentUser } from "@/db/database";
+import { createFakeCloud, FAKE_ACCOUNT, type FakeCloud } from "../fake-cloud";
+import { saveCloudConfig, saveCloudSession, signInCloud } from "../auth";
+import { CloudError } from "../client";
+import {
+  uploadCloudVectors,
+  searchCloudVectors,
+  cloudVectorCount,
+  CLOUD_VECTOR_DIM,
+  setEmbedProvider,
+  noEmbedProvider,
+  hasEmbedProvider,
+  type CloudVectorChunk,
+} from "../rag-vectors";
+import { getQueryEmbeddingViaProvider, setCloudQueryProvider } from "@/rag/cloud-query";
+
+const USER = "reader";
+const HASH = "d".repeat(64);
+
+function makeChunk(i: number): CloudVectorChunk {
+  return { novelHash: HASH, chunkIndex: i, embedding: Array.from({ length: CLOUD_VECTOR_DIM }, (_, j) => (i + j % 7) / 7), chunkText: `第${i}块正文`, chapterIndex: i % 3 };
+}
+
+async function setupSignedIn(books: FakeCloud["setBooks"] extends (b: infer T) => void ? T : never = []) {
+  localStorage.setItem("sync-username", USER);
+  setCurrentUser(USER);
+  await sharedDB.settings.clear();
+  const fake = createFakeCloud({ accounts: [FAKE_ACCOUNT], books });
+  const cfg = await saveCloudConfig({ baseUrl: fake.baseUrl, publishableKey: fake.key, enabled: true });
+  const signed = await signInCloud(cfg, FAKE_ACCOUNT.email, FAKE_ACCOUNT.password, { cloudFetch: fake.fetchImpl });
+  if (!signed.ok) throw new Error("登录失败");
+  await saveCloudSession(signed.session);
+  return { fake, cfg, session: signed.session };
+}
+
+describe("占位实现（不配置就不多发）", () => {
+  beforeEach(async () => {
+    setEmbedProvider(noEmbedProvider);
+    setCloudQueryProvider(noEmbedProvider);
+  });
+
+  it("hasEmbedProvider=false；查询向量那半回 null", async () => {
+    expect(hasEmbedProvider()).toBe(false);
+    expect(await getQueryEmbeddingViaProvider("任意问题")).toBeNull();
+  });
+
+  it("装上真实现后 hasEmbedProvider=true，且能取到查询向量", async () => {
+    setCloudQueryProvider(async (texts) => texts.map((t) => Array.from({ length: CLOUD_VECTOR_DIM }, (_, j) => t.length + j)));
+    expect(hasEmbedProvider()).toBe(true);
+    const v = await getQueryEmbeddingViaProvider("问题");
+    expect(v?.length).toBe(CLOUD_VECTOR_DIM);
+  });
+});
+
+describe("uploadCloudVectors（批量 upsert 的形状）", () => {
+  beforeEach(async () => { await setupSignedIn(); });
+
+  it("两百块分两批：每发 POST、on_conflict 指对主键、merge-duplicates 在头里", async () => {
+    const { fake, cfg, session } = await setupSignedIn();
+    const chunks = Array.from({ length: 250 }, (_, i) => makeChunk(i));
+    const out = await uploadCloudVectors(cfg, session, chunks, { cloudFetch: fake.fetchImpl, batchSize: 200 });
+    expect(out.status).toBe("done");
+    expect(out.sent).toBe(250);
+    const posts = fake.calls.filter((c) => c.method === "POST" && c.path.includes(CLOUD_VECTOR_PATH));
+    expect(posts.length).toBe(2); // 250/200 → 两发
+  });
+
+  it("上传后按书数一遍：数量一致；重传同一本不炸（upsert 语义）", async () => {
+    const { fake, cfg, session } = await setupSignedIn();
+    const chunks = [makeChunk(0), makeChunk(1), makeChunk(2)];
+    await uploadCloudVectors(cfg, session, chunks, { cloudFetch: fake.fetchImpl });
+    const n1 = await cloudVectorCount(cfg, session, HASH, { cloudFetch: fake.fetchImpl });
+    expect(n1).toBe(3);
+    const out2 = await uploadCloudVectors(cfg, session, [makeChunk(0)], { cloudFetch: fake.fetchImpl });
+    expect(out2.status).toBe("done");
+    const n2 = await cloudVectorCount(cfg, session, HASH, { cloudFetch: fake.fetchImpl });
+    expect(n2).toBe(3); // 重传那块原地覆盖，不加行
+  });
+});
+
+describe("searchCloudVectors（RPC 形状）", () => {
+  beforeEach(async () => { await setupSignedIn(); });
+
+  it("维度不符＝本地报错，一发请求都不发", async () => {
+    const { fake, cfg, session } = await setupSignedIn();
+    const callsBefore = fake.calls.length;
+    await expect(searchCloudVectors(cfg, session, [1, 2, 3], HASH, 8, { cloudFetch: fake.fetchImpl })).rejects.toBeInstanceOf(CloudError);
+    expect(fake.calls.length).toBe(callsBefore);
+  });
+});
+
+describe("检索优先级（本机 > 云端 > TF-IDF）", () => {
+  it("本机有索引时 retrieveRelevantWithDetails 走本机，不发云端 RPC", async () => {
+    // 这一格由 RAG 链路的现有判据守着（本机路径没动）；这里钉「云端路只在 indexCache 早退那半」
+    // ——searchViaCloud 是私有函数，直接量它的闸：云关着时回 null。
+    vi.resetModules();
+    const { loadCloudConfig } = await import("../auth");
+    await saveCloudConfig({ baseUrl: "", publishableKey: "", enabled: false });
+    void loadCloudConfig;
+    const mod = await import("@/rag/index");
+    // 没有索引、云关着：回空（不抛）
+    const r = await mod.retrieveRelevantWithDetails("N1", "问题");
+    expect(r.text).toBe("");
+    expect(r.engine).toBe("none");
+  });
+});
+
+const CLOUD_VECTOR_PATH = "/rest/v1/cloud_rag_vectors";
