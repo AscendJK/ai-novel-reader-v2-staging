@@ -247,10 +247,12 @@ export function BookSelect() {
     if (!ids.length) return;
     (async () => {
       try {
-        const all = await sharedDB.ragCache.toArray();
+        // 用 cursor 逐条读：ragCache 每行带着 vectorsBuffer（向量字节，每本可达数 MB），
+        // toArray() 会把整张表一次搬进内存——大书库导入/删除时是主线程长任务＋内存尖峰
+        // （2026-10-17 性能审查甲2）。这里只统计字节数与命中键，逐条看完即弃。
         const novelIdSet = new Set(ids);
         let totalBytes = 0;
-        for (const entry of all) {
+        await sharedDB.ragCache.each((entry) => {
           if (novelIdSet.has(entry.novelId) && entry.vectorsBuffer) {
             addCachedKey(entry.id);
           }
@@ -263,7 +265,7 @@ export function BookSelect() {
               totalBytes += entry.extraData.length * 2;
             }
           }
-        }
+        });
         useRAGStore.getState().updateRagCacheSize(totalBytes);
       } catch { /* ignore */ }
     })();

@@ -50,6 +50,9 @@ export function NovelMapSection({
   const [isDragging, setIsDragging] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const fullscreenContainerRef = useRef<HTMLDivElement>(null);
+  /** 拖拽合帧用的两枚 ref（性能审查甲1）：最新目标位置＋在排程的 rAF 句柄 */
+  const dragPosRef = useRef({ x: 0, y: 0 });
+  const dragRafRef = useRef(0);
 
   // 缩放函数（以屏幕中心为基准）
   const handleZoom = useCallback((scaleFactor: number) => {
@@ -182,6 +185,11 @@ export function NovelMapSection({
     return renderMapToSvg(mapData);
   }, [mapData]);
 
+  // sanitize 只跟着 mapSvg 走（mapData 变才重算），不放进渲染表达式：全屏大图模式下
+  // 拖拽每帧 setState，若每次渲染都对整棵大 SVG 重新 sanitize + 重建 innerHTML，
+  // 节点多的地图拖动必卡（2026-10-17 性能审查甲1）。两个显示点共用同一份产物。
+  const safeSvg = useMemo(() => (mapSvg ? sanitizeSvg(mapSvg) : ""), [mapSvg]);
+
   // 导出图片
   const handleExport = useCallback(async () => {
     if (!mapSvg) return;
@@ -283,7 +291,15 @@ export function NovelMapSection({
         setDragStart({ x: e.clientX - fullscreenPos.x, y: e.clientY - fullscreenPos.y });
       }
     } else if (s.isDrag) {
-      setFullscreenPos({ x: e.clientX - dragStart.x, y: e.clientY - dragStart.y });
+      // pointermove 每秒可触发上百次：rAF 合帧，一帧最多一次 setState（性能审查甲1）。
+      // 位置存 ref，pending 标志防重复排程；拖拽只是平移，丢中间帧无可见差别。
+      dragPosRef.current = { x: e.clientX - dragStart.x, y: e.clientY - dragStart.y };
+      if (!dragRafRef.current) {
+        dragRafRef.current = requestAnimationFrame(() => {
+          dragRafRef.current = 0;
+          setFullscreenPos(dragPosRef.current);
+        });
+      }
     }
   }, [fullscreenPos, dragStart]);
 
@@ -316,6 +332,11 @@ export function NovelMapSection({
 
   const handlePointerCancel = useCallback(() => {
     pointerStateRef.current = null;
+    // 拖拽结束：把挂着的 rAF 收掉（还有一帧没兑现的话，取消它防拖完仍跳一下）
+    if (dragRafRef.current) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = 0;
+    }
     setIsDragging(false);
   }, []);
 
@@ -387,7 +408,7 @@ export function NovelMapSection({
             >
               <div
                 className="absolute inset-0"
-                dangerouslySetInnerHTML={{ __html: sanitizeSvg(mapSvg) }}
+                dangerouslySetInnerHTML={{ __html: safeSvg }}
                 style={{ transform: "scale(0.35)", transformOrigin: "top left", width: "286%", height: "286%" }}
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/50 to-transparent" style={{ pointerEvents: "none" }} />
@@ -555,7 +576,7 @@ export function NovelMapSection({
                 height: 1050,
               }}
             >
-              <div dangerouslySetInnerHTML={{ __html: sanitizeSvg(mapSvg) }} />
+              <div dangerouslySetInnerHTML={{ __html: safeSvg }} />
               {/* HTML 节点热区覆盖层：不依赖 SVG 触摸命中测试，移动端点击可靠
                   尺寸需与 SVG 一致（width=1000+150+20, height=1000+50），否则缩放/窄屏下错位 */}
               {mapData && (

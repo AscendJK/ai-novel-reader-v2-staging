@@ -124,6 +124,7 @@ try { db.exec("ALTER TABLE notes ADD COLUMN updated_at INTEGER DEFAULT 0"); } ca
 db.exec("UPDATE summaries SET updated_at = created_at WHERE updated_at = 0");
 db.exec("UPDATE notes SET updated_at = created_at WHERE updated_at = 0");
 
+
 // ── Migration: add deleted flag to notes (soft delete) ────
 try { db.exec("ALTER TABLE notes ADD COLUMN deleted INTEGER DEFAULT 0"); } catch {}
 
@@ -136,6 +137,7 @@ try { db.exec("ALTER TABLE summaries ADD COLUMN truncated INTEGER DEFAULT 0"); }
 
 // ── Migration: add updated_at to reading_progress ────
 try { db.exec("ALTER TABLE reading_progress ADD COLUMN updated_at INTEGER DEFAULT 0"); } catch {}
+
 
 // ── Migration: add maps table ────────────────────────────
 db.exec(`
@@ -168,6 +170,16 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_graphs_novel_user ON graphs(novel_id, username);
 `);
+
+// ── 同步增量的读索引（2026-10-17 性能审查丙）────────────────
+// gatherSyncData 的四张表按 (username, updated_at) 增量拉。summaries/notes 的 updated_at
+// 是上面那条迁移加的列、maps/graphs 整表都在这条线之后才建，所以索引块放这里（放
+// SCHEMA_SQL 里会撞"列不存在/表不存在"）。没有它们就是每 30 秒同步回合全表扫，
+// better-sqlite3 同步执行会阻塞整个事件循环。
+db.exec("CREATE INDEX IF NOT EXISTS idx_summaries_user_updated ON summaries(username, updated_at)");
+db.exec("CREATE INDEX IF NOT EXISTS idx_notes_user_updated ON notes(username, updated_at)");
+db.exec("CREATE INDEX IF NOT EXISTS idx_maps_user_updated ON maps(username, updated_at)");
+db.exec("CREATE INDEX IF NOT EXISTS idx_graphs_user_updated ON graphs(username, updated_at)");
 
 // ── 迁移：maps/graphs 的主键 id → (id, username) ────────────────
 // 旧结构下客户端把主键写成 novelId，两人共读同一本书时：后来者的 upsert 命中

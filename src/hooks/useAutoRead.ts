@@ -54,6 +54,9 @@ const SCROLL_END_TOLERANCE = 4;
 const MAX_FRAME_DT = 0.2;
 /** 缓启动默认时长（ms）：点击开启后速度 0→目标渐变，给眼睛适应窗口 */
 const EASE_IN_MS = 800;
+/** 滚动上限（scrollHeight）读数的刷新间隔（ms）：读它强制布局，逐帧读是 layout thrashing
+ *  （2026-10-17 性能审查乙）。到底检测 200ms 精度足够。 */
+const SCROLL_HEIGHT_CHECK_MS = 200;
 
 export function useAutoRead({
   enabled,
@@ -178,6 +181,8 @@ export function useAutoRead({
     let lastTs: number | null = null; // null=首帧未初始化（首帧 ts 可能为 0，不能用 0 哨兵）
     let startTs: number | null = null; // 缓启动基准：开启时刻（首帧记录）
     let carry = 0; // 攒着的不满一像素的余数，见 loop 里那段注释
+    let cachedMax = Infinity; // 滚动上限的缓存读数（每 SCROLL_HEIGHT_CHECK_MS 刷新一次）
+    let lastHeightCheckTs = -Infinity;
 
     // 滚动期间禁用 CSS scroll-behavior: smooth（scroll-smooth 类）：
     // 部分浏览器（Firefox）对 scrollTop 赋值也应用平滑动画，与 rAF 逐帧位移冲突导致滞后；
@@ -191,8 +196,14 @@ export function useAutoRead({
       if (useTTSStore.getState().playing) { cancelAnimationFrame(rafId); stop("user"); return; }
       const el = scrollRef.current;
       if (el) {
-        const max = el.scrollHeight - el.clientHeight;
-        if (el.scrollTop >= max - SCROLL_END_TOLERANCE) {
+        // "到底没有"每帧都查，但 scrollHeight 读会强制布局（性能审查乙）：缓存起来，
+        // 每隔 SCROLL_HEIGHT_CHECK_MS 才真读一次——到底检测不需要逐帧精度，
+        // 60fps 下 200ms 的延迟只意味着到底后多滑 200ms 内的一小段，肉眼无感。
+        if (ts - lastHeightCheckTs >= SCROLL_HEIGHT_CHECK_MS) {
+          lastHeightCheckTs = ts;
+          cachedMax = el.scrollHeight - el.clientHeight;
+        }
+        if (el.scrollTop >= cachedMax - SCROLL_END_TOLERANCE) {
           // 还有未加载章节时"到底"只是懒加载没跟上（哨兵触发的加载是异步的）：
           // 本帧不位移也不停止，等 scrollHeight 增长后自然继续；只有最后一章
           // 也加载完毕才真正读到终点
