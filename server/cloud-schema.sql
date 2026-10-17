@@ -161,7 +161,14 @@ create trigger cloud_data_arrived
   before insert or update on public.cloud_data
   for each row execute function public.cloud_data_stamp();
 
--- ── 5. 跑完必复验（这几发都是只读，列在这是为了让照做的人能自己核）──────────
+-- ── 6. Realtime（件二）：把 `cloud_data` 挂进 supabase_realtime 那个发布 ─────────
+--    前端拿 postgres_changes 订这张表（按登录者的 `owner_id` 过滤——RLS 在 Realtime 通道上
+--    照样生效，收到的本来就只有自己的行）。幂等：发布与表都存在时这一句什么都不做。
+--    撤（清场时）：alter publication supabase_realtime drop table public.cloud_data;
+select count(*) from pg_publication where pubname = 'supabase_realtime';
+alter publication supabase_realtime add table public.cloud_data;
+
+-- ── 7. 跑完必复验（这几发都是只读，列在这是为了让照做的人能自己核）──────────
 -- 八条表侧策略＋四条桶侧策略，判据＝12 条：
 --   select schemaname||'.'||tablename||' | '||policyname||' | '||cmd||' | '||coalesce(qual,'-')||' | '||coalesce(with_check,'-')
 --     from pg_policies
@@ -182,6 +189,7 @@ create trigger cloud_data_arrived
 --   select owner, owner_id from storage.objects where bucket_id='library' limit 1;   -- 传过一本之后再跑
 --
 -- 撤（只有你自己要清场时用；这份脚本本身不含任何 drop table / drop bucket）：
+--   alter publication supabase_realtime drop table public.cloud_data;
 --   drop trigger if exists cloud_data_arrived on public.cloud_data;
 --   drop function if exists public.cloud_data_stamp();
 --   drop table if exists public.cloud_data;
