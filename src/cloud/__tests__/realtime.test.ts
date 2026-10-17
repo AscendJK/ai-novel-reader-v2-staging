@@ -160,7 +160,7 @@ describe("连接与状态机（socket 半）", () => {
     ws.deliver({ topic: "phoenix", event: "phx_reply", payload: { status: "ok" } });
     expect(rt.realtimeStatus().merges).toBe(0);
     // 变更帧：merges +1、铃响
-    ws.deliver({ topic: "realtime:public:cloud_data", event: "postgres_changes", payload: { postgres_changes: [{ event: "UPDATE", table: "cloud_data" }] } });
+    ws.deliver({ topic: "realtime:public:cloud_data", event: "postgres_changes", payload: { data: { table: "cloud_data", type: "UPDATE" } } });
     await vi.waitFor(() => expect(rt.realtimeStatus().merges).toBe(1));
     await vi.waitFor(() => expect(rung).toBe(1));
     off();

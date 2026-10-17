@@ -126,7 +126,7 @@ function teardown(reason: string): void {
   return;
 }
 
-function connect(myEpoch: number, cfg: CloudConfig, userSub: string): void {
+function connect(myEpoch: number, cfg: CloudConfig): void {
   if (myEpoch !== epoch) return;
   setState({ state: "connecting" });
   let ws: WebSocket;
@@ -139,13 +139,17 @@ function connect(myEpoch: number, cfg: CloudConfig, userSub: string): void {
   }
   socket = ws;
   const topic = `realtime:public:cloud_data`;
-  const filter = `owner_id=eq.${userSub}`;
 
   ws.onopen = () => {
     if (myEpoch !== epoch) return;
+    // ⚠ **不发 filter**（真云实测 2026-10-17）：云商 Realtime 在他项目上对任何列的
+    // filter 都回 `invalid column for filter`（realtime#2086：服务端 filter 类型被一次
+    // 不完整的迁移改坏，官方未修）——无 filter 实测延迟 0.6–1.1 秒。
+    // 正确性不靠订阅过滤，靠两层既有闸门：事件只是门铃，合并走 REST＋用户会话的 pull，
+    // 别人的行在 pull 那层一根毛都到不了本机（真云量过：别人读 A 的格回 200 []）。
     send(ws, topic, "phx_join", {
       config: {
-        postgres_changes: [{ event: "*", schema: "public", table: "cloud_data", filter }],
+        postgres_changes: [{ event: "*", schema: "public", table: "cloud_data" }],
       },
     });
     heartbeatTimer = setInterval(() => {
@@ -165,8 +169,10 @@ function connect(myEpoch: number, cfg: CloudConfig, userSub: string): void {
     let msg: { topic?: string; event?: string; payload?: unknown };
     try { msg = JSON.parse(String(ev.data)); } catch { return; }
     if (msg.topic === "phoenix" && msg.event === "phx_reply") return;
-    // postgres_changes 的事件长在 `payload.postgres_changes` 里（INSERT/UPDATE/DELETE）。
-    // 我们不消费载荷内容（大格会被截断）——它只是门铃：响一声就五类各取一回，合并判法在 pull 那边。
+    // 真云（裸 phoenix 协议）的事件形状＝`event: "postgres_changes"` 在**顶层**，
+    // 载荷在 `payload.data`（官方 SDK 才包成 `payload.postgres_changes` 数组）——两种都认。
+    // 载荷内容不消费（大格被截断、filter 又不可用 ⇒ 收到的可能是别人的行）：只是门铃。
+    if (msg.event === "postgres_changes") { void mergeAll(cfg); return; }
     const changes = (msg.payload as { postgres_changes?: unknown[] } | undefined)?.postgres_changes;
     if (Array.isArray(changes) && changes.length > 0) void mergeAll(cfg);
   };
@@ -180,7 +186,7 @@ function connect(myEpoch: number, cfg: CloudConfig, userSub: string): void {
     setState({ state: "down" });
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      connect(epoch, cfg, userSub);
+      connect(epoch, cfg);
     }, RECONNECT_MS);
   };
 }
@@ -193,7 +199,7 @@ export async function syncRealtimeWithGate(): Promise<void> {
   if (!session?.userSub) { teardown("signed-out"); return; }
   teardown("re-arm");
   epoch += 1;
-  connect(epoch, cfg, session.userSub);
+  connect(epoch, cfg);
 }
 
 /** 应用退出/登出时显式停（登出那半由 auth 层调） */
