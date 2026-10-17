@@ -24,7 +24,9 @@ vi.mock("../CloudSettings", () => ({ CloudSettings: () => <div data-testid="clou
 
 // 云那枚总开关的保存手：只判这一页有没有「真的去关云」（`enabled: false`），落库不在这里判。
 const mockSaveCloudConfig = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("@/cloud/auth", () => ({ saveCloudConfig: mockSaveCloudConfig }));
+// 管理块（件一）要的那份配置：这一页的判据不关心它，回一只关着的空配置让那块保持不渲染。
+const mockLoadCloudConfig = vi.hoisted(() => vi.fn(async () => ({ baseUrl: "", publishableKey: "", enabled: false })));
+vi.mock("@/cloud/auth", () => ({ saveCloudConfig: mockSaveCloudConfig, loadCloudConfig: mockLoadCloudConfig }));
 
 vi.mock("@/sync/sync-client", () => ({
   syncClient: {

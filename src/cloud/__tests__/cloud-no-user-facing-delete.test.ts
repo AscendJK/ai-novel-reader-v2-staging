@@ -86,14 +86,21 @@ describe("App 这一侧没有任何通往「删云端那一份」的手", () => 
     expect(urls, "这一发的 URL 只许指向 `cloud_data`").not.toMatch(/cloud_books|CLOUD_TABLE_BOOKS|storage/i);
   });
 
-  it("产品代码里的 DELETE 只许有那一发：`client.ts` 之外零只，`client.ts` 之内也只一次", () => {
+  it("产品代码里的 DELETE 只许有那几发：普通用户那一发只指 `cloud_data`；admin 那两发只许在 adminDeleteCloudBook 一只函数里", () => {
     const offenders = productFiles
       .filter((p) => rel(p).startsWith("cloud/"))
       .filter((p) => /method:\s*["']DELETE["']/i.test(readFileSync(p, "utf8")))
       .map(rel);
     expect(offenders.filter((f) => f !== "cloud/client.ts"), "㉝／㊀-C：池子里那一本删只归管理页（admin），App 这一侧除了摘自己名下那几格不许有第二只手").toEqual([]);
     expect(offenders, "那一只手必须扫得到（扫不到＝我扫错了地方）").toContain("cloud/client.ts");
-    expect(deleteHitsIn(read("cloud/client.ts")), "同一只文件里也不许长出第二发——射程是按 URL 钉的，多一发就多一个可能指错的地方").toBe(1);
+    // client.ts 里三发：`dropCloudCells`（普通用户摘自己格，只指 cloud_data）＋
+    // `adminDeleteCloudBook`（管理页删共享书：桶对象＋目录行各一发）。
+    // 射程按函数边界钉：admin 那只函数的**函数体之外**多一发就多一个可能指错的地方。
+    expect(deleteHitsIn(read("cloud/client.ts")), "client.ts 里只许这三发").toBe(3);
+    const adminBody = bodyOf("adminDeleteCloudBook");
+    expect(deleteHitsIn(adminBody), "admin 那两发（先对象后行）都得在 adminDeleteCloudBook 函数体内").toBe(2);
+    const adminUrls = [...adminBody.matchAll(/restUrl\([^)]*\)|objectUrl\([^)]*\)/g)].map((m) => m[0]).join("\n");
+    expect(adminUrls, "admin 删书那一发只许指目录行（cloud_books）；桶那一发只许走 objectUrl（library 桶）").toMatch(/CLOUD_TABLE_BOOKS/);
   });
 
   it("`deleteCloud*` 这一族名字在整个产品代码里一次都不许出现", () => {
@@ -109,11 +116,20 @@ describe("App 这一侧没有任何通往「删云端那一份」的手", () => 
   it("界面上没有「云端删除」那颗按钮（文案与锚点都不许）", () => {
     const ui = productFiles.filter((p) => /^(components|hooks|stores)\//.test(rel(p)));
     const BANNED = ["从云端删除", "删除云端", "云端删除", "data-cloud-forget", "forgetCloudBook"];
+    // 管理块（件一）是**唯一**豁免的文件：它就是管理员那一档，删共享书是它的职责；
+    // 但那五个锚点（按钮 data 锚与那族函数名）在它里面同样不许出现——豁免的是面向管理员的确认文案，
+    // 不是那颗「把 App 伪装成还能删云端」的普通按钮。
     const hits = ui
+      .filter((p) => rel(p) !== "components/settings/pages/CloudAdminSection.tsx")
       .flatMap((p) => readFileSync(p, "utf8").split(/\r?\n/).map((l, i) => ({ p: rel(p), n: i + 1, l })))
       .filter(({ l }) => BANNED.some((b) => l.includes(b)))
       .map(({ p, n, l }) => `${p}:${n}: ${l.trim()}`);
     expect(hits).toEqual([]);
+    const adminText = readFileSync(path.join(SRC, "components/settings/pages/CloudAdminSection.tsx"), "utf8");
+    expect(
+      BANNED.filter((b) => b !== "删除云端" && b !== "云端删除" && adminText.includes(b)),
+      "管理块豁免的只是文案那两枚；锚点与那族名字在它里面也不许出现",
+    ).toEqual([]);
   });
 
   it("假云只被测试与 e2e 引，产品代码一行都不碰它", () => {

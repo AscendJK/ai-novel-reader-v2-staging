@@ -51,6 +51,8 @@ export interface FakeAccount {
   email: string;
   password: string;
   sub: string;
+  /** 管理员账号：`app_metadata.role = 'admin'` 的替身——真云上由控制台 SQL 设置 */
+  admin?: boolean;
 }
 
 export interface FakeCloudOptions {
@@ -146,11 +148,15 @@ const FAKE_BASE = "http://127.0.0.1:59999/cloud";
  */
 export const FAKE_ACCOUNT: FakeAccount = { email: "reader@example.org", password: "hunter2-hunter2", sub: "11111111-1111-1111-1111-111111111111" };
 
+/** 假云上那枚管理员账号（件一管理页判据用；`admin: true` ⇒ RLS 的 admin 分支放行） */
+export const FAKE_ADMIN: FakeAccount = { email: "admin@example.org", password: "admin-hunter2", sub: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", admin: true };
+
 interface FakeToken {
   accessToken: string;
   refreshToken: string;
   expiresAt: number;
   sub: string;
+  admin?: boolean;
 }
 
 function json(status: number, payload: unknown): Response {
@@ -213,13 +219,20 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
   };
   seedObjects();
 
-  const mint = (sub: string): FakeToken => {
+  const mint = (sub: string, admin?: boolean): FakeToken => {
     seq += 1;
+    // access token 是**真形状的 JWT**（header.payload.signature，payload 里带 `app_metadata.role`）：
+    // 管理块的判定手是本地解 JWT（与云那侧行级安全读的同一格），桩回的令牌形状必须对，
+    // 不然判定那半在单测里永远绿不起来（桩形状不对＝判据绿在该改的那一侧，坑账 85 同族）。
+    const b64 = (o: unknown) => btoa(JSON.stringify(o)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const header = b64({ alg: "HS256", typ: "JWT" });
+    const payload = b64({ sub, role: "authenticated", app_metadata: admin ? { role: "admin" } : {} });
     const token: FakeToken = {
-      accessToken: `fake-access-${seq}`,
+      accessToken: `${header}.${payload}.fake-signature-${seq}`,
       refreshToken: `fake-refresh-${seq}`,
       expiresAt: Date.now() + (live.expiresIn ?? 3600) * 1000,
       sub,
+      admin,
     };
     tokens.set(token.accessToken, token);
     return token;
@@ -273,11 +286,16 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
 
     // ㉝ **改窄**（㊀-C，制作人 2026-10-12 深夜拍「比对取代送达」＋10-12 夜半「开始云批次」）：
     // App 这一侧现在**只许**删自己名下那些小格（`cloud_data`，下面那一支真演删除）；
-    // 池子里那本原文（`cloud_books` 那一行＋桶里那只对象）还是**一律明拒**——删它会把别人书架上那本
-    // "以后还能取回"一起打掉，那一发只归管理页（管理页那一档用的是另一只桩 `e2e/serve-admin.mjs`）。
+    // 池子里那本原文对**普通会话**不真删——真云 RLS 的形状是"行被策略悄悄滤光 ⇒ `200 []`"（坑 295），
+    // 桶侧是 **400 `AccessDenied`**。这里按真形状演，管理页"非 admin 删书＝没删动"那一臂才量得准。
+    // admin 会话放行（真云四条策略都带 admin 分支）。
     // 不许让它悄悄掉进默认分支：桩会拿"200＋一堆字节"回它，谁把池子那只手加回来就只看见一个像成功的回执
     // （坑 93／115——这一条从 10-09 立那天起就是这个理由，只是射程按 ㊀ 换了）。
-    if (method === "DELETE" && !path.includes("/rest/v1/cloud_data")) {
+    if (method === "DELETE" && !path.includes("/rest/v1/cloud_data") && !tokenLive?.admin) {
+      if (tokenLive && path.includes("/rest/v1/cloud_books")) return json(200, []);
+      if (tokenLive && path.includes("/storage/v1/object/")) {
+        return json(400, { statusCode: "403", error: "Unauthorized", message: "Access denied", code: "AccessDenied" });
+      }
       return json(400, {
         statusCode: "405",
         error: "MethodNotAllowed",
@@ -299,14 +317,14 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
         if (!account) {
           return json(400, { error: "invalid_credentials", error_description: "Invalid Login or password.", code: "invalid_credentials" });
         }
-        const minted = mint(account.sub);
+        const minted = mint(account.sub, account.admin);
         return json(200, { access_token: minted.accessToken, refresh_token: minted.refreshToken, expires_in: live.expiresIn ?? 3600, token_type: "bearer", user: { id: account.sub, role: "authenticated" } });
       }
       if (grant === "refresh_token") {
         const old = [...tokens.values()].find((t) => t.refreshToken === body.refresh_token);
         if (!old) return json(400, { error: "invalid_grant", message: "Invalid Refresh Token" });
         tokens.delete(old.accessToken);
-        const minted = mint(old.sub);
+        const minted = mint(old.sub, old.admin);
         return json(200, { access_token: minted.accessToken, refresh_token: minted.refreshToken, expires_in: live.expiresIn ?? 3600, token_type: "bearer", user: { id: minted.sub, role: "authenticated" } });
       }
       return json(400, { error: "unsupported_grant_type" });
@@ -365,7 +383,13 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
         const written = books.find((b) => b.content_hash === hash) as FakeBook;
         return json(201, [rowOf(written)]);
       }
-      // DELETE 在上面那一发就统一拒了（㉝），这里不再演"删成功"
+      // DELETE：普通会话在上面统一拒了；admin 会话真演（管理页判据要「删动后重列少一行」）
+      if (method === "DELETE" && tokenLive?.admin) {
+        const hashFilter = eqParam("content_hash");
+        const gone = hashFilter ? books.filter((b) => b.content_hash === hashFilter) : [];
+        books = books.filter((b) => !gone.includes(b));
+        return json(200, gone.map(rowOf));
+      }
       return json(200, rows);
     }
 
@@ -400,8 +424,10 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
       const wantKind = wanted("kind");
       const wantKey = wanted("key");
       const hideDeleted = (params.get("deleted") ?? "").toLowerCase() === "is.false";
+      // select 策略＝`owner ∪ admin`：admin 会话全量可见（管理页盘点的靶子），普通会话只见自己
+      const seeAll = dataToken.admin === true;
       const matches = (r: FakeDataRow) =>
-        r.owner_id === who && (!wantKind || wantKind(r.kind)) && (!wantKey || wantKey(r.key)) && (!hideDeleted || !r.deleted);
+        (seeAll || r.owner_id === who) && (!wantKind || wantKind(r.kind)) && (!wantKey || wantKey(r.key)) && (!hideDeleted || !r.deleted);
 
       if (method === "GET") return json(200, data.filter(matches));
 
@@ -492,7 +518,11 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
         objects.set(storagePath, await bytesOfBody(init?.body));
         return json(200, { Id: `fake-${storagePath.length}`, Key: `library/${storagePath}`, Path: `library/${storagePath}` });
       }
-      // 桶里的对象同样不许 App 删（上面那一发统一的 DELETE 拒绝已经把这一支挡在外面）
+      // 桶里的对象对普通会话不许删（上面统一那一发已挡）；admin 会话真演删除
+      if (method === "DELETE" && tokenLive?.admin) {
+        objects.delete(storagePath);
+        return json(200, { message: `${storagePath} deleted.` });
+      }
 
       const bytes = objects.get(storagePath);
       if (!bytes) return json(400, { statusCode: "404", error: "not_found", message: "Object not found", code: "NoSuchKey" });

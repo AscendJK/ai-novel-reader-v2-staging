@@ -748,3 +748,153 @@ function classifyDataResponse(status: number, text: string, hadSession: boolean)
   if (base === "grant_missing") return "data_grant_missing";
   return base;
 }
+
+// ══════════════════════════════════════════════════════════════════════
+// 云端管理页那一档（口径：书共享、向量共享、其他一切都不是；删除权只归 admin）。
+//
+// 这三只手是产品代码里**仅有的**会指向 `cloud_books`／`/storage/v1` 的 DELETE——
+// 静态判据（`__tests__/cloud-no-user-facing-delete.test.ts`）的允许清单按函数名点名
+// `adminDeleteCloudBook`，别处再长出 DELETE 当场红。普通用户的每一条路径
+// （导入/取回/退仓/摘格）都走不到这一段。
+// ══════════════════════════════════════════════════════════════════════
+
+/**
+ * 这把会话是不是管理员——**读自己会话里的 JWT，不发任何请求**。
+ *
+ * 为什么不用「全量行数 vs 自己行数」那一类网络判定：设置页一挂载就多发读，
+ * 而 e2e 的契约是「每发请求都有账」（BC3 等：点一次扫描恰好一发 cloud_books）；
+ * 管理探测挤进普通用户的路径会把这些账全部打歪。JWT 里的 `app_metadata.role`
+ * 正是云那侧行级安全认的那一格（建库 SQL 注释原文：角色只读 JWT 的 app_metadata），
+ * 本地解 payload 与云端判策略看到的是同一句话——同一把章，不用再问一遍。
+ * 章是盖章之后**重新登录**才进令牌的（CLOUD-SETUP 那句），所以这里不存在"改完立刻生效"的假象。
+ */
+export function sessionIsAdmin(session: CloudSession | null): boolean {
+  if (!session?.accessToken) return false;
+  const parts = session.accessToken.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const json = decodeURIComponent(
+      atob(base64)
+        .split("")
+        .map((c) => `%${`00${c.charCodeAt(0).toString(16)}`.slice(-2)}`)
+        .join(""),
+    );
+    const payload = JSON.parse(json) as { app_metadata?: { role?: string } };
+    return payload.app_metadata?.role === "admin";
+  } catch {
+    return false;
+  }
+}
+
+export interface AdminInventory {
+  /** `cloud_books` 全量行数（admin 视角）——RLS 下非 admin 这条数就是自己那几本 */
+  bookRows: CloudListRow[];
+  /** `cloud_data` 全量行按 `owner_id` 分组计数（admin 视角；非 admin 只有自己一组） */
+  dataByOwner: { ownerId: string; rows: number }[];
+  dataRowsTotal: number;
+}
+
+/**
+ * admin 探测＋盘点一并做：全量读 `cloud_books` 与 `cloud_data`，RLS 替我们把住关——
+ * 非 admin 会话这两发只回自己名下的行，所以「bookRows 里非自己 owner 的行存在」
+ * ＝「这把会话是 admin」。界面据此决定显不显示管理块，**不另发一发专门的探测**。
+ */
+export async function fetchAdminInventory(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  deps: WriteDeps = {},
+): Promise<AdminInventory> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  if (!session?.accessToken) throw new CloudError("not_signed_in", 0, "");
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+
+  const get = async (table: string, query: string, classify: (status: number, bodyText: string, hadSession: boolean) => CloudErrorKind): Promise<unknown[]> => {
+    let res: Response;
+    try {
+      res = await cloudFetch(restUrl(baseUrl, table, query), { headers: cloudHeaders(cfg, session), signal: AbortSignal.timeout(timeoutMs) });
+    } catch (e) {
+      throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+    }
+    const text = await res.text().catch(() => "");
+    if (!res.ok) throw new CloudError(classify(res.status, text, true), res.status, text);
+    return parseArrayBody(text, res.status);
+  };
+
+  const bookRows = (await get(CLOUD_TABLE_BOOKS, "select=*&order=uploaded_at.desc&status=eq.ok", classifyCloudResponse)) as CloudListRow[];
+  const dataRows = (await get(CLOUD_TABLE_DATA, "select=owner_id&order=owner_id.asc", classifyDataResponse)) as { owner_id?: string | null }[];
+  const counts = new Map<string, number>();
+  for (const r of dataRows) {
+    const owner = r.owner_id ?? "?";
+    counts.set(owner, (counts.get(owner) ?? 0) + 1);
+  }
+  return {
+    bookRows,
+    dataByOwner: [...counts.entries()].map(([ownerId, rows]) => ({ ownerId, rows })).sort((a, b) => b.rows - a.rows),
+    dataRowsTotal: dataRows.length,
+  };
+}
+
+/**
+ * admin 删一本共享书：桶里那份原文（先）＋`cloud_books` 那一行（后）。
+ *
+ * 顺序照 `server/admin.html` 的先例（先对象后行）：行先删了、对象删失败的话，
+ * 那份原文就成了没有目录行的孤儿，界面上再也指认不到它。
+ * 两发都带 `Prefer: return=representation`／数回行的判据（2xx 不等于删动了，坑 81/217）：
+ * 行那一发回 0 行＝策略没放行（多半不是 admin 会话），照实报，不把「没删动」说成「删了」。
+ * @returns 实际删掉的目录行数（0＝没删动）
+ */
+export async function adminDeleteCloudBook(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  row: Pick<CloudListRow, "content_hash" | "storage_path">,
+  deps: WriteDeps = {},
+): Promise<{ objectDeleted: boolean; rowDeleted: number }> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  if (!session?.accessToken) throw new CloudError("not_signed_in", 0, "");
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+
+  // ① 桶里那份原文。云商家 storage 的删除回 200 `{message:"..."}`（非数组），拿到 2xx 即算删动——
+  //   它没有"0 行"的歧义形；404（对象本来不在）也按"已不在"处理，不报错。
+  //   策略拒（403/405＝这把会话不是 admin）不算 throw：记 false 让 ② 的行数把「没删动」说全，
+  //   但**别的红照样抛**（offline／server 是真故障，吞了就是假话）。
+  let objectDeleted = false;
+  try {
+    const res = await cloudFetch(objectUrl(baseUrl, row.storage_path), {
+      method: "DELETE",
+      headers: cloudHeaders(cfg, session),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.ok) objectDeleted = true;
+    else if (res.status !== 404) {
+      const text = await res.text().catch(() => "");
+      const kind = classifyCloudResponse(res.status, text, true);
+      const denied = res.status === 403 || res.status === 405 || kind === "not_owner" || kind === "policy_missing";
+      if (!denied) throw new CloudError(kind, res.status, text);
+    }
+  } catch (e) {
+    if (e instanceof CloudError) throw e;
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+
+  // ② 目录那一行。回 representation 数行：0 行＝RLS 没放行（不是 admin），照实报。
+  const query = `content_hash=eq.${encodeURIComponent(row.content_hash)}`;
+  let res: Response;
+  try {
+    res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_BOOKS, query), {
+      method: "DELETE",
+      headers: cloudHeaders(cfg, session, { Prefer: "return=representation" }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) throw new CloudError(classifyCloudResponse(res.status, text, true), res.status, text);
+  const rows = parseArrayBody(text, res.status);
+  return { objectDeleted, rowDeleted: rows.length };
+}

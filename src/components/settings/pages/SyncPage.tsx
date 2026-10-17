@@ -1,12 +1,14 @@
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Wifi, WifiOff } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useUIStore } from "@/stores/ui-store";
 import { syncClient } from "@/sync/sync-client";
-import { saveCloudConfig } from "@/cloud/auth";
-import { CLOUD_ERROR_TEXT } from "@/cloud/client";
+import { saveCloudConfig, loadCloudConfig } from "@/cloud/auth";
+import { CLOUD_ERROR_TEXT, type CloudConfig } from "@/cloud/client";
 import { clockText, useCloudStatusStore } from "@/cloud/status";
 import { CloudSettings } from "../CloudSettings";
+import { CloudAdminSection } from "./CloudAdminSection";
 import { SettingsPage } from "./PageShell";
 
 /**
@@ -36,6 +38,12 @@ export function SyncPage() {
           : "还没探过（开机会先探一发）。";
   /** 把云那条腿停掉（＝关掉「启用云端书库」这个总开关；地址与钥匙留着） */
   const stopCloud = async () => { await saveCloudConfig({ enabled: false }); };
+
+  /** 管理块要的那份配置：读一次即可（开关翻动会经 CloudSettings 里的 notify 重新探一发，gate 跟着变） */
+  const [cloudCfgForAdmin, setCloudCfgForAdmin] = useState<CloudConfig | null>(null);
+  useEffect(() => {
+    void loadCloudConfig().then(setCloudCfgForAdmin);
+  }, [cloudStatus.gate]);
 
   return (
     <SettingsPage
@@ -119,6 +127,9 @@ export function SyncPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* 云端管理块：只对管理员会话渲染（组件内部按盘点读数判，非 admin 一发多余的请求都不发不显示） */}
+      <CloudAdminSection cloudCfg={cloudCfgForAdmin} enabled={cloudStatus.gate === "ready"} />
     </SettingsPage>
   );
 }
