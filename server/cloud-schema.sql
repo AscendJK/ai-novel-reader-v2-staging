@@ -163,10 +163,24 @@ create trigger cloud_data_arrived
 
 -- ── 6. Realtime（件二）：把 `cloud_data` 挂进 supabase_realtime 那个发布 ─────────
 --    前端拿 postgres_changes 订这张表（按登录者的 `owner_id` 过滤——RLS 在 Realtime 通道上
---    照样生效，收到的本来就只有自己的行）。幂等：发布与表都存在时这一句什么都不做。
+--    照样生效，收到的本来就只有自己的行）。
+--    ⚠ 第一版这里写的是裸 `alter publication ... add table`，注释还声称"幂等"——**是错的**：
+--    表已经在发布里时重跑整份脚本会报 42710 already member（制作人 2026-10-17 真跑撞出来）。
+--    正解＝DO 块接住那枚错（Postgres 没有 add table if not exists），已挂上就什么都不做。
 --    撤（清场时）：alter publication supabase_realtime drop table public.cloud_data;
 select count(*) from pg_publication where pubname = 'supabase_realtime';
-alter publication supabase_realtime add table public.cloud_data;
+do $$
+begin
+  alter publication supabase_realtime add table public.cloud_data;
+exception
+  when duplicate_object then null;  -- 42710：已经挂进去了，正是想要的状态
+end $$;
+
+--    ⚠ Realtime 按 `owner_id` 过滤要求那一列出现在 WAL 载荷里（真云实测：没设时订阅
+--    "确认成功"但事件一来就回 system error `invalid column for filter owner_id`）。
+--    主键成分列在默认 replica identity 下理论上可见，但 Supabase 的实现不认——
+--    把整行放进 WAL 才行。这一句本身幂等（反复设同一个值不报错）。
+alter table public.cloud_data replica identity full;
 
 -- ── 7. 向量底座（件三）：一张向量表 + 一只检索函数 + 四条策略 ──────────────────
 --    口径（制作人拍）：**书共享 ⇒ 向量共享**——登录者读得到同一朵云里任何一本书的向量；
