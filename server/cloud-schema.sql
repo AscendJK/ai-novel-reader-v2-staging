@@ -182,6 +182,14 @@ end $$;
 --    把整行放进 WAL 才行。这一句本身幂等（反复设同一个值不报错）。
 alter table public.cloud_data replica identity full;
 
+--    ⚠ 两件真云实测（2026-10-17）要知道的事：
+--    ① Realtime 内部用 `supabase_realtime_admin` 角色查表；缺 grant 时事件载荷里 record
+--       是空的、errors 写着 401（订阅不报错，就是收到的格是空的）。这句幂等，重跑无害。
+--    ② 他项目上**任何列的 filter 都被服务端拒**（realtime#2086：filter 类型被不完整的
+--       迁移改坏，官方未修）——所以产品订阅**不发 filter**，正确性靠 RLS＋pull 那层。
+--       这不是脚本能修的，记录在此免得后人再去试 filter。
+grant select on public.cloud_data to supabase_realtime_admin;
+
 -- ── 7. 向量底座（件三）：一张向量表 + 一只检索函数 + 四条策略 ──────────────────
 --    口径（制作人拍）：**书共享 ⇒ 向量共享**——登录者读得到同一朵云里任何一本书的向量；
 --    写只认自己（往别人名下塞格会被策略挡回 403）；删给本人与 admin。
