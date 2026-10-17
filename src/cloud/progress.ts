@@ -34,6 +34,7 @@ import {
   type CloudSession,
 } from "./client";
 import { getLiveSession, loadCloudConfig } from "./auth";
+import { progressSentSig } from "./progress-sig";
 import { clearUnsent, noteUnsent } from "./unsent";
 
 /** ㉛ 那句"差得离谱"落成的一个数：两把戳差过一天＝那把设备钟不可信 */
@@ -84,14 +85,24 @@ export interface ProgressDeps {
 
 const isoOf = (ms: number) => new Date(ms).toISOString();
 
-/** 内容没变就不发第二发：签名只由"会被送出去的那几格"拼成，undefined 与 0 得分开 */
-function sentSig(key: string, json: CloudProgressJson, deviceMs: number): string {
-  const n = (v: number | undefined) => (v === undefined ? "x" : String(v));
-  return `${key}|${n(json.chapterIndex)}|${n(json.scrollTop)}|${n(json.chapterOffset)}|${isoOf(deviceMs)}`;
+/** 推送账的钥匙——公式独立在 `progress-sig.ts`（后端腿也要记同一笔账，对抗复审 A4） */
+export function sentSig(key: string, json: CloudProgressJson, deviceMs: number): string {
+  return progressSentSig(key, json.chapterIndex, json.scrollTop, json.chapterOffset, deviceMs);
 }
 
 /** 这一台这台浏览器记得"上一次送出去的是什么"：进程内就够，重启后重发一次同一格不亏什么 */
 const lastSent = new Map<string, string>();
+
+/**
+ * 后端腿（`sync-bridge.applySyncData`）落地进度后调它：按**同一公式**记一笔推送账，
+ * 让云推手判 `unchanged` 销账——不然每条后端进度都会被当成本机改动白推一发上云
+ * （对抗复审 A4 实锤），竞态窗内还会让后端旧值抢先盖掉云上更新的进度。
+ * `json` 形状与 `CloudProgressJson` 相同（章号/滚动/偏移）。
+ */
+export function noteProgressSyncedFromServer(key: string, chapterIndex: number, scrollTop: number | undefined, chapterOffset: number | undefined, deviceMs: number): void {
+  if (!key) return;
+  lastSent.set(key, progressSentSig(key, chapterIndex, scrollTop, chapterOffset, deviceMs));
+}
 
 /** 读那一本在本机的事实：指纹（云端那一行的主键）与进度（含设备那把戳） */
 async function readLocalTarget(novelId: string): Promise<{ key: string; pos: ReadPosition } | { why: ProgressSkipWhy }> {

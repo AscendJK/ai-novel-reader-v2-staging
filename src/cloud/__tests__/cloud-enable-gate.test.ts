@@ -156,6 +156,9 @@ describe("三层的写腿门轴各自一只（`cell.ts`／`stack.ts` 的 import 
     "hooks/useSyncOrchestration.ts",
     "components/layout/BookSelect.tsx",
     "components/summary/shared/CloudStackNotice.tsx",
+    // sync-bridge 拿的是 `noteProgressSyncedFromServer`——**只记账不发公网**（对抗复审 A4：
+    // 后端落地的进度要记一笔推送账，不然每条都会被云推手当"本机改动"白推一遍）。它不是门轴。
+    "sync/sync-bridge.ts",
     // 第 5 轮「补指纹升级」块 1：老书补指纹那只共用组件（书架那一栏与设置页那只工具是**同一只**）。
     // 它拿的是 `pushNovelProgress` ＋ `pushNovelCell`／`pushNovelStack`（便宜件：补完指纹顺手把那五格各推一发）
     // 与 `pushBookToCloud`（块 3：顺手把原文那份字节也送上云）。**闸在它自己函数体开头**那句

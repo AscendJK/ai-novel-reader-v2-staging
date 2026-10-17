@@ -174,9 +174,12 @@ async function mintSession() {
     body: JSON.stringify({ email: "reader@example.org", password: "hunter2-hunter2" }),
   });
   const tok = (await res.json()) as { access_token: string; refresh_token: string };
+  // userSub 必须是**假云 mint 的那枚**（FAKE_ACCOUNT.sub）：product 的 list/drop 现在按
+  // `owner_id=eq.<会话 sub>` 过滤（对抗复审 C15/B9 修复），把 putData 的行（默认盖 FAKE_ACCOUNT.sub）
+  // 与会话对不上的话，删除/拉取会静默 0 行——旧值 "s1" 是过滤器出现之前的遗留。
   cloudStub.storedSession = {
     accessToken: tok.access_token, refreshToken: tok.refresh_token,
-    expiresAt: Date.now() + 60_000, userSub: "s1",
+    expiresAt: Date.now() + 60_000, userSub: FAKE_ACCOUNT.sub,
   };
   liveOk();
 }
@@ -516,14 +519,14 @@ describe("红要分开说（照登录页 aff23c0 那五种实话）", () => {
  * 云上那一行没带主人时不许猜——猜"我传的"会让人以为删得动，猜"别人传的"会让人以为自己读不到。
  */
 describe("池子里这一本是谁传的（㉚㉜）", () => {
-  const ME = "s1";
+  const ME = FAKE_ACCOUNT.sub; // 与 mintSession mint 出的那枚一致（owner 过滤后两者必须同一人）
   const OTHER = "9e2a7c10-0000-4000-8000-aaaaaaaaaaaa";
 
   async function renderWithOwners(books: Array<{ hash: string; title: string; owner?: string | null }>) {
     cloudStub.cfg = { ...cloudStub.cfg!, enabled: true };
     // 会话**必须由假云自己 mint**：手写 `accessToken:"a"` 打到假云上等于"云不认这把会话"，
     // 它回 401、列表是空的，红会落在"我的等待方式"上而不是判据上（坑账 94 复发一次，就写在这）。
-    // `mintSession()` 把 `userSub` 定成 `s1`，所以下面 `owner_id:"s1"` 那几本才是"我自己的"。
+    // `mintSession()` 把 `userSub` 定成 FAKE_ACCOUNT.sub，所以 owner 用 ME 的那几本才是"我自己的"。
     await mintSession();
     fake.setBooks(
       books.map((b) => fakeBook({ content_hash: b.hash, title: b.title, body: BODY, owner_id: b.owner === undefined ? ME : b.owner })),

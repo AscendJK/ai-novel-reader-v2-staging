@@ -668,7 +668,15 @@ export async function upsertCloudData(
   return written;
 }
 
-/** 列这一类的所有行（只到自己名下——㉚：六类是每人一格，用户之间互相看不见；A1 量到别人读不到） */
+/**
+ * 列这一类的所有行（**客户端侧再钉一道 owner 过滤**——㉚：六类是每人一格）。
+ *
+ * RLS 在云那侧已经是 `owner ∪ admin`，普通会话天然只见自己；但 **admin 会话 RLS 放行全量**
+ * （对抗复审 C15 实锤）：pull 三只手只按 contentHash 认书、无 owner 检查 ⇒ admin 本机有同指纹
+ * 的书时，别人的进度/笔记会被 LWW 合进 admin 本机。这层查询过滤把"看见什么"从策略手里
+ * 收回到调用方手里：**这一只手永远只回登录者自己的行**，admin 要看全量走 `fetchAdminInventory`
+ * （那只手就是要看全量的，两不相干）。副作用＝同账号切换身份竞态（B9 实锤）的杀伤力同格堵死。
+ */
 export async function listCloudData(
   cfg: CloudConfig,
   session: CloudSession | null,
@@ -679,8 +687,9 @@ export async function listCloudData(
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
   assertSendable(cfg);
   if (!session?.accessToken) throw new CloudError("not_signed_in", 0, "");
+  if (!session.userSub) throw new CloudError("server", 0, "会话里没有 userSub——旧会话记录，重新登录一次");
   const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000, includeDeleted = false } = deps;
-  const query = `select=*&kind=eq.${encodeURIComponent(kind)}${includeDeleted ? "" : "&deleted=is.false"}&order=updated_at.desc`;
+  const query = `select=*&kind=eq.${encodeURIComponent(kind)}&owner_id=eq.${encodeURIComponent(session.userSub)}${includeDeleted ? "" : "&deleted=is.false"}&order=updated_at.desc`;
   let res: Response;
   try {
     res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_DATA, query), { headers: cloudHeaders(cfg, session), signal: AbortSignal.timeout(timeoutMs) });
@@ -718,13 +727,16 @@ export async function dropCloudCells(
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
   assertSendable(cfg);
   if (!session?.accessToken) throw new CloudError("not_signed_in", 0, "");
+  if (!session.userSub) throw new CloudError("server", 0, "会话里没有 userSub——旧会话记录，重新登录一次");
   if (keys.length === 0) return [];
   const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
   const deleted: CloudDataRow[] = [];
-  // 键是 64 字符的指纹，一次全塞进查询串会顶到网关上限；20 枚一组＝退仓那一趟最多两发
+  // 键是 64 字符的指纹，一次全塞进查询串会顶到网关上限；20 枚一组＝退仓那一趟最多两发。
+  // **owner 过滤与 listCloudData 同一道**（对抗复审 C15 实锤）：admin 的 delete 策略全放行，
+  // 没 owner 过滤时 admin 退仓自己的书会把全站同指纹的**别人的格**一并删掉。
   for (let i = 0; i < keys.length; i += 20) {
     const chunk = keys.slice(i, i + 20);
-    const query = `kind=eq.${encodeURIComponent(kind)}&key=in.(${chunk.map((k) => encodeURIComponent(k)).join(",")})`;
+    const query = `kind=eq.${encodeURIComponent(kind)}&owner_id=eq.${encodeURIComponent(session.userSub)}&key=in.(${chunk.map((k) => encodeURIComponent(k)).join(",")})`;
     let res: Response;
     try {
       res = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_DATA, query), {

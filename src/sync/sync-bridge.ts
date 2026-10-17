@@ -6,6 +6,7 @@ import { useAPIStore } from "@/stores/api-store";
 import { useNovelStore } from "@/stores/novel-store";
 import { userKeyFor, getCurrentUsername, isSensitiveSettingKey } from "@/lib/user-utils";
 import { getLocalUsers } from "@/db/repositories";
+import { noteProgressSyncedFromServer } from "@/cloud/progress";
 import { loadRetired } from "./retired-books";
 
 /**
@@ -318,6 +319,18 @@ export async function applyServerData(data: SyncData): Promise<void> {
           }
         }
         localStorage.setItem(userKeyFor("novel-reader-positions", username), JSON.stringify(merged));
+        // 对抗复审 A4：后端落地的进度要记一笔**云推送账**（同一公式），不然 useCloudProgressSync
+        // 盯着 store 的 updatedAt 变化会把它们当"本机改动"8 秒后白推一发上云——竞态窗内还会
+        // 让后端旧值抢先盖掉云上更新的进度。key＝那本书的字节指纹（找不到就跳过，没指纹的书
+        // 云推手自己也会 no_hash 跳过）。
+        try {
+          const notes = await getUserDB().novels.toArray();
+          const hashOf = new Map(notes.filter((n) => n.contentHash).map((n) => [n.id, n.contentHash as string]));
+          for (const [novelId, serverPos] of Object.entries(data.progress.readingPositions)) {
+            const key = hashOf.get(novelId);
+            if (key) noteProgressSyncedFromServer(key, serverPos.chapterIndex, serverPos.scrollTop, undefined, serverPos.updatedAt || 0);
+          }
+        } catch (e) { console.warn("[sync] 记进度回声账失败（不影响落库）:", e); }
         // 修复：服务器进度写入 localStorage 后，立即同步到 store，避免后续
         // setCurrentNovel/saveReadingPosition 因 store 无进度而回落第一章 0
         try {

@@ -432,11 +432,14 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
       };
       const wantKind = wanted("kind");
       const wantKey = wanted("key");
+      // 客户端侧 owner 过滤（对抗复审 C15 修复）：产品在 GET/DELETE 查询串里钉 `owner_id=eq.<自己>`，
+      // admin 也不例外。假云认这个参数（真 PostgREST 本来就认）——admin 会话不带客户端过滤时仍然全量可见（盘点那发）。
+      const wantOwner = wanted("owner_id");
       const hideDeleted = (params.get("deleted") ?? "").toLowerCase() === "is.false";
       // select 策略＝`owner ∪ admin`：admin 会话全量可见（管理页盘点的靶子），普通会话只见自己
       const seeAll = dataToken.admin === true;
       const matches = (r: FakeDataRow) =>
-        (seeAll || r.owner_id === who) && (!wantKind || wantKind(r.kind)) && (!wantKey || wantKey(r.key)) && (!hideDeleted || !r.deleted);
+        (seeAll || r.owner_id === who) && (!wantKind || wantKind(r.kind)) && (!wantKey || wantKey(r.key)) && (!wantOwner || wantOwner(r.owner_id)) && (!hideDeleted || !r.deleted);
 
       if (method === "GET") return json(200, data.filter(matches));
 
