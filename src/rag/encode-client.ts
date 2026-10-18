@@ -45,11 +45,16 @@ export async function encodeViaServer(
   if (!dim) throw new Error(`未知编码引擎: ${engine}`);
   const { fetchImpl = fetch, timeoutMs = ENCODE_TIMEOUT_MS } = deps;
   const url = `${serverUrl.replace(/\/+$/, "")}/api/rag/encode`;
+  // 后端 /encode 要会话（authNovel）：带上后端那把 token（与同步同一把，sync-token）。
+  // 没登录后端（纯云用户直连付费服务器形状）＝不带，由服务器侧决定收不收。
+  const syncToken = typeof localStorage !== "undefined" ? localStorage.getItem("sync-token") : null;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (syncToken) headers.Authorization = `Bearer ${syncToken}`;
   let res: Response;
   try {
     res = await fetchImpl(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ engine: engineIdOf(engine), texts } satisfies EncodeRequest),
       signal: AbortSignal.timeout(timeoutMs),
     });
