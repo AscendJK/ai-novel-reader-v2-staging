@@ -105,7 +105,7 @@ describe("realtime presence 帧判定（真实 WebSocket 形状）", () => {
 
     // presence_state：名单里有别台
     await vi.waitFor(() => expect(deliverBag.fn).toBeTruthy());
-    deliverBag.fn?.({ topic: "realtime:anr-presence:x", event: "presence_state", payload: { state: { "other-device-1": { metas: [] }, [sk.cloudDeviceId()]: { metas: [] } } } });
+    deliverBag.fn?.({ topic: "realtime:anr-presence:x", event: "presence_state", payload: { "other-device-1": { metas: [{ device_name: "测试机" }] }, [sk.cloudDeviceId()]: { metas: [{ device_name: "本机" }] } } });
     expect(sk.softKickState().yielded).toBe(true);
     // 让位期间 postgres_changes 事件来了：mergeAll 闸挡住（merges 不涨）
     const before = rt.realtimeStatus().merges;

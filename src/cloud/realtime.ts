@@ -173,12 +173,20 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
     // Realtime 鉴权那套，暂不做。
     send(ws, presenceTopic, "phx_join", {
       config: {
-        presence: { key: cloudDeviceId() },
+        // ⚠ 真云实测（presence 验收臂）：`enabled: true` 必须带——只给 key 时房间建了但追踪不生效；
+        // 元数据（device_name）也不能塞在 join 里，要 join ack 后走单独的 `presence`/`track` 事件。
+        presence: { enabled: true, key: cloudDeviceId() },
       },
-      // phoenix presence 的元数据：`presence_state`/`presence_diff` 的 metas 里带着它回，
-      // 对手的名字就是从这里读的（对抗复审#3：之前元数据没接线，横幅恒说"另一台设备"）
-      device_name: cloudDeviceName(),
     });
+    // track 等 présence join 的 ack 回来再发（发太早服务器还没建好追踪，静默丢——验收臂量过）
+    setTimeout(() => {
+      if (myEpoch !== epoch || socket !== ws) return;
+      send(ws, presenceTopic, "presence", {
+        type: "presence",
+        event: "track",
+        payload: { device_name: cloudDeviceName() },
+      });
+    }, 400);
     heartbeatTimer = setInterval(() => {
       try { send(ws, "phoenix", "heartbeat", {}); } catch { /* 发不出去等 watchdog 判断 */ }
       if (heartbeatWatchdog) clearTimeout(heartbeatWatchdog);
@@ -203,24 +211,19 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
     const changes = (msg.payload as { postgres_changes?: unknown[] } | undefined)?.postgres_changes;
     if (Array.isArray(changes) && changes.length > 0) { void mergeAll(cfg); return; }
     // presence 帧（软互踢）：`presence_state`（全量名单）／`presence_diff`（增减）。
-    // state 的形状＝{ [presenceKey]: { metas: [...] } }——presenceKey 就是我们 join 时给的 deviceId。
-    // 帧的 topic 按各自的 deviceId 拼（对手的帧走它的 topic），前缀匹配才是对的口径。
-    // **本地维护全量名单**（对抗复审实锤：diff 只带增减，phoenix presence 没有周期性全量——
-    // 只靠 leave 帧"清空重判"会在对手静默在线时被一次无关 leave 永久误判成"全下线"自动夺回）。
+    // **真云实测（presence 验收臂）**：全量帧的名单**直接长在 payload 上**
+    //（`payload["<deviceId>"] = { metas: [{ device_name }] }`），没有 `.state` 包一层——
+    // 按 `.state` 读永远读空，这就是验收臂抓出来的形状错。diff 帧 joins/leaves 照文档。
+    // 本地维护全量名单：state 替换、diff 叠加（diff 只带增减，phoenix 无周期性全量）。
     if (typeof msg.topic === "string" && msg.topic.startsWith("realtime:anr-presence") && (msg.event === "presence_state" || msg.event === "presence_diff")) {
-      const p = (msg.payload ?? {}) as {
-        joins?: Record<string, { metas?: Array<{ device_name?: string }> }>;
-        leaves?: Record<string, unknown>;
-        state?: Record<string, { metas?: Array<{ device_name?: string }> }>;
-      };
-      if (msg.event === "presence_state" && p.state) {
-        // 全量帧：直接替换本地名单
-        presencePeers = Object.entries(p.state)
-          .filter(([k]) => k !== cloudDeviceId())
+      const me = cloudDeviceId();
+      if (msg.event === "presence_state") {
+        const raw = (msg.payload ?? {}) as Record<string, { metas?: Array<{ device_name?: string }> } | undefined>;
+        presencePeers = Object.entries(raw)
+          .filter(([k]) => k !== me && raw[k]?.metas)
           .map(([k, v]) => ({ deviceId: k, deviceName: v?.metas?.[0]?.device_name || "另一台设备" }));
-      } else if (msg.event === "presence_diff") {
-        // 增减帧：并入/剔除本地名单（名单在我们手里，不再瞎猜全量）
-        const me = cloudDeviceId();
+      } else {
+        const p = (msg.payload ?? {}) as { joins?: Record<string, { metas?: Array<{ device_name?: string }> }>; leaves?: Record<string, unknown> };
         if (p.leaves) for (const k of Object.keys(p.leaves)) presencePeers = presencePeers.filter((x) => x.deviceId !== k);
         if (p.joins) {
           for (const [k, v] of Object.entries(p.joins)) {
