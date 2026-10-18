@@ -1,5 +1,5 @@
 -- ============================================================================
--- 云端书库（Supabase 那一朵云）的建库脚本：三张表 + 一只私有桶 + 十六条行级安全策略。
+-- 云端书库（Supabase 那一朵云）的建库脚本：七张表 + 一只私有桶 + 三十六条行级安全策略。
 --
 -- 这份文件是照着制作人那朵**真云现状**写的，并在真云与本机的空库上各跑过一遍（读数在
 -- docs/云端书库方案.md 与 README 的「云端书库」那一节）。跑两遍不会建重、也不会删掉
@@ -190,85 +190,148 @@ alter table public.cloud_data replica identity full;
 --       这不是脚本能修的，记录在此免得后人再去试 filter。
 grant select on public.cloud_data to supabase_realtime_admin;
 
--- ── 7. 向量底座（件三）：一张向量表 + 一只检索函数 + 四条策略 ──────────────────
+-- ── 7. 向量底座（件三）：**每引擎一张表** + 一只检索路由函数 ──────────────────
 --    口径（制作人拍）：**书共享 ⇒ 向量共享**——登录者读得到同一朵云里任何一本书的向量；
 --    写只认自己（往别人名下塞格会被策略挡回 403）；删给本人与 admin。
 --    **编码不在前端做**：向量由制作人搭的付费公共服务器算好、回浏览器，经本机缓存
---    再批量 upsert 上来；这张表是"存与查"的那一半。
+--    再批量 upsert 上来；这组表是"存与查"的那一半。
 --
---    维度 1024 按现有嵌入模型（bge-small-zh 的变体——付费服务器定稿后若换模型，
---    要 drop 这张表重建（列类型里长着维度），前端那枚常量跟着改）。
+--    **每引擎一张表（2026-10-18 制作人拍「乙」，实锚：五只白名单引擎逐只真编码量出的维度）**：
+--      bge-small-zh-v1.5 = 512，其余四只（gte/e5/MiniLM/para）= 384。
+--    为什么分表不分列：pgvector 一列只能一个维度定义，混列必然 padding 浪费；
+--    而且四只 384 引擎互相"维度相同"——不按引擎分开就是后端 R-29 撞过的
+--    "同维跨模型混算、相似度静默失真"那一格（云端对等堵法）。
+--    表名＝`cloud_rag_vectors_<引擎短名>`（bge / gte / e5 / minilm / para）。
+--    换模型/加引擎＝加一张表＋映射加一行（收尾文档写清）。
 create extension if not exists vector;
 
-create table if not exists public.cloud_rag_vectors (
+-- 老库收摊：第一版那张 1024 宽的单表（2026-10-17 建的，从未有真数据进过——
+-- 真云验收全部清账归零）。改成引擎分表后它没有意义，删掉（幂等）。
+drop table if exists public.cloud_rag_vectors;
+
+create table if not exists public.cloud_rag_vectors_bge (
   novel_hash   text        not null,             -- 那本书的字节指纹（与 cloud_books.content_hash / cloud_data.key 同一套）
   chunk_index  int         not null,             -- 书内顺序号（与前端分块的全局序号一致）
-  embedding    vector(1024) not null,
+  embedding    vector(512) not null,
   chunk_text   text        not null,             -- 那一块的原文（检索回来直接能上屏，不用回查正文）
   chapter_index int,                              -- 0-based，将来做"只看到读到的那章"那类过滤用
   owner_id     text        not null default (auth.jwt() ->> 'sub'),
   arrived_at   timestamptz not null default now(),
-  constraint cloud_rag_vectors_pkey primary key (novel_hash, chunk_index)
+  constraint cloud_rag_vectors_bge_pkey primary key (novel_hash, chunk_index)
 );
 
-create index if not exists cloud_rag_vectors_hnsw
-  on public.cloud_rag_vectors using hnsw (embedding vector_cosine_ops);
+create table if not exists public.cloud_rag_vectors_gte (
+  novel_hash   text        not null,
+  chunk_index  int         not null,
+  embedding    vector(384) not null,
+  chunk_text   text        not null,
+  chapter_index int,
+  owner_id     text        not null default (auth.jwt() ->> 'sub'),
+  arrived_at   timestamptz not null default now(),
+  constraint cloud_rag_vectors_gte_pkey primary key (novel_hash, chunk_index)
+);
 
-alter table public.cloud_rag_vectors enable row level security;
+create table if not exists public.cloud_rag_vectors_e5 (
+  novel_hash   text        not null,
+  chunk_index  int         not null,
+  embedding    vector(384) not null,
+  chunk_text   text        not null,
+  chapter_index int,
+  owner_id     text        not null default (auth.jwt() ->> 'sub'),
+  arrived_at   timestamptz not null default now(),
+  constraint cloud_rag_vectors_e5_pkey primary key (novel_hash, chunk_index)
+);
 
-grant usage on schema public to authenticated;
-grant select, insert, update, delete on public.cloud_rag_vectors to authenticated;
-revoke all on public.cloud_rag_vectors from anon;
-revoke all on public.cloud_rag_vectors from public;
+create table if not exists public.cloud_rag_vectors_minilm (
+  novel_hash   text        not null,
+  chunk_index  int         not null,
+  embedding    vector(384) not null,
+  chunk_text   text        not null,
+  chapter_index int,
+  owner_id     text        not null default (auth.jwt() ->> 'sub'),
+  arrived_at   timestamptz not null default now(),
+  constraint cloud_rag_vectors_minilm_pkey primary key (novel_hash, chunk_index)
+);
 
-drop policy if exists "anr_vectors_select" on public.cloud_rag_vectors;
-create policy "anr_vectors_select" on public.cloud_rag_vectors as PERMISSIVE for SELECT to authenticated
-  using (true);                                     -- 共享口径：登录者读全量
+create table if not exists public.cloud_rag_vectors_para (
+  novel_hash   text        not null,
+  chunk_index  int         not null,
+  embedding    vector(384) not null,
+  chunk_text   text        not null,
+  chapter_index int,
+  owner_id     text        not null default (auth.jwt() ->> 'sub'),
+  arrived_at   timestamptz not null default now(),
+  constraint cloud_rag_vectors_para_pkey primary key (novel_hash, chunk_index)
+);
 
-drop policy if exists "anr_vectors_insert" on public.cloud_rag_vectors;
-create policy "anr_vectors_insert" on public.cloud_rag_vectors as PERMISSIVE for INSERT to authenticated
-  with check (owner_id = (auth.jwt() ->> 'sub'));
+-- 索引与授权与策略：五张表形状完全一致，用 DO 块逐张生成（比写 20 条直排好维护）。
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['bge','gte','e5','minilm','para'] loop
+    execute format('create index if not exists cloud_rag_vectors_%1$s_hnsw on public.cloud_rag_vectors_%1$s using hnsw (embedding vector_cosine_ops)', t);
+    execute format('grant select, insert, update, delete on public.cloud_rag_vectors_%1$s to authenticated', t);
+    execute format('revoke all on public.cloud_rag_vectors_%1$s from anon', t);
+    execute format('revoke all on public.cloud_rag_vectors_%1$s from public', t);
+    execute format('drop policy if exists "anr_vectors_%1$s_select" on public.cloud_rag_vectors_%1$s', t);
+    execute format($p$create policy "anr_vectors_%1$s_select" on public.cloud_rag_vectors_%1$s as PERMISSIVE for SELECT to authenticated using (true)$p$, t);
+    execute format($p$create policy "anr_vectors_%1$s_insert" on public.cloud_rag_vectors_%1$s as PERMISSIVE for INSERT to authenticated with check (owner_id = (auth.jwt() ->> 'sub'))$p$, t);
+    execute format($p$create policy "anr_vectors_%1$s_update" on public.cloud_rag_vectors_%1$s as PERMISSIVE for UPDATE to authenticated using (owner_id = (auth.jwt() ->> 'sub')) with check (owner_id = (auth.jwt() ->> 'sub'))$p$, t);
+    execute format($p$create policy "anr_vectors_%1$s_delete" on public.cloud_rag_vectors_%1$s as PERMISSIVE for DELETE to authenticated using ((owner_id = (auth.jwt() ->> 'sub')) or ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'))$p$, t);
+  end loop;
+end $$;
 
-drop policy if exists "anr_vectors_update" on public.cloud_rag_vectors;
-create policy "anr_vectors_update" on public.cloud_rag_vectors as PERMISSIVE for UPDATE to authenticated
-  using (owner_id = (auth.jwt() ->> 'sub'))
-  with check (owner_id = (auth.jwt() ->> 'sub'));
-
-drop policy if exists "anr_vectors_delete" on public.cloud_rag_vectors;
-create policy "anr_vectors_delete" on public.cloud_rag_vectors as PERMISSIVE for DELETE to authenticated
-  using ((owner_id = (auth.jwt() ->> 'sub')) or ((auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'));
-
--- 检索函数：**security invoker**（走调用者的 RLS，不给绕行的路）。
--- 返回余弦距离升序的前 match_count 块；`<=>` 就是 pgvector 的余弦距离算子。
+-- 检索路由函数：按引擎短名查对应那张表；**security invoker**（走调用者的 RLS，不给绕行的路）。
+-- engine 只认这五枚短名（枚举外的直接回空——客户端不会发，发了也拿不到任何行）。
 create or replace function public.match_rag_chunks(
-  query_embedding vector(1024),
+  query_embedding vector,     -- 路由到哪张表就按那表的维度校验（用动态 SQL）
   novel_hash text,
+  engine text,
   match_count int default 8
 )
 returns table (chunk_index int, chunk_text text, chapter_index int, distance float)
-language sql stable security invoker
+language plpgsql stable security invoker
 set search_path = public
 as $$
-  select v.chunk_index, v.chunk_text, v.chapter_index, v.embedding <=> query_embedding as distance
-  from public.cloud_rag_vectors v
-  where v.novel_hash = match_rag_chunks.novel_hash
-  order by v.embedding <=> query_embedding
-  limit match_count
-$$;
+declare
+  t text;
+begin
+  t := case engine
+    when 'bge' then 'cloud_rag_vectors_bge'
+    when 'gte' then 'cloud_rag_vectors_gte'
+    when 'e5' then 'cloud_rag_vectors_e5'
+    when 'minilm' then 'cloud_rag_vectors_minilm'
+    when 'para' then 'cloud_rag_vectors_para'
+    else null end;
+  if t is null then return; end if;
+  return query execute format(
+    'select v.chunk_index, v.chunk_text, v.chapter_index, v.embedding <=> $1 as distance
+     from public.%I v
+     where v.novel_hash = $2
+     order by v.embedding <=> $1
+     limit $3', t)
+    using query_embedding, novel_hash, match_count;
+end $$;
 
-revoke all on function public.match_rag_chunks(vector(1024), text, int) from public, anon;
-grant execute on function public.match_rag_chunks(vector(1024), text, int) to authenticated;
+revoke all on function public.match_rag_chunks(vector, text, text, int) from public, anon;
+grant execute on function public.match_rag_chunks(vector, text, text, int) to authenticated;
 
 -- ── 8. 跑完必复验（这几发都是只读，列在这是为了让照做的人能自己核）──────────
--- 十六条表侧策略（books 4＋data 4＋vectors 4）＋四条桶侧策略，判据＝20 条：
+-- 三十二条表侧策略（books 4＋data 4＋向量五表×4=20）＋四条桶侧策略，判据＝36 条：
 --   select schemaname||'.'||tablename||' | '||policyname||' | '||cmd||' | '||coalesce(qual,'-')||' | '||coalesce(with_check,'-')
 --     from pg_policies
---    where (schemaname='public' and tablename in ('cloud_books','cloud_data','cloud_rag_vectors'))
+--    where (schemaname='public' and (tablename in ('cloud_books','cloud_data') or tablename like 'cloud_rag_vectors_%'))
 --       or (schemaname='storage' and tablename='objects' and policyname like 'anr\_%')
 --    order by 1;
--- 三张表的列数与主键，判据＝12 列／7 列／7 列：
+-- 七张表的列数，判据＝books 12／data 7／向量五张各 7：
 --   select table_name, count(*) from information_schema.columns
---     where table_schema='public' and table_name in ('cloud_books','cloud_data','cloud_rag_vectors') group by table_name;
+--     where table_schema='public' and (table_name in ('cloud_books','cloud_data') or table_name like 'cloud_rag_vectors_%') group by table_name;
+-- 五张向量表的列宽（bge=512、其余=384）：
+--   select c.relname, a.atttypmod - 4 as dim from pg_attribute a
+--     join pg_class c on a.attrelid = c.oid
+--    where c.relname like 'cloud_rag_vectors_%' and a.attname = 'embedding'
+--    order by 1;
 -- 向量检索函数在、且是 security invoker（prosecdef=f＝走调用者的 RLS，不给绕行的路）：
 --   select proname, prosecdef from pg_proc where proname='match_rag_chunks';   -- 判 1 行、prosecdef=f
 -- 桶在、且是私有（`file_size_limit` 为空＝没设桶级上限，单只文件的上限跟着本项目的全局值走）：
@@ -281,11 +344,16 @@ grant execute on function public.match_rag_chunks(vector(1024), text, int) to au
 --     where table_schema='storage' and table_name='objects' and column_name in ('owner','owner_id') order by 1;
 --   select owner, owner_id from storage.objects where bucket_id='library' limit 1;   -- 传过一本之后再跑
 --
--- 撤（只有你自己要清场时用；这份脚本本身不含任何 drop table / drop bucket）：
+-- 撤（只有你自己要清场时用；这份脚本本身不含任何 drop table / drop bucket——
+--   唯一例外是第 7 步那句 `drop table if exists public.cloud_rag_vectors`＝老 1024 单表收摊）：
 --   alter publication supabase_realtime drop table public.cloud_data;
 --   drop trigger if exists cloud_data_arrived on public.cloud_data;
 --   drop function if exists public.cloud_data_stamp();
 --   drop table if exists public.cloud_data;
---   drop function if exists public.match_rag_chunks(vector(1024), text, int);
---   drop table if exists public.cloud_rag_vectors;
+--   drop function if exists public.match_rag_chunks(vector, text, text, int);
+--   drop table if exists public.cloud_rag_vectors_bge;
+--   drop table if exists public.cloud_rag_vectors_gte;
+--   drop table if exists public.cloud_rag_vectors_e5;
+--   drop table if exists public.cloud_rag_vectors_minilm;
+--   drop table if exists public.cloud_rag_vectors_para;
 --   drop table if exists public.cloud_books;

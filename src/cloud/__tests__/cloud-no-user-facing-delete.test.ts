@@ -93,15 +93,16 @@ describe("App 这一侧没有任何通往「删云端那一份」的手", () => 
       .map(rel);
     expect(offenders.filter((f) => f !== "cloud/client.ts"), "㉝／㊀-C：池子里那一本删只归管理页（admin），App 这一侧除了摘自己名下那几格不许有第二只手").toEqual([]);
     expect(offenders, "那一只手必须扫得到（扫不到＝我扫错了地方）").toContain("cloud/client.ts");
-    // client.ts 里四发：`dropCloudCells`（普通用户摘自己格，只指 cloud_data）＋
-    // `adminDeleteCloudBook`（管理页删共享书：桶对象＋目录行＋该书云端向量各一发）。
+    // client.ts 里 DELETE 发数：`dropCloudCells`（普通用户摘自己格，只指 cloud_data）＋
+    // `adminDeleteCloudBook`（管理页删共享书：桶对象＋目录行各一发＋**向量五张表各一发**＝乙方案）。
     // 射程按函数边界钉：admin 那只函数的**函数体之外**多一发就多一个可能指错的地方。
-    expect(deleteHitsIn(read("cloud/client.ts")), "client.ts 里只许这四发").toBe(4);
+    expect(deleteHitsIn(read("cloud/client.ts")), "client.ts 里 DELETE 调用点：dropCloudCells 一发＋admin 三处（对象/行/向量循环——循环内跑五张表）").toBe(4);
     const adminBody = bodyOf("adminDeleteCloudBook");
-    expect(deleteHitsIn(adminBody), "admin 那三发（先对象、后行、再向量）都得在 adminDeleteCloudBook 函数体内").toBe(3);
+    expect(deleteHitsIn(adminBody), "admin 的 DELETE 调用点三处（对象/行/向量循环）都在 adminDeleteCloudBook 函数体内").toBe(3);
     const adminUrls = [...adminBody.matchAll(/restUrl\([^)]*\)|objectUrl\([^)]*\)/g)].map((m) => m[0]).join("\n");
-    expect(adminUrls, "admin 删书那一发只许指目录行（cloud_books）；桶那一发只许走 objectUrl；向量那一发只许指 cloud_rag_vectors").toMatch(/CLOUD_TABLE_BOOKS/);
-    expect(adminUrls).toMatch(/CLOUD_TABLE_VECTORS/);
+    expect(adminUrls, "admin 删书那一发只许指目录行（cloud_books）；桶那一发只许走 objectUrl；向量那几发只许指五张引擎表").toMatch(/CLOUD_TABLE_BOOKS/);
+    expect(adminBody, "向量那腿的五张引擎表名必须逐一在函数体内（循环数组）").toMatch(/cloud_rag_vectors_bge/);
+    expect(adminBody).toMatch(/cloud_rag_vectors_para/);
   });
 
   it("`deleteCloud*` 这一族名字在整个产品代码里一次都不许出现", () => {

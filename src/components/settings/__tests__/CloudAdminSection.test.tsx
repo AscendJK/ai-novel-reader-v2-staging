@@ -85,7 +85,7 @@ describe("adminDeleteCloudBook（删共享书：先对象后行，数回行判�
     expect(out.rowDeleted).toBe(0);
     // 原文也在（普通会话连桶那一发都被拒）
     expect(fake.storedObjectBytes(BOOK_A.storage_path)).not.toBeNull();
-    expect(fake.calls.filter((c) => c.method === "DELETE")).toHaveLength(3); // 桶＋目录行＋向量（0 块也发）
+    expect(fake.calls.filter((c) => c.method === "DELETE")).toHaveLength(7); // 桶＋目录行＋向量五张表各一发（乙方案，0 块也发）
   });
 });
 

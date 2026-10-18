@@ -104,6 +104,8 @@ export interface FakeCloudCall {
   path: string;
   /** 请求头（判据钉 Prefer 等形状用） */
   headers: Record<string, string>;
+  /** 请求正文字面（判据钉 RPC 载荷等形状用）；无 body 的请求是 undefined */
+  body?: string;
 }
 
 export interface FakeCloud {
@@ -264,7 +266,7 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
     const headers = (init?.headers ?? {}) as Record<string, string>;
     const authorization = headers.Authorization ?? headers.authorization ?? "";
     const apikey = headers.apikey ?? "";
-    calls.push({ url, method, hasSession: authorization.startsWith("Bearer "), path, headers });
+    calls.push({ url, method, hasSession: authorization.startsWith("Bearer "), path, headers, body: typeof init?.body === "string" ? init.body : undefined });
     // 判"我们到底送没送那一列"（②：`arrived_at` 不许客户端填）要看的**是这一发出去的正文字面**，
     // 不是返回值——返回值是假云自己造的，产品送了什么它说了不算。
     if (typeof init?.body === "string") sentBodies.set(method, init.body);

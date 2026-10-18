@@ -11,7 +11,7 @@ import { normalizeChunks } from "./chunk-utils";
 import { invalidateQaContext } from "./qa-context-cache";
 import { withQuotaRetry } from "@/lib/quota-guard";
 import { loadCloudConfig, loadCloudSession } from "@/cloud/auth";
-import { hasEmbedProvider, searchCloudVectors } from "@/cloud/rag-vectors";
+import { cloudVectorEngineOf, hasEmbedProvider, searchCloudVectors } from "@/cloud/rag-vectors";
 import { getQueryEmbeddingViaProvider } from "./cloud-query";
 
 export { updateRagCacheSize } from "./rag-cache-utils";
@@ -32,7 +32,7 @@ async function searchViaCloud(
   novelId: string,
   query: string,
   topK?: number,
-  opts?: { signal?: AbortSignal }
+  opts?: { signal?: AbortSignal; engineId?: string }
 ): Promise<{ text: string; results: { content: string; score: number }[]; engine: string } | null> {
   if (!hasEmbedProvider()) return null;
   try {
@@ -43,9 +43,13 @@ async function searchViaCloud(
     // 书的身份＝字节指纹（与 cloud_data.key 同一套）；本机这本没指纹＝它没上过云，云端不可能有它的向量
     const meta = await getUserDB().novels.get(novelId);
     if (!meta?.contentHash) return null;
+    // 每引擎一张表（乙方案）：按当前引擎路由；白名单外的引擎在云端没有表，直接当"没有"降级
+    const eng = cloudVectorEngineOf(opts?.engineId ?? useRAGStore.getState().engine);
+    if (!eng) return null;
     const qVec = await getQueryEmbeddingViaProvider(query, opts?.signal);
     if (!qVec) return null;
-    const matches = await searchCloudVectors(cfg, session, qVec, meta.contentHash, topK ?? 8);
+    if (qVec.length !== eng.dim) return null;   // 编码腿给的维度与引擎映射不符＝配置错乱，静默降级
+    const matches = await searchCloudVectors(cfg, session, qVec, meta.contentHash, eng.engine, topK ?? 8);
     if (matches.length === 0) return null;
     // 相似度换算：余弦距离 [0..2] → 上屏口径沿用的 score（1 - distance，越大越像）
     const results = matches.map((m) => ({ content: m.chunkText, score: 1 - m.distance }));
@@ -469,7 +473,7 @@ export async function retrieveRelevantWithDetails(
   if (!entry) {
     // 云端那一路（件三）：本机索引没条目时先问云端有没有这本书的向量。
     // 必须在这个早退**之前**插——否则纯网页用户（从没建过本机索引）永远走不到云端。
-    const fromCloud = await searchViaCloud(novelId, query, topK, opts);
+    const fromCloud = await searchViaCloud(novelId, query, topK, { ...opts, engineId: effectiveEngine });
     if (fromCloud) return fromCloud;
     return { text: "", results: [], engine: "none" };
   }

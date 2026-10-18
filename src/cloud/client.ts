@@ -34,7 +34,7 @@ export interface CloudSession {
 }
 
 export const CLOUD_TABLE_BOOKS = "cloud_books";
-export const CLOUD_TABLE_VECTORS = "cloud_rag_vectors";
+
 export const CLOUD_BUCKET = "library";
 
 /** 桶里的原文路径形状：`novels/<content_hash>.<ext>`（见方案 §4.2） */
@@ -918,19 +918,24 @@ export async function adminDeleteCloudBook(
   // ③ 这本书的云端向量（组合审查 C17 立的那格）：书没了向量还在＝占着共享池存储的孤儿
   //   （每本可几十 MB，比正文还占）。原书删掉后检索入口（本机先有书才查）永远到不了它，
   //   留着纯属死数据。admin 的 delete 策略放行；数回行与 ② 同判据。
+  //   **每引擎一张表（乙方案）**：五张各删一发——书没了五只引擎的向量都是孤儿。
+  //   全部量到才算删干净：任何一张没量到（红/断）都如实回 -1，不假装清完。
+  let vectorsDeleted = 0;
   try {
     const vq = `novel_hash=eq.${encodeURIComponent(row.content_hash)}`;
-    const vres: Response = await cloudFetch(restUrl(baseUrl, CLOUD_TABLE_VECTORS, vq), {
-      method: "DELETE",
-      headers: cloudHeaders(cfg, session, { Prefer: "return=representation" }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!vres.ok) {
-      // 向量腿的红不顶掉删书本身：书已经删了，向量没删成照实带回去让界面说
-      return { objectDeleted, rowDeleted: rows.length, vectorsDeleted: -1 };
+    for (const tbl of ["cloud_rag_vectors_bge", "cloud_rag_vectors_gte", "cloud_rag_vectors_e5", "cloud_rag_vectors_minilm", "cloud_rag_vectors_para"]) {
+      const vres: Response = await cloudFetch(restUrl(baseUrl, tbl, vq), {
+        method: "DELETE",
+        headers: cloudHeaders(cfg, session, { Prefer: "return=representation" }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!vres.ok) {
+        // 向量腿的红不顶掉删书本身：书已经删了，向量没删成照实带回去让界面说
+        return { objectDeleted, rowDeleted: rows.length, vectorsDeleted: -1 };
+      }
+      const vtext = await vres.text().catch(() => "");
+      vectorsDeleted += parseArrayBody(vtext, vres.status).length;
     }
-    const vtext = await vres.text().catch(() => "");
-    const vectorsDeleted = parseArrayBody(vtext, vres.status).length;
     return { objectDeleted, rowDeleted: rows.length, vectorsDeleted };
   } catch {
     return { objectDeleted, rowDeleted: rows.length, vectorsDeleted: -1 }; // -1＝"没量到"（offline 等），界面照实说，不假装删干净

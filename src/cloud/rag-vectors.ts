@@ -25,10 +25,37 @@ import {
   type CloudSession,
 } from "./client";
 
-/** 与建库 SQL 第 7 步那列长着同一个数；换模型＝两边一起改（那张表要重建） */
-export const CLOUD_VECTOR_DIM = 1024;
+/**
+ * **每引擎一张表（2026-10-18 制作人拍「乙」）**：五只白名单引擎逐只真编码实测的维度
+ * （bge=512，其余四只=384），云端按引擎短名分表（`cloud_rag_vectors_<短名>`），
+ * 检索走带 engine 参数的 RPC 路由。同维不同引擎不互撞（后端 R-29 的云端对等堵法）。
+ * 换模型/加引擎＝这里加一行映射＋SQL 加一张表。
+ */
+export type CloudVectorEngine = "bge" | "gte" | "e5" | "minilm" | "para";
 
-export const CLOUD_TABLE_VECTORS = "cloud_rag_vectors";
+export const CLOUD_VECTOR_ENGINES: Record<CloudVectorEngine, number> = {
+  bge: 512,
+  gte: 384,
+  e5: 384,
+  minilm: 384,
+  para: 384,
+};
+
+/** 白名单引擎 id（`src/rag/engines.ts` 那套）→ 云端短名与维度 */
+export function cloudVectorEngineOf(engineId: string): { engine: CloudVectorEngine; dim: number } | null {
+  switch (engineId) {
+    case "Xenova/bge-small-zh-v1.5": return { engine: "bge", dim: CLOUD_VECTOR_ENGINES.bge };
+    case "Xenova/gte-small": return { engine: "gte", dim: CLOUD_VECTOR_ENGINES.gte };
+    case "Xenova/multilingual-e5-small": return { engine: "e5", dim: CLOUD_VECTOR_ENGINES.e5 };
+    case "Xenova/all-MiniLM-L6-v2": return { engine: "minilm", dim: CLOUD_VECTOR_ENGINES.minilm };
+    case "Xenova/paraphrase-multilingual-MiniLM-L12-v2": return { engine: "para", dim: CLOUD_VECTOR_ENGINES.para };
+    default: return null;
+  }
+}
+
+function cloudVectorTableOf(engine: CloudVectorEngine): string {
+  return `cloud_rag_vectors_${engine}`;
+}
 export const CLOUD_RPC_MATCH = "match_rag_chunks";
 
 /** 一块向量：与建库 SQL 那张表一一对应 */
@@ -68,13 +95,14 @@ export async function cloudVectorCount(
   cfg: CloudConfig,
   session: CloudSession,
   novelHash: string,
+  engine: CloudVectorEngine,
   deps: { cloudFetch?: CloudFetch } = {},
 ): Promise<number> {
   const baseUrl = normalizeCloudUrl(cfg.baseUrl);
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
   assertSendable(cfg);
   const { cloudFetch = fetch as unknown as CloudFetch } = deps;
-  const url = restUrlOf(baseUrl, CLOUD_TABLE_VECTORS, `novel_hash=eq.${encodeURIComponent(novelHash)}&select=chunk_index`);
+  const url = restUrlOf(baseUrl, cloudVectorTableOf(engine), `novel_hash=eq.${encodeURIComponent(novelHash)}&select=chunk_index`);
   let res: Response;
   try {
     res = await cloudFetch(url, { headers: cloudHeaders(cfg, session), signal: AbortSignal.timeout(15000) });
@@ -104,6 +132,7 @@ export async function uploadCloudVectors(
   cfg: CloudConfig,
   session: CloudSession,
   chunks: CloudVectorChunk[],
+  engine: CloudVectorEngine,
   deps: { cloudFetch?: CloudFetch; timeoutMs?: number; batchSize?: number } = {},
 ): Promise<VectorUploadOutcome> {
   const baseUrl = normalizeCloudUrl(cfg.baseUrl);
@@ -111,20 +140,26 @@ export async function uploadCloudVectors(
   assertSendable(cfg);
   if (chunks.length === 0) return { status: "done", sent: 0 };
   const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 30000, batchSize = 200 } = deps;
+  const dim = CLOUD_VECTOR_ENGINES[engine];
   let sent = 0;
-  // 一块向量 1024 维 float 文本约 20KB：200 块 ≈ 4MB 一发，别让单发把网关顶爆
+  // 一块向量按维度计：512 维 float 文本约 10KB，200 块 ≈ 2MB 一发，别让单发把网关顶爆
   for (let i = 0; i < chunks.length; i += batchSize) {
-    const batch = chunks.slice(i, i + batchSize).map((c) => ({
-      novel_hash: c.novelHash,
-      chunk_index: c.chunkIndex,
-      embedding: c.embedding,
-      chunk_text: c.chunkText,
-      chapter_index: c.chapterIndex ?? null,
-    }));
+    const batch = chunks.slice(i, i + batchSize).map((c) => {
+      if (c.embedding.length !== dim) {
+        throw new CloudError("server", 0, `向量维度不符：引擎 ${engine} 期望 ${dim}，实际 ${c.embedding.length}`);
+      }
+      return {
+        novel_hash: c.novelHash,
+        chunk_index: c.chunkIndex,
+        embedding: c.embedding,
+        chunk_text: c.chunkText,
+        chapter_index: c.chapterIndex ?? null,
+      };
+    });
     let res: Response;
     try {
       res = await cloudFetch(
-        restUrlOf(baseUrl, CLOUD_TABLE_VECTORS, `on_conflict=${encodeURIComponent("novel_hash,chunk_index")}`),
+        restUrlOf(baseUrl, cloudVectorTableOf(engine), `on_conflict=${encodeURIComponent("novel_hash,chunk_index")}`),
         {
           method: "POST",
           headers: cloudHeaders(cfg, session, { "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates" }),
@@ -153,20 +188,22 @@ export interface VectorMatch {
   distance: number;
 }
 
-/** 查询向量按 RPC 余弦距离取前 match_count 块。云端没有这本书的向量＝回空数组（不是错） */
+/** 查询向量按 RPC 余弦距离取前 match_count 块（按 engine 路由到对应表）。云端没有这本书的向量＝回空数组（不是错） */
 export async function searchCloudVectors(
   cfg: CloudConfig,
   session: CloudSession,
   queryEmbedding: number[],
   novelHash: string,
+  engine: CloudVectorEngine,
   matchCount = 8,
   deps: { cloudFetch?: CloudFetch; timeoutMs?: number } = {},
 ): Promise<VectorMatch[]> {
   const baseUrl = normalizeCloudUrl(cfg.baseUrl);
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
   assertSendable(cfg);
-  if (queryEmbedding.length !== CLOUD_VECTOR_DIM) {
-    throw new CloudError("server", 0, `查询向量维度不符：期望 ${CLOUD_VECTOR_DIM}，实际 ${queryEmbedding.length}`);
+  const dim = CLOUD_VECTOR_ENGINES[engine];
+  if (queryEmbedding.length !== dim) {
+    throw new CloudError("server", 0, `查询向量维度不符：引擎 ${engine} 期望 ${dim}，实际 ${queryEmbedding.length}`);
   }
   const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
   const url = `${baseUrl}/rest/v1/rpc/${CLOUD_RPC_MATCH}`;
@@ -175,7 +212,7 @@ export async function searchCloudVectors(
     res = await cloudFetch(url, {
       method: "POST",
       headers: cloudHeaders(cfg, session, { "Content-Type": "application/json" }),
-      body: JSON.stringify({ query_embedding: queryEmbedding, novel_hash: novelHash, match_count: matchCount }),
+      body: JSON.stringify({ query_embedding: queryEmbedding, novel_hash: novelHash, engine, match_count: matchCount }),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {

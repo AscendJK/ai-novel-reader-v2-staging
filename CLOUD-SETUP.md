@@ -71,16 +71,16 @@
 **跑完自己核一眼**（新开一条查询，一段一段跑，这四发都是只读）：
 
 ```sql
--- ① 策略条数，判据＝16 行（books 4 ＋ data 4 ＋ vectors 4 ＋ 桶侧 4）
+-- ① 策略条数，判据＝36 行（books 4 ＋ data 4 ＋ 向量五表×4 ＋ 桶侧 4）
 select schemaname||'.'||tablename||' | '||policyname||' | '||cmd
   from pg_policies
- where (schemaname='public' and tablename in ('cloud_books','cloud_data','cloud_rag_vectors'))
+ where (schemaname='public' and (tablename in ('cloud_books','cloud_data') or tablename like 'cloud_rag_vectors_%'))
     or (schemaname='storage' and tablename='objects' and policyname like 'anr\_%')
  order by 1;
 
--- ② 列数，判据＝cloud_books 12／cloud_data 7／cloud_rag_vectors 7
+-- ② 列数，判据＝cloud_books 12／cloud_data 7／向量五张各 7
 select table_name, count(*) from information_schema.columns
- where table_schema='public' and table_name in ('cloud_books','cloud_data','cloud_rag_vectors')
+ where table_schema='public' and (table_name in ('cloud_books','cloud_data') or table_name like 'cloud_rag_vectors_%')
  group by table_name;
 
 -- ③ 桶在不在、是不是私有，判据＝有一行 library 且 public 为 false
@@ -131,7 +131,7 @@ select tgname from pg_trigger
 
 **实时同步**：那份建库 SQL 的第 6 步把 `cloud_data` 挂进了实时发布——应用登录云端后会连一条实时通道，别的设备一改，这台几秒内自动合进来，不用按「读取云端书库」。没跑那一句的话这一条连不上，应用照旧全手动，不报错。
 
-**向量共享**：第 7 步建的那张 `cloud_rag_vectors` 表与检索函数是给 AI 问答用的向量底座——**同一朵云里任何登录者都读得到任何一本书的向量**（书共享 ⇒ 向量共享），写入只认上传者自己。编码不在应用里做：将来由付费的公共向量服务器算好、经浏览器批量传上来。在服务器接上之前，这一格安静地不工作（不多发请求、不报错）。
+**向量共享**：第 7 步建的那组 `cloud_rag_vectors_<引擎短名>` 表（五只嵌入引擎各一张，bge 512 维、其余 384）与检索路由函数是给 AI 问答用的向量底座——**同一朵云里任何登录者都读得到任何一本书的向量**（书共享 ⇒ 向量共享），写入只认上传者自己。编码不在应用里做：将来由付费的公共向量服务器算好、经浏览器批量传上来。在服务器接上之前，这一格安静地不工作（不多发请求、不报错）。
 
 ---
 
@@ -259,7 +259,7 @@ select tgname from pg_trigger
 | **地址或 key 不对（云端回：Invalid API key）** | 「项目地址」与「Publishable Key」**不是同一朵云**，或者地址**抄错了一位**（域名错一位就根本解析不出来） | 到云控制台 **Settings → API** 把**项目地址**与 **Publishable Key** 各复制一次 → 按「保存地址与钥匙」→ 点「退出云端」→ 重新登录一次 |
 | 云端没有回话 | 地址连不上（域名抄错、或这台机器出不了网） | 把「项目地址」整串核对一遍 |
 | 没有云端会话 | 还没登录，或者**会话过期了**（会话只有 1 小时，到期会自动续；续不上就要重登） | 「退出云端」→ 填邮箱＋密码 → 「登录云端」 |
-| 那张表还没建 / 没给这个登录角色授权 / 那只桶还没建 / 不满足策略 | 建库脚本没跑全（表、桶、十六条策略） | 照本文前面的步骤把建库脚本跑一遍——红字里会点名缺哪一样 |
+| 那张表还没建 / 没给这个登录角色授权 / 那只桶还没建 / 不满足策略 | 建库脚本没跑全（表、桶、三十六条策略） | 照本文前面的步骤把建库脚本跑一遍——红字里会点名缺哪一样 |
 | 邮箱或密码不对 | 账号还没建（或密码写错） | 云控制台 Authentication → Users → Add user |
 
 顶栏那枚按钮同一条信息也会写一遍（面板里「云端书库：云端故障」下面那行），
