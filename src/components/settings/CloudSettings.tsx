@@ -60,7 +60,7 @@ function cloudFixHint(kind: CloudErrorKind | undefined): string | null {
     case "policy_missing":
     case "grant_missing":
     case "data_grant_missing":
-      return "这朵云还没建好：照 CLOUD-SETUP.md 把建库脚本跑一遍（表、桶、十二条策略缺哪一样，红字里会点名）。";
+      return "这朵云还没建好：照 CLOUD-SETUP.md 把建库脚本跑一遍（表、桶、十六条策略缺哪一样，红字里会点名）。";
     case "bad_credentials":
       return "云端账号或密码不对：这个账号要在云控制台里建（应用里没有注册入口）。";
     default:

@@ -1,5 +1,5 @@
 -- ============================================================================
--- 云端书库（Supabase 那一朵云）的建库脚本：两张表 + 一只私有桶 + 十二条行级安全策略。
+-- 云端书库（Supabase 那一朵云）的建库脚本：三张表 + 一只私有桶 + 十六条行级安全策略。
 --
 -- 这份文件是照着制作人那朵**真云现状**写的，并在真云与本机的空库上各跑过一遍（读数在
 -- docs/云端书库方案.md 与 README 的「云端书库」那一节）。跑两遍不会建重、也不会删掉
@@ -260,15 +260,17 @@ revoke all on function public.match_rag_chunks(vector(1024), text, int) from pub
 grant execute on function public.match_rag_chunks(vector(1024), text, int) to authenticated;
 
 -- ── 8. 跑完必复验（这几发都是只读，列在这是为了让照做的人能自己核）──────────
--- 八条表侧策略＋四条桶侧策略，判据＝12 条：
+-- 十六条表侧策略（books 4＋data 4＋vectors 4）＋四条桶侧策略，判据＝20 条：
 --   select schemaname||'.'||tablename||' | '||policyname||' | '||cmd||' | '||coalesce(qual,'-')||' | '||coalesce(with_check,'-')
 --     from pg_policies
---    where (schemaname='public' and tablename in ('cloud_books','cloud_data'))
+--    where (schemaname='public' and tablename in ('cloud_books','cloud_data','cloud_rag_vectors'))
 --       or (schemaname='storage' and tablename='objects' and policyname like 'anr\_%')
 --    order by 1;
--- 两张表的列数与主键，判据＝12 列／7 列：
+-- 三张表的列数与主键，判据＝12 列／7 列／7 列：
 --   select table_name, count(*) from information_schema.columns
---     where table_schema='public' and table_name in ('cloud_books','cloud_data') group by table_name;
+--     where table_schema='public' and table_name in ('cloud_books','cloud_data','cloud_rag_vectors') group by table_name;
+-- 向量检索函数在、且是 security invoker（prosecdef=f＝走调用者的 RLS，不给绕行的路）：
+--   select proname, prosecdef from pg_proc where proname='match_rag_chunks';   -- 判 1 行、prosecdef=f
 -- 桶在、且是私有（`file_size_limit` 为空＝没设桶级上限，单只文件的上限跟着本项目的全局值走）：
 --   select id, public, file_size_limit from storage.buckets where id='library';
 -- 触发器与函数各一只：

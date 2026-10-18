@@ -71,16 +71,16 @@
 **跑完自己核一眼**（新开一条查询，一段一段跑，这四发都是只读）：
 
 ```sql
--- ① 策略条数，判据＝12 行（两张表各 4 条 ＋ 桶侧 4 条）
+-- ① 策略条数，判据＝16 行（books 4 ＋ data 4 ＋ vectors 4 ＋ 桶侧 4）
 select schemaname||'.'||tablename||' | '||policyname||' | '||cmd
   from pg_policies
- where (schemaname='public' and tablename in ('cloud_books','cloud_data'))
+ where (schemaname='public' and tablename in ('cloud_books','cloud_data','cloud_rag_vectors'))
     or (schemaname='storage' and tablename='objects' and policyname like 'anr\_%')
  order by 1;
 
--- ② 列数，判据＝cloud_books 12／cloud_data 7
+-- ② 列数，判据＝cloud_books 12／cloud_data 7／cloud_rag_vectors 7
 select table_name, count(*) from information_schema.columns
- where table_schema='public' and table_name in ('cloud_books','cloud_data')
+ where table_schema='public' and table_name in ('cloud_books','cloud_data','cloud_rag_vectors')
  group by table_name;
 
 -- ③ 桶在不在、是不是私有，判据＝有一行 library 且 public 为 false
@@ -91,7 +91,7 @@ select tgname from pg_trigger
  where tgrelid='public.cloud_data'::regclass and not tgisinternal;
 ```
 
-这四发都对上就建完了。第 ④ 发少一行＝那只盖到达时刻的触发器没落地；第 ① 发少于 12 行最常见是少了某一面的一条 `for update`，症状是同一本书第二次往上写被挡。
+这四发都对上就建完了。第 ④ 发少一行＝那只盖到达时刻的触发器没落地；第 ① 发少于 16 行最常见是少了某一面的一条 `for update`，症状是同一本书第二次往上写被挡。
 
 两点说明：
 
@@ -259,7 +259,7 @@ select tgname from pg_trigger
 | **地址或 key 不对（云端回：Invalid API key）** | 「项目地址」与「Publishable Key」**不是同一朵云**，或者地址**抄错了一位**（域名错一位就根本解析不出来） | 到云控制台 **Settings → API** 把**项目地址**与 **Publishable Key** 各复制一次 → 按「保存地址与钥匙」→ 点「退出云端」→ 重新登录一次 |
 | 云端没有回话 | 地址连不上（域名抄错、或这台机器出不了网） | 把「项目地址」整串核对一遍 |
 | 没有云端会话 | 还没登录，或者**会话过期了**（会话只有 1 小时，到期会自动续；续不上就要重登） | 「退出云端」→ 填邮箱＋密码 → 「登录云端」 |
-| 那张表还没建 / 没给这个登录角色授权 / 那只桶还没建 / 不满足策略 | 建库脚本没跑全（表、桶、十二条策略） | 照本文前面的步骤把建库脚本跑一遍——红字里会点名缺哪一样 |
+| 那张表还没建 / 没给这个登录角色授权 / 那只桶还没建 / 不满足策略 | 建库脚本没跑全（表、桶、十六条策略） | 照本文前面的步骤把建库脚本跑一遍——红字里会点名缺哪一样 |
 | 邮箱或密码不对 | 账号还没建（或密码写错） | 云控制台 Authentication → Users → Add user |
 
 顶栏那枚按钮同一条信息也会写一遍（面板里「云端书库：云端故障」下面那行），
