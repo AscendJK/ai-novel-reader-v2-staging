@@ -14,7 +14,6 @@
  */
 
 import { cloudVectorEngineOf, type CloudVectorEngine } from "@/cloud/rag-vectors";
-import { ragLog } from "@/lib/logger";
 
 export interface EncodeRequest {
   engine: string;
@@ -103,6 +102,7 @@ export async function installServerEmbedProvider(): Promise<boolean> {
   };
   setEmbedProvider(provider);
   setCloudQueryProvider(provider);
-  ragLog("[encode-client] 编码服务已接（serverUrl 已配置）");
+  // 不走 ragLog：装配日志会进 RAG 导出时间线，而 P2 判据要求导出每行带时刻（装配行没有）。
+  console.info("[encode-client] 编码服务已接（serverUrl 已配置）");
   return true;
 }

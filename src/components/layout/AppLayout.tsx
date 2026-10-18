@@ -30,6 +30,7 @@ import { useSummaryStore } from "@/stores/summary-store";
 import { useAPIStore } from "@/stores/api-store";
 import { setCurrentUser, sharedDB } from "@/db/database";
 import { syncClient } from "@/sync/sync-client";
+import { installServerEmbedProvider } from "@/rag/encode-client";
 export function AppLayout() {
   const theme = useUIStore((s) => s.theme);
   const debugMode = useUIStore((s) => s.debugMode);
@@ -115,6 +116,13 @@ export function AppLayout() {
   // Realtime 那条腿（件二）：云开着且登录着就连 WebSocket 订 cloud_data 的变更，
   // 变了就后台合并五类（判法复用 pull 那三只手）。断线静默停用，「读取云端书库」按钮是备胎。
   useRealtime();
+
+  // 编码服务装配（件三）：配了「服务器地址」就把 HTTP 编码实现接进云端向量层，
+  // RAG 链路的云端检索那半随之自动亮。没配＝什么都不装（占位照旧一发不多发）。
+  // 会话 token 变化不用重装：encode-client 每发现取 sync-token。
+  useEffect(() => {
+    installServerEmbedProvider().catch(() => { /* 装配失败＝占位照旧，链路自身会降级 */ });
+  }, []);
 
   // ── 启动自检：嵌入模型标记校验（失同步修复）+ 软删除记录定期 GC ──
   useEffect(() => {
