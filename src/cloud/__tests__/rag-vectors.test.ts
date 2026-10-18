@@ -1,7 +1,7 @@
 /**
  * 件三（向量底座）判据——方案 `docs/纯网页用户功能对齐方案.md`：
  * ① 占位实现：没配置向量服务时，检索链路**一发请求都不多发**（`searchViaCloud` 直接回 null）；
- * ② uploadCloudVectors：批量 upsert 的请求形状（POST + on_conflict + merge-duplicates）与分批；
+ * ② uploadCloudVectors：批量 upsert 的请求形状（POST + on_conflict + ignore-duplicates）与分批；
  * ③ searchCloudVectors：RPC 形状（POST /rest/v1/rpc/...）、维度校验、云端无书＝空数组不是错；
  * ④ priority：本机有索引时云端路不参与（本机 > 云端 > TF-IDF）；
  * ⑤ 查询向量维度不符＝本地报错，不发请求。
@@ -65,7 +65,7 @@ describe("占位实现（不配置就不多发）", () => {
 describe("uploadCloudVectors（批量 upsert 的形状）", () => {
   beforeEach(async () => { await setupSignedIn(); });
 
-  it("两百块分两批：每发 POST、on_conflict 指对主键、merge-duplicates 在头里", async () => {
+  it("两百块分两批：每发 POST、on_conflict 指对主键、ignore-duplicates 在头里（真云 V2 实锤：merge 撞别人块整批 403）", async () => {
     const { fake, cfg, session } = await setupSignedIn();
     const chunks = Array.from({ length: 250 }, (_, i) => makeChunk(i));
     const out = await uploadCloudVectors(cfg, session, chunks, { cloudFetch: fake.fetchImpl, batchSize: 200 });
@@ -73,6 +73,9 @@ describe("uploadCloudVectors（批量 upsert 的形状）", () => {
     expect(out.sent).toBe(250);
     const posts = fake.calls.filter((c) => c.method === "POST" && c.path.includes(CLOUD_VECTOR_PATH));
     expect(posts.length).toBe(2); // 250/200 → 两发
+    // 真云实测（2026-10-18）：向量共享 ⇒ 第二个人撞别人名下的块，merge=冲突转 UPDATE=403。
+    // 所以这里必须是 ignore-duplicates，且这一格要是"反着写会红"的刀——换成 merge 立刻红。
+    for (const p of posts) expect(p.headers.Prefer).toContain("ignore-duplicates");
   });
 
   it("上传后按书数一遍：数量一致；重传同一本不炸（upsert 语义）", async () => {

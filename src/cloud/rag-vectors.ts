@@ -93,7 +93,12 @@ export async function cloudVectorCount(
 
 /**
  * 批量 upsert（一整本书建好后那一趟）。主键 `(novel_hash, chunk_index)`，
- * `on_conflict` 走 merge-duplicates——重传同一本书＝原地覆盖，不炸不重行。
+ * **`ignore-duplicates` 而不是 merge**（真云实测 2026-10-18，坑账续一格）：
+ * 向量是**共享**的——第二个人编码同一本书时，撞上别人名下的块，
+ * `merge-duplicates` 会把冲突转成 UPDATE，而 update 策略只认自己 ⇒ **整批 403**，
+ * 这本书的向量永远上不去。ignore 语义＝"已经有那一块就用云上现有的"，正合共享口径：
+ * 同一块正文谁都编得出一样的向量，谁先到归谁，后来者不覆盖也不炸。
+ * （自己的块要更新走不了这条路——可自己的块本就由"删了重建"或换 hash 表达，无此需求。）
  */
 export async function uploadCloudVectors(
   cfg: CloudConfig,
@@ -122,7 +127,7 @@ export async function uploadCloudVectors(
         restUrlOf(baseUrl, CLOUD_TABLE_VECTORS, `on_conflict=${encodeURIComponent("novel_hash,chunk_index")}`),
         {
           method: "POST",
-          headers: cloudHeaders(cfg, session, { "Content-Type": "application/json", Prefer: "resolution=merge-duplicates" }),
+          headers: cloudHeaders(cfg, session, { "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates" }),
           body: JSON.stringify(batch),
           signal: AbortSignal.timeout(timeoutMs),
         },
