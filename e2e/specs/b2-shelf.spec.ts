@@ -381,7 +381,7 @@ test("B14 删一本书要做满那几件事：确认框如实、leave 真发、�
   // ㊁ 之后这句还多带一件实话：那一发是**替整个账号**说的（后端名单划掉＋云上那五格当场摘），
   // 取回的是干净的正文——话术与判据同源，别只钉前半句（`BookSelect.handleDelete` 那一句）。
   expect(asked, "确认框没写清服务器那份仍在").toContain("仍保留在服务器书库");
-  expect(asked, "㊁：那一句是替整个账号说的，不许只说这一台").toContain("替你这个账号");
+  expect(asked, "㊁：那一句是替整个账号说的，不许只说这一台").toContain("向你的整个账号");
   await expect(shelfTitle(page, "云端旧事")).toHaveCount(0);
   expect(backend.count("POST", `/api/novels/${CLOUD_ID}/leave`), "从书架移除要发 leave，否则服务器一直认为我 joined").toBe(1);
 

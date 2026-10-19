@@ -128,7 +128,7 @@ test.describe("云端那一档默认不出现，且一条请求都不往外走",
 
     // 「检查」是用户按下去才打的那一发：它确实出网，但三条读数各说各的（不许合成"云端没有书"）
     await page.getByRole("button", { name: "检查" }).click();
-    await expect(page.getByText("⚠ 没有云端会话（下面的列表会是空的）")).toBeVisible();
+    await expect(page.getByText("⚠ 还没登录云端账号（下面的列表会是空的）")).toBeVisible();
     await expect(page.getByText("❌ 云端还没登录，或登录已过期").first()).toBeVisible();
     expect(cloud.restHits()).toHaveLength(1);
 
@@ -378,7 +378,7 @@ test.describe("写腿：上架不等云端（㉔-A）", () => {
     await expect(page.getByText(/还没上传到云端：云端回了一个没认出来的错/)).toBeVisible({ timeout: 30_000 });
 
     await expect(page.locator("[data-cloud-pending-list]")).toContainText("尚未上传到云端 1 本");
-    await expect(pendingLine(page)).toContainText("第 1 次没成");
+    await expect(pendingLine(page)).toContainText("已重试 1 次未成功");
     // 挂着不等于白挂着：原文字节要真的停在这台机器上，「补发」才是颗活的按钮
     expect(await page.evaluate((u) => new Promise((resolve) => {
       const req = indexedDB.open(`ai-novel-reader-${u}`);
@@ -645,7 +645,7 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走池子
     // 前面那句"取回没把它摘掉"与"云上那一格还在"全靠这一条撑着：读腿要是压根不动，
     // 那两句绿的是我的桩不是产品（坑 134／214）。
     await scanBtn(page).click();
-    await expect(page.locator("[data-cloud-notice]")).toContainText("云端笔记：新增 1 条", { timeout: 20_000 });
+    await expect(page.locator("[data-cloud-notice]")).toContainText("云端的笔记：新增 1 条", { timeout: 20_000 });
   });
   /**
    * ㉚㉜：这一段列的是**全用户共用的一池**，所以每本要标出是谁传上来的。
@@ -995,7 +995,7 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
       pickBtn(page, "没指纹那本").click(),
     ]);
     await chooser.setFiles(txtFile("改了名的另一本.txt", H_BODY));
-    await expect(hashNotice(page)).toContainText("一个字都没改");
+    await expect(hashNotice(page)).toContainText("没有做任何更改");
     // 用完要把值清掉：不清的话第二次指认**同一只文件**时浏览器不再发 `change`——点下去没反应、也没回执。
     // 这个症状在 Playwright 的 `filechooser` 路径上撞不出来（`setFiles()` 直接派发事件，刀 HB8 实测少牙），
     // 所以钉**观测量本身**：那一发之后这只 input 必须是空的。
