@@ -44,6 +44,7 @@ function registerOk() {
     return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
   });
 }
+void registerOk;
 
 beforeEach(() => {
   localStorage.clear();

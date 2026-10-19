@@ -107,6 +107,7 @@ describe("buildIndex（TF-IDF 主路）", () => {
     await buildIndex(N1, CHAPTERS, "tfidf");
     // 打坏 extraData 之外的完整性锚：vectorsBuffer 字节数对不上 dim×chunkCount×4
     const row = await sharedDB.ragCache.get(`${N1}-tfidf`);
+    if (!row) throw new Error("损坏分支的前置：缓存行必须已写入");
     await sharedDB.ragCache.delete(`${N1}-tfidf`);
     await sharedDB.ragCache.put({ ...row, id: `${N1}-tfidf`, vectorsBuffer: new ArrayBuffer(row.vectorsBuffer.byteLength + 8) });
     await clearCache(N1, "tfidf");
