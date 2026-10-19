@@ -9,7 +9,7 @@
  * 「云关着时 no provider 早退」的拼接格。
  */
 import "fake-indexeddb/auto";
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import { sharedDB, setCurrentUser, getUserDB } from "@/db/database";
 import { saveNovel } from "@/db/repositories";
 import { useRAGStore } from "@/stores/rag-store";
