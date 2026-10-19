@@ -1,5 +1,5 @@
 -- ============================================================================
--- 云端书库（Supabase 那一朵云）的建库脚本：七张表 + 一只私有桶 + 三十六条行级安全策略。
+-- 云端书库（Supabase 那一朵云）的建库脚本：七张表 + 一只私有桶 + 三十二条行级安全策略。
 --
 -- 这份文件是照着制作人那朵**真云现状**写的，并在真云与本机的空库上各跑过一遍（读数在
 -- docs/云端书库方案.md 与 README 的「云端书库」那一节）。跑两遍不会建重、也不会删掉
@@ -318,7 +318,7 @@ revoke all on function public.match_rag_chunks(vector, text, text, int) from pub
 grant execute on function public.match_rag_chunks(vector, text, text, int) to authenticated;
 
 -- ── 8. 跑完必复验（这几发都是只读，列在这是为了让照做的人能自己核）──────────
--- 三十二条表侧策略（books 4＋data 4＋向量五表×4=20）＋四条桶侧策略，判据＝36 条：
+-- 二十八条表侧策略（books 4＋data 4＋向量五表×4=20）＋四条桶侧策略，判据＝32 条：
 --   select schemaname||'.'||tablename||' | '||policyname||' | '||cmd||' | '||coalesce(qual,'-')||' | '||coalesce(with_check,'-')
 --     from pg_policies
 --    where (schemaname='public' and (tablename in ('cloud_books','cloud_data') or tablename like 'cloud_rag_vectors_%'))

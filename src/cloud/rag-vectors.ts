@@ -196,7 +196,7 @@ export async function searchCloudVectors(
   novelHash: string,
   engine: CloudVectorEngine,
   matchCount = 8,
-  deps: { cloudFetch?: CloudFetch; timeoutMs?: number } = {},
+  deps: { cloudFetch?: CloudFetch; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<VectorMatch[]> {
   const baseUrl = normalizeCloudUrl(cfg.baseUrl);
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
@@ -205,7 +205,7 @@ export async function searchCloudVectors(
   if (queryEmbedding.length !== dim) {
     throw new CloudError("server", 0, `查询向量维度不符：引擎 ${engine} 期望 ${dim}，实际 ${queryEmbedding.length}`);
   }
-  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000, signal } = deps;
   const url = `${baseUrl}/rest/v1/rpc/${CLOUD_RPC_MATCH}`;
   let res: Response;
   try {
@@ -213,7 +213,7 @@ export async function searchCloudVectors(
       method: "POST",
       headers: cloudHeaders(cfg, session, { "Content-Type": "application/json" }),
       body: JSON.stringify({ query_embedding: queryEmbedding, novel_hash: novelHash, engine, match_count: matchCount }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ?? AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
     throw new CloudError("offline", 0, String((e as Error)?.message ?? e));

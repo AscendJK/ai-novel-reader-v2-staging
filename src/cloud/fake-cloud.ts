@@ -178,6 +178,12 @@ function pathnameOf(url: string): string {
   }
 }
 
+/** 乙方案：路径 `/rest/v1/cloud_rag_vectors_<短名>` → 引擎短名（枚举外回 null＝真函数路由不到任何表） */
+function engineOfPath(path: string): string | null {
+  const m = path.match(/cloud_rag_vectors_(bge|gte|e5|minilm|para)/);
+  return m ? m[1] : null;
+}
+
 /** `File`／`Blob`／`ArrayBuffer`／typed array／字符串都能接住：浏览器层传来的是 Buffer，单测里是 `Uint8Array` */
 async function bytesOfBody(body: BodyInit | null | undefined): Promise<Uint8Array> {
   if (body == null) return new Uint8Array(0);
@@ -208,8 +214,8 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
   const calls: FakeCloudCall[] = [];
   /** `cloud_data` 那张表（第 5 步建的那张）：主键 `(owner_id, kind, key)`，没有单独的 id */
   let data: FakeDataRow[] = [];
-  /** 向量底座那张表（件三）：主键 `(novel_hash, chunk_index)`，select 全放行、写认自己 */
-  let vectors: Array<{ novel_hash: string; chunk_index: number; embedding: number[]; chunk_text: string; chapter_index: number | null; owner_id: string }> = [];
+  /** 向量底座（件三，乙方案每引擎一张表）：主键 `(novel_hash, chunk_index)`，select 全放行、写认自己 */
+  let vectors: Array<{ novel_hash: string; chunk_index: number; embedding: number[]; chunk_text: string; chapter_index: number | null; owner_id: string; engine: string }> = [];
   /** 假云的"云端时钟"偏移：量触发器那把 `arrived_at` 每次写都要不一样，得能让它走起来 */
   let clockOffset = 0;
   /** 每一发真正送出去的正文，按方法留着（判"我们送没送那一列"要看这个，不看返回值） */
@@ -300,7 +306,8 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
     if (method === "DELETE" && path.includes("/rest/v1/cloud_rag_vectors") && tokenLive?.admin) {
       const vparams = new URL(url).searchParams;
       const vh = vparams.get("novel_hash")?.replace(/^eq\./, "");
-      const gone = vectors.filter((v) => (vh ? v.novel_hash === vh : false));
+      const veng = engineOfPath(path);
+      const gone = vectors.filter((v) => (vh ? v.novel_hash === vh : false) && (veng ? v.engine === veng : true));
       vectors = vectors.filter((v) => !gone.includes(v));
       return json(200, gone.map((v) => ({ ...v })));
     }
@@ -519,9 +526,13 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
         return json(401, { code: "42501", details: null, hint: null, message: "permission denied for table cloud_rag_vectors" });
       }
       const params = new URL(url).searchParams;
+      // 乙方案：路径里的引擎短名就是表名（cloud_rag_vectors_<短名>），行按引擎分家
+      const veng = engineOfPath(path);
       if (method === "GET") {
         const hashFilter = params.get("novel_hash")?.replace(/^eq\./, "");
-        const rows = vectors.filter((v) => (hashFilter ? v.novel_hash === hashFilter : true)).map((v) => ({ chunk_index: v.chunk_index, novel_hash: v.novel_hash }));
+        const rows = vectors
+          .filter((v) => (hashFilter ? v.novel_hash === hashFilter : true) && (veng ? v.engine === veng : true))
+          .map((v) => ({ chunk_index: v.chunk_index, novel_hash: v.novel_hash }));
         return json(200, rows);
       }
       if (method === "POST") {
@@ -535,14 +546,16 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
             chunk_text: String(row.chunk_text ?? ""),
             chapter_index: row.chapter_index == null ? null : Number(row.chapter_index),
             owner_id: ownerId,
+            engine: veng ?? "",
           };
-          const at = vectors.findIndex((v) => v.novel_hash === next.novel_hash && v.chunk_index === next.chunk_index);
-          if (at >= 0) vectors = vectors.map((v, i) => (i === at ? next : v));
-          else vectors = [...vectors, next];
+          // **ignore-duplicates 语义（真云实测 2026-10-18）**：撞已有块＝保留云上现有的，
+          // 不覆盖也不炸（merge-duplicates 撞别人块＝冲突转 UPDATE＝整批 403，坑账续格）
+          const at = vectors.findIndex((v) => v.novel_hash === next.novel_hash && v.chunk_index === next.chunk_index && v.engine === next.engine);
+          if (at < 0) vectors = [...vectors, next];
         }
         return json(201, sent.map((r) => ({ ...r, owner_id: vecToken.sub })));
       }
-      return json(200, vectors.map((v) => ({ ...v })));
+      return json(200, vectors.filter((v) => (veng ? v.engine === veng : true)).map((v) => ({ ...v })));
     }
 
     if (path.includes("/rest/v1/rpc/match_rag_chunks")) {
@@ -550,9 +563,11 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
       if (!rpcToken || rpcToken.expiresAt <= Date.now()) {
         return json(401, { code: "42501", details: null, hint: null, message: "permission denied for function match_rag_chunks" });
       }
-      const sent = JSON.parse((await textOfBody(init?.body)) || "{}") as { query_embedding?: number[]; novel_hash?: string; match_count?: number };
+      const sent = JSON.parse((await textOfBody(init?.body)) || "{}") as { query_embedding?: number[]; novel_hash?: string; engine?: string; match_count?: number };
+      // RPC 按引擎路由（真函数 case 短名查对应表；枚举外回空）
+      const rpcRows = vectors.filter((v) => v.engine === (sent.engine ?? ""));
       const q = sent.query_embedding ?? [];
-      const hits = vectors
+      const hits = rpcRows
         .filter((v) => v.novel_hash === sent.novel_hash)
         .map((v) => {
           let dot = 0, nq = 0, nv = 0;

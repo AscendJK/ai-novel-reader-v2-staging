@@ -51,8 +51,17 @@ const server = createServer((req, res) => {
       res.writeHead(400).end(JSON.stringify({ error: `unknown engine: ${engine}` }));
       return;
     }
-    if (!Array.isArray(texts) || texts.some((t) => typeof t !== "string")) {
-      res.writeHead(400).end(JSON.stringify({ error: "texts must be string[]" }));
+    // 以下三条与真后端 server/routes/rag.js /encode 同合同（桩形状必须与真服务器一致）：
+    if (!Array.isArray(texts) || texts.length === 0) {
+      res.writeHead(400).end(JSON.stringify({ error: "texts required" }));
+      return;
+    }
+    if (texts.length > 20) {
+      res.writeHead(400).end(JSON.stringify({ error: "单次最多编码 20 条文本" }));
+      return;
+    }
+    if (texts.some((t) => typeof t !== "string" || t.length > 10000)) {
+      res.writeHead(400).end(JSON.stringify({ error: "文本过长或格式错误" }));
       return;
     }
     // 故意故障路径：任何一块正文带「[FAIL]」→ 模拟服务器内部错误（判据量降级用）

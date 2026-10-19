@@ -49,7 +49,7 @@ async function searchViaCloud(
     const qVec = await getQueryEmbeddingViaProvider(query, opts?.signal);
     if (!qVec) return null;
     if (qVec.length !== eng.dim) return null;   // 编码腿给的维度与引擎映射不符＝配置错乱，静默降级
-    const matches = await searchCloudVectors(cfg, session, qVec, meta.contentHash, eng.engine, topK ?? 8);
+    const matches = await searchCloudVectors(cfg, session, qVec, meta.contentHash, eng.engine, topK ?? 8, { signal: opts?.signal });
     if (matches.length === 0) return null;
     // 相似度换算：余弦距离 [0..2] → 上屏口径沿用的 score（1 - distance，越大越像）
     const results = matches.map((m) => ({ content: m.chunkText, score: 1 - m.distance }));

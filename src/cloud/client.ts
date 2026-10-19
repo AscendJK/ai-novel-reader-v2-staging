@@ -930,7 +930,8 @@ export async function adminDeleteCloudBook(
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!vres.ok) {
-        // 向量腿的红不顶掉删书本身：书已经删了，向量没删成照实带回去让界面说
+        // 向量腿的红不顶掉删书本身：书已经删了，向量没删成照实带回去让界面说。
+        // 注意 -1 也盖住"删到一半断网"的形状（前几张已删的行数不谎报成删干净，也不细报删了几张）。
         return { objectDeleted, rowDeleted: rows.length, vectorsDeleted: -1 };
       }
       const vtext = await vres.text().catch(() => "");

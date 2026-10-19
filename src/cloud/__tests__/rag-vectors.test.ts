@@ -121,7 +121,27 @@ describe("uploadCloudVectors（批量 upsert 的形状）", () => {
     const out2 = await uploadCloudVectors(cfg, session, [makeChunk(0)], "bge", { cloudFetch: fake.fetchImpl });
     expect(out2.status).toBe("done");
     const n2 = await cloudVectorCount(cfg, session, HASH, "bge", { cloudFetch: fake.fetchImpl });
-    expect(n2).toBe(3); // 重传那块原地覆盖，不加行
+    expect(n2).toBe(3); // 重传那块原地不加行（ignore-duplicates：云上已有就用现有的）
+  });
+  it("同书同块跨引擎并存：bge 与 gte 各传同块，两表各 1 行互不顶掉（桩按真云分表形状演）", async () => {
+    const { fake, cfg, session } = await setupSignedIn();
+    await uploadCloudVectors(cfg, session, [makeChunk(0, "bge")], "bge", { cloudFetch: fake.fetchImpl });
+    await uploadCloudVectors(cfg, session, [makeChunk(0, "gte")], "gte", { cloudFetch: fake.fetchImpl });
+    const nBge = await cloudVectorCount(cfg, session, HASH, "bge", { cloudFetch: fake.fetchImpl });
+    const nGte = await cloudVectorCount(cfg, session, HASH, "gte", { cloudFetch: fake.fetchImpl });
+    expect(nBge).toBe(1);
+    expect(nGte).toBe(1);
+  });
+
+  it("重传同引擎同块不加行（桩按真云 ignore-duplicates 语义演：保留已有的，不覆盖）", async () => {
+    const { fake, cfg, session } = await setupSignedIn();
+    await uploadCloudVectors(cfg, session, [makeChunk(0)], "bge", { cloudFetch: fake.fetchImpl });
+    const different = { ...makeChunk(0), chunkText: "另一份正文 embedding 也不同" };
+    await uploadCloudVectors(cfg, session, [different], "bge", { cloudFetch: fake.fetchImpl });
+    const n = await cloudVectorCount(cfg, session, HASH, "bge", { cloudFetch: fake.fetchImpl });
+    expect(n).toBe(1); // 撞已有块＝保留云上现有的；行数不涨、正文也没被换
+    const rpc = await searchCloudVectors(cfg, session, makeChunk(0).embedding, HASH, "bge", 8, { cloudFetch: fake.fetchImpl });
+    expect(rpc[0]?.chunkText).toBe("第0块正文");
   });
 });
 
