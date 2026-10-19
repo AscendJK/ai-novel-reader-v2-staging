@@ -854,6 +854,10 @@ export async function restoreBackup(filename) {
   }
 
   console.log(`[backup] restored: ${filename}`);
+  // 旗子落回：换库已成功，"恢复中"到此为止。500ms 的退出窗口里主库连接已 close
+  //（请求打过来是死的，不缺这枚旗保护）；不复位的真实风险是 exit 被环境拦下时
+  //（PM2 等守护进程重启策略）全站永久 503。失败路径不落回——那 500ms 里 503 是对的。
+  isRestoring = false;
   // Schedule graceful shutdown so the response can be sent first
   setTimeout(() => {
     console.log("[backup] shutting down for restore...");
