@@ -7,7 +7,7 @@
  * 回程丢了 id 就是**调用方的 promise 永久悬空**（症状：离线检索一直转圈），
  * 而"失败也要回话"决定主线程能不能回退（`worker-client.ts:84-87`）。
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const core = vi.hoisted(() => ({ encodeQueryCore: vi.fn() }));
 vi.mock("../encode-core", () => ({ encodeQueryCore: core.encodeQueryCore }));
@@ -48,6 +48,10 @@ async function settle() {
 beforeEach(async () => {
   core.encodeQueryCore.mockReset();
   await loadWorker();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("编码 Worker 的回程协议", () => {

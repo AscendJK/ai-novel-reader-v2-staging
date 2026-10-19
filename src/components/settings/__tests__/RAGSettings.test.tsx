@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 
 // 这些模块在 import 期会拉起 embedding/下载逻辑，测试里全部换成空壳
@@ -66,6 +66,10 @@ describe("RAGSettings 的调试模式入口", () => {
       close() {}
     });
     useUIStore.setState({ debugMode: false });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("手机宽度下也渲染调试模式开关（自检入口在手机上必须能打开）", () => {

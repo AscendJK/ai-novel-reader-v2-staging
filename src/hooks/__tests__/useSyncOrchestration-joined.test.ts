@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "fake-indexeddb/auto";
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 
 /**
@@ -78,6 +78,10 @@ beforeEach(async () => {
   const db = getUserDB();
   await Promise.all([db.novels.clear(), db.chapters.clear(), db.summaries.clear(), db.notes.clear(), db.maps.clear(), db.graphs.clear()]);
   useNovelStore.setState({ novels: [], currentNovel: null, readingPositions: {} });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("服务器说 joined=false 时", () => {

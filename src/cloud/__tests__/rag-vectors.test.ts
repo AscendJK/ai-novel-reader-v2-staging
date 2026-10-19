@@ -162,6 +162,33 @@ describe("searchCloudVectors（RPC 形状）", () => {
     expect(rpcs.length).toBe(1);
     expect(JSON.parse(String(rpcs[0].body)).engine).toBe("gte");
   });
+
+  it("外部 signal 触发＝请求中断并报 offline（组件卸载那半的牙）", async () => {
+    const { cfg, session } = await setupSignedIn();
+    const gate = new AbortController();
+    // mock 认 fetch 收到的那枚 signal（产品传的是 any() 合成信号）——它一断就 reject
+    const stuck = (_url: unknown, init?: { signal?: AbortSignal }) =>
+      new Promise<Response>((_, rej) => {
+        init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")));
+      });
+    setTimeout(() => gate.abort(), 10); // 组件卸载那一形：断言等在半路，signal 中途断
+    await expect(
+      searchCloudVectors(cfg, session, makeChunk(0).embedding, HASH, "bge", 8, { cloudFetch: stuck, signal: gate.signal }),
+    ).rejects.toMatchObject({ kind: "offline" });
+  });
+
+  it("传了外部 signal 也不能丢 15s 超时闸（外部永不触发时超时照咬，第一遍审查黄条）", async () => {
+    const { cfg, session } = await setupSignedIn();
+    const never = (_url: unknown, init?: { signal?: AbortSignal }) =>
+      new Promise<Response>((_, rej) => {
+        init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")));
+      });
+    const t0 = Date.now();
+    await expect(
+      searchCloudVectors(cfg, session, makeChunk(0).embedding, HASH, "bge", 8, { cloudFetch: never, timeoutMs: 50, signal: AbortSignal.timeout(60000) }),
+    ).rejects.toMatchObject({ kind: "offline" });
+    expect(Date.now() - t0).toBeLessThan(5000); // 被内部超时闸断的，不是等外部的 60s
+  });
 });
 
 describe("检索优先级（本机 > 云端 > TF-IDF）", () => {

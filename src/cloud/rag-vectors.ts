@@ -213,7 +213,7 @@ export async function searchCloudVectors(
       method: "POST",
       headers: cloudHeaders(cfg, session, { "Content-Type": "application/json" }),
       body: JSON.stringify({ query_embedding: queryEmbedding, novel_hash: novelHash, engine, match_count: matchCount }),
-      signal: signal ?? AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
     throw new CloudError("offline", 0, String((e as Error)?.message ?? e));

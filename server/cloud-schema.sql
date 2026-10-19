@@ -344,7 +344,7 @@ grant execute on function public.match_rag_chunks(vector, text, text, int) to au
 --   select owner, owner_id from storage.objects where bucket_id='library' limit 1;   -- 传过一本之后再跑
 --
 -- 撤（只有你自己要清场时用；这份脚本本身不含任何 drop table / drop bucket——
---   唯一例外是第 7 步那句 `drop table if exists public.cloud_rag_vectors`＝老 1024 单表收摊）：
+--   唯一例外是第 6 步那句 `drop table if exists public.cloud_rag_vectors`＝老 1024 单表收摊）：
 --   alter publication supabase_realtime drop table public.cloud_data;
 --   drop trigger if exists cloud_data_arrived on public.cloud_data;
 --   drop function if exists public.cloud_data_stamp();

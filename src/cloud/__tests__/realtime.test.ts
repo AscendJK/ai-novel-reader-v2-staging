@@ -210,4 +210,38 @@ describe("连接与状态机（socket 半）", () => {
     vi.unstubAllGlobals();
     rt.stopRealtime();
   });
+
+  it("合并在飞时来的门铃不丢：两帧连发 ⇒ 补跑一趟，merges 到 2（第二遍审查红条：直接 return 会让对端改动永远合不进来）", async () => {
+    const { fake } = await setupSignedIn();
+    await saveNovel({ id: "N1", title: BOOK.title, fileName: BOOK.file_name, fileFormat: "txt", totalChars: BOOK.body.length, chapterCount: 3, createdAt: Date.now(), updatedAt: Date.now(), chapters: [1, 2, 3].map((i) => ({ id: `N1-ch${i - 1}`, novelId: "N1", index: i - 1, title: `第${i}章`, content: "正文", startOffset: 0, endOffset: 3 })) } as never);
+    await setNovelContentHash("N1", BOOK.content_hash);
+    fake.putData({ kind: "progress", key: BOOK.content_hash, json: { chapterIndex: 2, scrollTop: 0, chapterOffset: 0 }, owner_id: FAKE_ACCOUNT.sub, updated_at: new Date().toISOString() });
+
+    const rt = await import("../realtime");
+    const deliverBag: { fn: ((msg: unknown) => void) | null } = { fn: null };
+    vi.stubGlobal("WebSocket", class {
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: unknown = null; onclose: unknown = null;
+      close(): void {}
+      send(): void {}
+      constructor() {
+        queueMicrotask(() => {
+          this.onopen?.();
+          deliverBag.fn = (msg: unknown) => this.onmessage?.({ data: JSON.stringify(msg) });
+        });
+      }
+    });
+
+    await rt.syncRealtimeWithGate();
+    await vi.waitFor(() => expect(deliverBag.fn).toBeTruthy());
+    const frame = { topic: "realtime:public:cloud_data", event: "postgres_changes", payload: { data: { table: "cloud_data", type: "UPDATE" } } };
+    // 两帧连发：第二帧必然落在第一趟在飞窗口内（mergeAll 里有多个 await）
+    deliverBag.fn?.(frame);
+    deliverBag.fn?.(frame);
+    // 旧代码在 mergeInFlight 时直接 return 丢门铃 ⇒ merges 停在 1；现在补跑 ⇒ 到 2
+    await vi.waitFor(() => expect(rt.realtimeStatus().merges).toBe(2));
+    vi.unstubAllGlobals();
+    rt.stopRealtime();
+  });
 });

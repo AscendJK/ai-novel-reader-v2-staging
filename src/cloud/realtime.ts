@@ -29,7 +29,13 @@ import { pullCloudProgress } from "./progress";
 import { pullCloudStacks } from "./stack";
 import type { CloudConfig } from "./client";
 import { notifyCloudDataArrived } from "./realtime-notify";
-import { applyPresenceList, cloudDeviceId, cloudDeviceName, resetSoftKick, shouldYieldMerge } from "./soft-kick";
+import {
+  applyPresenceList,
+  cloudDeviceId,
+  cloudDeviceName,
+  resetSoftKick,
+  shouldYieldMerge,
+} from "./soft-kick";
 
 /** phoenix 心跳间隔（官方客户端默认 30 秒） */
 const HEARTBEAT_MS = 30_000;
@@ -56,8 +62,9 @@ let heartbeatWatchdog: ReturnType<typeof setTimeout> | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 /** 每次连接的递增号：回调回来时对不上号就丢（防旧连接的迟到事件写进新连接的状态） */
 let epoch = 0;
-/** 合并那一趟的闸：事件风暴时同一刻只许一趟在飞 */
+/** 合并那一趟的闸：事件风暴时同一刻只许一趟在飞；在飞期间到的门铃记一票，落定后补跑（第二遍审查红条：直接 return 会丢对端改动） */
 let mergeInFlight = false;
+let mergePending = false;
 /** presence 本地全量名单（软互踢）：diff 增减往这里叠加，全量帧直接替换 */
 let presencePeers: Array<{ deviceId: string; deviceName: string }> = [];
 
@@ -76,7 +83,12 @@ export function onRealtimeStatus(l: StateListener): () => void {
 }
 
 /** phoenix 一帧。`ref` 用递增整数（协议不校验内容，但要一个字段） */
-function send(ws: WebSocket, topic: string, event: string, payload: unknown): void {
+function send(
+  ws: WebSocket,
+  topic: string,
+  event: string,
+  payload: unknown,
+): void {
   ws.send(JSON.stringify({ topic, event, payload, ref: String(Date.now()) }));
 }
 
@@ -87,43 +99,65 @@ function wsUrl(cfg: CloudConfig): string {
 
 /** 收到一帧变更后的合并：五类各取一回，判法全部复用 pull 那三只手 */
 async function mergeAll(cfg: CloudConfig): Promise<void> {
-  if (mergeInFlight) return;
+  if (mergeInFlight) {
+    mergePending = true;
+    return;
+  }
   // 软互踢（甲方案）：这台让位时自动合并停——手动按钮／开机趟／待补推账不走这里，照常工作
   if (shouldYieldMerge()) return;
   mergeInFlight = true;
   try {
-    const session = await loadCloudSession();
-    if (!session) return;
-    // 各类红了只记 console：后台合并的失败不许打扰用户正在看的东西（判据钉「不抢回执」）
-    const p = await pullCloudProgress({}, { cfg, session });
-    if (p.status === "failed") console.warn("[realtime] 进度合并失败:", p.reason);
-    for (const kind of ["notes", "summaries"] as const) {
-      const s = await pullCloudCells(kind, {}, { cfg, session });
-      if (s.status === "failed") console.warn(`[realtime] ${kind} 合并失败:`, s.reason);
-    }
-    for (const kind of ["maps", "graphs"] as const) {
-      const s = await pullCloudStacks(kind, {}, { cfg, session });
-      if (s.status === "failed") console.warn(`[realtime] ${kind} 合并失败:`, s.reason);
-    }
-    setState({ lastMergedAt: Date.now(), merges: status.merges + 1 });
-    // 书架/UI 的计数读的是本机库与账：合并完广播一句，让挂着的界面重读那几样（不发请求）
-    notifyCloudDataArrived();
+    do {
+      mergePending = false;
+      const session = await loadCloudSession();
+      if (!session) return;
+      // 各类红了只记 console：后台合并的失败不许打扰用户正在看的东西（判据钉「不抢回执」）
+      const p = await pullCloudProgress({}, { cfg, session });
+      if (p.status === "failed")
+        console.warn("[realtime] 进度合并失败:", p.reason);
+      for (const kind of ["notes", "summaries"] as const) {
+        const s = await pullCloudCells(kind, {}, { cfg, session });
+        if (s.status === "failed")
+          console.warn(`[realtime] ${kind} 合并失败:`, s.reason);
+      }
+      for (const kind of ["maps", "graphs"] as const) {
+        const s = await pullCloudStacks(kind, {}, { cfg, session });
+        if (s.status === "failed")
+          console.warn(`[realtime] ${kind} 合并失败:`, s.reason);
+      }
+      setState({ lastMergedAt: Date.now(), merges: status.merges + 1 });
+      // 书架/UI 的计数读的是本机库与账：合并完广播一句，让挂着的界面重读那几样（不发请求）
+      notifyCloudDataArrived();
+    } while (mergePending);
   } finally {
     mergeInFlight = false;
   }
 }
 
 function stopHeartbeat(): void {
-  if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
-  if (heartbeatWatchdog) { clearTimeout(heartbeatWatchdog); heartbeatWatchdog = null; }
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+  if (heartbeatWatchdog) {
+    clearTimeout(heartbeatWatchdog);
+    heartbeatWatchdog = null;
+  }
 }
 
 function teardown(reason: string): void {
   epoch += 1;
   stopHeartbeat();
-  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   if (socket) {
-    try { socket.close(); } catch { /* 已经断了的 socket close 再抛没有信息量 */ }
+    try {
+      socket.close();
+    } catch {
+      /* 已经断了的 socket close 再抛没有信息量 */
+    }
     socket = null;
   }
   // 软互踢状态跟着清（对抗复审实锤：登出前最后一帧"有别人"残留 ⇒ 新账号实时合并静默不工作＋横幅说假话）
@@ -161,7 +195,9 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
     // 别人的行在 pull 那层一根毛都到不了本机（真云量过：别人读 A 的格回 200 []）。
     send(ws, topic, "phx_join", {
       config: {
-        postgres_changes: [{ event: "*", schema: "public", table: "cloud_data" }],
+        postgres_changes: [
+          { event: "*", schema: "public", table: "cloud_data" },
+        ],
       },
     });
     // presence join：把自己挂上去（deviceId+deviceName）。**不带 user_id**——
@@ -188,7 +224,11 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
       });
     }, 400);
     heartbeatTimer = setInterval(() => {
-      try { send(ws, "phoenix", "heartbeat", {}); } catch { /* 发不出去等 watchdog 判断 */ }
+      try {
+        send(ws, "phoenix", "heartbeat", {});
+      } catch {
+        /* 发不出去等 watchdog 判断 */
+      }
       if (heartbeatWatchdog) clearTimeout(heartbeatWatchdog);
       heartbeatWatchdog = setTimeout(() => {
         console.info("[realtime] 心跳超时（静默停用）");
@@ -200,36 +240,69 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
 
   ws.onmessage = (ev) => {
     if (myEpoch !== epoch) return;
-    if (heartbeatWatchdog) { clearTimeout(heartbeatWatchdog); heartbeatWatchdog = null; }
+    if (heartbeatWatchdog) {
+      clearTimeout(heartbeatWatchdog);
+      heartbeatWatchdog = null;
+    }
     let msg: { topic?: string; event?: string; payload?: unknown };
-    try { msg = JSON.parse(String(ev.data)); } catch { return; }
+    try {
+      msg = JSON.parse(String(ev.data));
+    } catch {
+      return;
+    }
     if (msg.topic === "phoenix" && msg.event === "phx_reply") return;
     // 真云（裸 phoenix 协议）的事件形状＝`event: "postgres_changes"` 在**顶层**，
     // 载荷在 `payload.data`（官方 SDK 才包成 `payload.postgres_changes` 数组）——两种都认。
     // 载荷内容不消费（大格被截断、filter 又不可用 ⇒ 收到的可能是别人的行）：只是门铃。
-    if (msg.event === "postgres_changes") { void mergeAll(cfg); return; }
-    const changes = (msg.payload as { postgres_changes?: unknown[] } | undefined)?.postgres_changes;
-    if (Array.isArray(changes) && changes.length > 0) { void mergeAll(cfg); return; }
+    if (msg.event === "postgres_changes") {
+      void mergeAll(cfg);
+      return;
+    }
+    const changes = (
+      msg.payload as { postgres_changes?: unknown[] } | undefined
+    )?.postgres_changes;
+    if (Array.isArray(changes) && changes.length > 0) {
+      void mergeAll(cfg);
+      return;
+    }
     // presence 帧（软互踢）：`presence_state`（全量名单）／`presence_diff`（增减）。
     // **真云实测（presence 验收臂）**：全量帧的名单**直接长在 payload 上**
     //（`payload["<deviceId>"] = { metas: [{ device_name }] }`），没有 `.state` 包一层——
     // 按 `.state` 读永远读空，这就是验收臂抓出来的形状错。diff 帧 joins/leaves 照文档。
     // 本地维护全量名单：state 替换、diff 叠加（diff 只带增减，phoenix 无周期性全量）。
-    if (typeof msg.topic === "string" && msg.topic.startsWith("realtime:anr-presence") && (msg.event === "presence_state" || msg.event === "presence_diff")) {
+    if (
+      typeof msg.topic === "string" &&
+      msg.topic.startsWith("realtime:anr-presence") &&
+      (msg.event === "presence_state" || msg.event === "presence_diff")
+    ) {
       const me = cloudDeviceId();
       if (msg.event === "presence_state") {
-        const raw = (msg.payload ?? {}) as Record<string, { metas?: Array<{ device_name?: string }> } | undefined>;
+        const raw = (msg.payload ?? {}) as Record<
+          string,
+          { metas?: Array<{ device_name?: string }> } | undefined
+        >;
         presencePeers = Object.entries(raw)
           .filter(([k]) => k !== me && raw[k]?.metas)
-          .map(([k, v]) => ({ deviceId: k, deviceName: v?.metas?.[0]?.device_name || "另一台设备" }));
+          .map(([k, v]) => ({
+            deviceId: k,
+            deviceName: v?.metas?.[0]?.device_name || "另一台设备",
+          }));
       } else {
-        const p = (msg.payload ?? {}) as { joins?: Record<string, { metas?: Array<{ device_name?: string }> }>; leaves?: Record<string, unknown> };
-        if (p.leaves) for (const k of Object.keys(p.leaves)) presencePeers = presencePeers.filter((x) => x.deviceId !== k);
+        const p = (msg.payload ?? {}) as {
+          joins?: Record<string, { metas?: Array<{ device_name?: string }> }>;
+          leaves?: Record<string, unknown>;
+        };
+        if (p.leaves)
+          for (const k of Object.keys(p.leaves))
+            presencePeers = presencePeers.filter((x) => x.deviceId !== k);
         if (p.joins) {
           for (const [k, v] of Object.entries(p.joins)) {
             if (k === me) continue;
             presencePeers = presencePeers.filter((x) => x.deviceId !== k);
-            presencePeers.push({ deviceId: k, deviceName: v?.metas?.[0]?.device_name || "另一台设备" });
+            presencePeers.push({
+              deviceId: k,
+              deviceName: v?.metas?.[0]?.device_name || "另一台设备",
+            });
           }
         }
       }
@@ -238,7 +311,9 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
     }
   };
 
-  ws.onerror = () => { /* close 事件会跟上来，判定放那边 */ };
+  ws.onerror = () => {
+    /* close 事件会跟上来，判定放那边 */
+  };
   ws.onclose = () => {
     if (myEpoch !== epoch) return;
     stopHeartbeat();
@@ -255,9 +330,15 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
 /** 前置一变（开关／登录／登出）就重摆一次。开着且登录着才连。 */
 export async function syncRealtimeWithGate(): Promise<void> {
   const cfg = await loadCloudConfig();
-  if (cfg?.enabled !== true) { teardown("cloud-off"); return; }
+  if (cfg?.enabled !== true) {
+    teardown("cloud-off");
+    return;
+  }
   const session = await loadCloudSession();
-  if (!session?.userSub) { teardown("signed-out"); return; }
+  if (!session?.userSub) {
+    teardown("signed-out");
+    return;
+  }
   teardown("re-arm");
   epoch += 1;
   connect(epoch, cfg);
@@ -271,7 +352,9 @@ export function stopRealtime(): void {
 /** 应用装一次：跟着云总开关与会话的前置走（`onCloudGateChanged` 与探针同一只铃） */
 export function useRealtime(): void {
   useEffect(() => {
-    const off = onCloudGateChanged(() => { void syncRealtimeWithGate(); });
+    const off = onCloudGateChanged(() => {
+      void syncRealtimeWithGate();
+    });
     void syncRealtimeWithGate();
     return off;
   }, []);
