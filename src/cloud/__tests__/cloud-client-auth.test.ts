@@ -141,6 +141,20 @@ describe("读腿：取正文那一带的三条", () => {
     await expect(fetchCloudObject(cfg, null, "novels/h1.txt", { cloudFetch: fake.fetchImpl })).rejects.toMatchObject({ kind: "not_signed_in" });
   });
 
+  it("下载也带超时闸：外部永不触发时内部超时照咬（第二遍审查黄条——全层唯一没闸的云请求）", async () => {
+    const session = await signIn(fake, cfg);
+    // mock 认 fetch 收到的那枚合成 signal：内部超时一断就 reject
+    const never = (_url: string, init?: RequestInit) =>
+      new Promise<Response>((_, rej) => {
+        init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")));
+      });
+    const t0 = Date.now();
+    await expect(
+      fetchCloudObject(cfg, session, "novels/h1.txt", { cloudFetch: never, timeoutMs: 50 }),
+    ).rejects.toMatchObject({ kind: "offline" });
+    expect(Date.now() - t0).toBeLessThan(10_000);
+  });
+
   it("桥只有一座：云字节包成 File，名字取表里的 file_name，缺了退到路径末段", async () => {
     const row = { content_hash: "h2", title: "落雨", file_format: "txt" as const, storage_path: "novels/h2.txt" };
     const fallback = cloudFileFromDownload({ ...row, file_name: null }, new Blob(["正文"]));

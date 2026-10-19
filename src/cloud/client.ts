@@ -277,15 +277,19 @@ export async function fetchCloudObject(
   cfg: CloudConfig,
   session: CloudSession | null,
   storagePath: string,
-  deps: { cloudFetch?: CloudFetch } = {},
+  deps: { cloudFetch?: CloudFetch; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<Blob> {
   const baseUrl = normalizeCloudUrl(cfg.baseUrl);
   if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
   assertSendable(cfg);
-  const { cloudFetch = fetch as unknown as CloudFetch } = deps;
+  // 第二遍审查黄条：这是全层唯一没有超时闸的云请求——弱网半开连接会永久挂住
+  // 「下载中」转圈。整本书字节量大，闸放宽到 120s（其他短请求是 15s），
+  // 上游 signal 与内部超时合成（与 searchCloudVectors 同一套 any() 语义）。
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 120_000, signal } = deps;
+  const effective = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
   let res: Response;
   try {
-    res = await cloudFetch(objectUrl(baseUrl, storagePath), { headers: cloudHeaders(cfg, session) });
+    res = await cloudFetch(objectUrl(baseUrl, storagePath), { headers: cloudHeaders(cfg, session), signal: effective });
   } catch (e) {
     throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
   }

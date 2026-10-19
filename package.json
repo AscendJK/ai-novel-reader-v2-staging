@@ -92,6 +92,7 @@
     "@testing-library/user-event": "^14.6.1",
     "@types/d3-force": "^3.0.10",
     "@types/dompurify": "^3.0.5",
+    "@types/express": "^5.0.6",
     "@types/jszip": "^3.4.0",
     "@types/node": "^24.12.3",
     "@types/react": "^19.2.14",
