@@ -1225,7 +1225,7 @@ test.describe("二期：笔记／摘要整叠在真页面上出去与回来（�
    *
    * 量的是"另一台"：本机库里有两条笔记（裸 IndexedDB 种的——界面上没有一只旋钮能把一条笔记摆成
    * "云上已经删了、本机还活着"那一形），云上那一格里一条带墓碑、一条比本机旧。点「读取云端书库」之后：
-   * ①回执点名"1 条跟着云上删掉"②**读回本机那一行**真带 `deleted`（不看界面话术）
+   * ①回执点名"1 条按云端记录删除"②**读回本机那一行**真带 `deleted`（不看界面话术）
    * ③没带墓碑那条**正文一个字没被盖**（它的戳比本机旧 ⇒ 走 `kept` 那一支）且仍没有 `deleted`
    * ④下云那一发的查询串里不许出现 `deleted=is.false`（出现就是"把云上删掉的那条当没有"，下一次整叠推回去会复活）。
    *
@@ -1262,7 +1262,7 @@ test.describe("二期：笔记／摘要整叠在真页面上出去与回来（�
     await seedTwoLocalNotes(page, LOCAL_MOM);
 
     await scanBtn(page).click();
-    await expect(page.getByText(/1 条跟着云上删掉/)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/1 条按云端记录删除/)).toBeVisible({ timeout: 30_000 });
 
     await expect
       .poll(() => readLocalNote(page, "bc26-dead"), { timeout: 20_000, message: "本机那一行要真落下墓碑那一格" })
