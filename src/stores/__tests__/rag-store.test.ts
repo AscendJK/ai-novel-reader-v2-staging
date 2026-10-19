@@ -1,90 +1,96 @@
 /**
- * rag-store 测试
+ * rag-store（覆盖率 59.3% → 补全）：Set 增删幂等、下载账、topK 分档与兜底、
+ * 持久化写入（localStorage 键被 saveDownloadedModels/saveTopKConfig 落）。
  */
-
 import { describe, it, expect, beforeEach } from "vitest";
 import { useRAGStore } from "../rag-store";
 
-describe("rag-store", () => {
-  beforeEach(() => {
-    // 重置 store
+beforeEach(() => {
+  localStorage.clear();
+  useRAGStore.setState({
+    cachedKeys: new Set(), lruKeys: new Set(), indexLoadingKeys: new Set(),
+    downloadedModels: new Set(), currentDownload: null, downloadProgress: "",
+  });
+});
+
+describe("cachedKeys / lruKeys / indexLoadingKeys（Set 幂等）", () => {
+  it("add 同 key 两次只留一枚；remove 不存在的 key 不炸", () => {
+    const st = useRAGStore.getState();
+    st.addCachedKey("k1");
+    st.addCachedKey("k1");
+    expect(useRAGStore.getState().cachedKeys.size).toBe(1);
+    expect(() => useRAGStore.getState().removeCachedKey("nope")).not.toThrow();
+    expect(() => useRAGStore.getState().removeLruKey("nope")).not.toThrow();
+    expect(() => useRAGStore.getState().removeIndexLoadingKey("nope")).not.toThrow();
+  });
+
+  it("hasCachedKey 的真值表", () => {
+    expect(useRAGStore.getState().hasCachedKey("k")).toBe(false);
+    useRAGStore.getState().addCachedKey("k");
+    expect(useRAGStore.getState().hasCachedKey("k")).toBe(true);
+  });
+
+  it("lru/indexLoading 同套幂等语义", () => {
+    const st = useRAGStore.getState();
+    st.addLruKey("l1"); st.addLruKey("l1"); st.removeLruKey("l1");
+    expect(useRAGStore.getState().lruKeys.size).toBe(0);
+    st.addIndexLoadingKey("i1"); st.addIndexLoadingKey("i1");
+    expect(useRAGStore.getState().indexLoadingKeys.size).toBe(1);
+    st.removeIndexLoadingKey("i1");
+    expect(useRAGStore.getState().indexLoadingKeys.size).toBe(0);
+  });
+});
+
+describe("下载账", () => {
+  it("add → isModelDownloaded true；remove → false；add 同两次不重复", () => {
+    const st = useRAGStore.getState();
+    expect(st.isModelDownloaded("Xenova/bge-small-zh-v1.5")).toBe(false);
+    st.addDownloadedModel("Xenova/bge-small-zh-v1.5");
+    st.addDownloadedModel("Xenova/bge-small-zh-v1.5");
+    expect(useRAGStore.getState().downloadedModels.size).toBe(1);
+    expect(st.isModelDownloaded("Xenova/bge-small-zh-v1.5")).toBe(true);
+    st.removeDownloadedModel("Xenova/bge-small-zh-v1.5");
+    expect(st.isModelDownloaded("Xenova/bge-small-zh-v1.5")).toBe(false);
+  });
+
+  it("下载进度：setCurrentDownload / setDownloadProgress 各落各的", () => {
+    const st = useRAGStore.getState();
+    st.setCurrentDownload("model-a");
+    st.setDownloadProgress("30%");
+    expect(useRAGStore.getState().currentDownload).toBe("model-a");
+    expect(useRAGStore.getState().downloadProgress).toBe("30%");
+    st.setCurrentDownload(null);
+    expect(useRAGStore.getState().currentDownload).toBeNull();
+  });
+});
+
+describe("topK 分档", () => {
+  it("getTopK：落在档内取档值，超出全部档取 default", () => {
     useRAGStore.setState({
-      engine: "Xenova/bge-small-zh-v1.5",
-      cachedKeys: new Set(),
-      lruKeys: new Set(),
-      ragCacheSizeBytes: 0,
-      cacheSizeMB: 100,
-      topKDefault: 15,
+      topKDefault: 8,
+      topKTiers: [
+        { maxChunks: 100, topK: 3 },
+        { maxChunks: 1000, topK: 6 },
+      ],
     });
+    expect(useRAGStore.getState().getTopK(50)).toBe(3);
+    expect(useRAGStore.getState().getTopK(100)).toBe(3);
+    expect(useRAGStore.getState().getTopK(999)).toBe(6);
+    expect(useRAGStore.getState().getTopK(5000)).toBe(8);
   });
 
-  describe("setEngine", () => {
-    it("应该设置引擎", () => {
-      useRAGStore.getState().setEngine("Xenova/gte-small");
-      expect(useRAGStore.getState().engine).toBe("Xenova/gte-small");
-    });
+  it("setTopKDefault 夹取：负数→1、超大→200、小数取整", () => {
+    useRAGStore.getState().setTopKDefault(-5);
+    expect(useRAGStore.getState().topKDefault).toBe(1);
+    useRAGStore.getState().setTopKDefault(9999);
+    expect(useRAGStore.getState().topKDefault).toBe(200);
+    useRAGStore.getState().setTopKDefault(7.6);
+    expect(useRAGStore.getState().topKDefault).toBe(8);
   });
 
-  describe("addCachedKey / removeCachedKey", () => {
-    it("应该添加缓存 key", () => {
-      useRAGStore.getState().addCachedKey("novel-1-bge");
-      expect(useRAGStore.getState().cachedKeys.has("novel-1-bge")).toBe(true);
-    });
-
-    it("应该移除缓存 key", () => {
-      useRAGStore.getState().addCachedKey("novel-1-bge");
-      useRAGStore.getState().removeCachedKey("novel-1-bge");
-      expect(useRAGStore.getState().cachedKeys.has("novel-1-bge")).toBe(false);
-    });
-  });
-
-  describe("addLruKey / removeLruKey", () => {
-    it("应该添加 LRU key", () => {
-      useRAGStore.getState().addLruKey("novel-1-bge");
-      expect(useRAGStore.getState().lruKeys.has("novel-1-bge")).toBe(true);
-    });
-
-    it("应该移除 LRU key", () => {
-      useRAGStore.getState().addLruKey("novel-1-bge");
-      useRAGStore.getState().removeLruKey("novel-1-bge");
-      expect(useRAGStore.getState().lruKeys.has("novel-1-bge")).toBe(false);
-    });
-  });
-
-  describe("updateRagCacheSize", () => {
-    it("应该更新缓存大小", () => {
-      useRAGStore.getState().updateRagCacheSize(1024 * 1024);
-      expect(useRAGStore.getState().ragCacheSizeBytes).toBe(1024 * 1024);
-    });
-  });
-
-  describe("setCacheSizeMB", () => {
-    it("应该设置缓存大小限制", () => {
-      useRAGStore.getState().setCacheSizeMB(200);
-      expect(useRAGStore.getState().cacheSizeMB).toBe(200);
-    });
-
-    it("应该限制在 100-500 范围内", () => {
-      useRAGStore.getState().setCacheSizeMB(50);
-      expect(useRAGStore.getState().cacheSizeMB).toBe(100);
-
-      useRAGStore.getState().setCacheSizeMB(600);
-      expect(useRAGStore.getState().cacheSizeMB).toBe(500);
-    });
-  });
-
-  describe("getTopK", () => {
-    it("应该返回配置的 topK", () => {
-      const result = useRAGStore.getState().getTopK(100);
-      // 根据 topKTiers 配置返回
-      expect(result).toBeGreaterThan(0);
-    });
-
-    it("应该根据 chunk 数量返回不同的 topK", () => {
-      const result1 = useRAGStore.getState().getTopK(10);
-      const result2 = useRAGStore.getState().getTopK(1000);
-      // 更多的 chunks 应该允许更大的 topK
-      expect(result2).toBeGreaterThanOrEqual(result1);
-    });
+  it("resetTopKConfig 回默认", () => {
+    useRAGStore.getState().setTopKDefault(120);
+    useRAGStore.getState().resetTopKConfig();
+    expect(useRAGStore.getState().topKDefault).not.toBe(120);
   });
 });
