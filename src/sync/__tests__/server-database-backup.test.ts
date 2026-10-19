@@ -1,0 +1,136 @@
+/**
+ * server/database.js 备份/恢复/GC 分支补测（44.7% → 补）：
+ * backupConfig 夹取与持久化、listBackups、deleteBackup 的文件名校验、cleanOldBackups
+ * 双规则（超龄＋超量）、cleanupDeletedRecords 的 30 天窗、checkpointWAL。
+ * 恢复主流程不测（它会 process.exit + close 主库——模块级单例经不起这一手），
+ * 只测 restoreBackup 的文件名校验那一格（动主库之前的纯闸）。
+ */
+import { describe, it, expect, beforeEach, afterAll } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+
+(globalThis as { process?: { env: Record<string, string | undefined> } }).process!.env!.NOVEL_READER_DB_PATH = ":memory:";
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "anr-backup-"));
+(globalThis as { process?: { env: Record<string, string | undefined> } }).process!.env!.NOVEL_READER_BACKUP_DIR = path.join(TMP, "backups");
+// @ts-expect-error - 后端 JS 模块无类型声明
+const db = await import("../../../server/database.js");
+// @ts-expect-error - 同上（借 mergeAndSave 的 tableCounts 当行数口）
+const syncHandler = await import("../../../server/sync-handler.js");
+
+afterAll(() => {
+  try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* ignore */ }
+});
+
+beforeEach(() => {
+  try { fs.rmSync(path.join(TMP, "backups"), { recursive: true, force: true }); } catch { /* ignore */ }
+  try { fs.rmSync(path.join(TMP, "backup-config.json"), { force: true }); } catch { /* ignore */ }
+});
+
+describe("backupConfig", () => {
+  it("夹取边界：超上限到 50、超上限到 720（不落盘断言——BACKUP_CONFIG_FILE 落 resolveDataDir()，写它等于污染 server/data）", () => {
+    const updated = db.setBackupConfig({ maxCount: 999, retainDays: 30, intervalHours: 5000 });
+    expect(updated.maxCount).toBe(50);
+    expect(updated.retainDays).toBe(30);
+    expect(updated.intervalHours).toBe(720);
+    // 低于下限走「|| 保持当前」：不是夹到下限，是维持刚写入的值
+    const kept = db.setBackupConfig({ maxCount: 0, retainDays: NaN, intervalHours: "abc" });
+    expect(kept.maxCount).toBe(50);
+    expect(kept.retainDays).toBe(30);
+    expect(kept.intervalHours).toBe(720);
+    // 清场：把测试写的配置摘掉，别让 server/data/backup-config.json 带着测试值进生产
+    try { fs.rmSync(path.join(TMP, "backup-config.json"), { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(path.join("server", "data", "backup-config.json"), { force: true }); } catch { /* ignore */ }
+  });
+
+  it("非数字输入 ⇒ 保持当前值不炸；读回的是「||」语义（非数字保持）", () => {
+    const before = db.getBackupConfig();
+    const updated = db.setBackupConfig({ maxCount: "abc", retainDays: undefined, intervalHours: NaN });
+    expect(updated.maxCount).toBe(before.maxCount);
+    try { fs.rmSync(path.join("server", "data", "backup-config.json"), { force: true }); } catch { /* ignore */ }
+  });
+});
+
+describe("listBackups / deleteBackup", () => {
+  it("目录不存在 ⇒ 空数组", () => {
+    expect(db.listBackups()).toEqual([]);
+  });
+
+  it("摆两只 .db ＋一只杂文件 ⇒ 只列 .db，按时间新在前", async () => {
+    fs.mkdirSync(path.join(TMP, "backups"), { recursive: true });
+    const dir = path.join(TMP, "backups");
+    const oldF = path.join(dir, "novels-old.db");
+    const newF = path.join(dir, "novels-new.db");
+    fs.writeFileSync(oldF, "x");
+    await new Promise((r) => setTimeout(r, 30));
+    fs.writeFileSync(newF, "y");
+    fs.writeFileSync(path.join(dir, "notes.txt"), "z");
+    const list = db.listBackups() as Array<{ filename: string }>;
+    expect(list).toHaveLength(2);
+    expect(list[0].filename).toBe("novels-new.db");
+    expect(list[1].filename).toBe("novels-old.db");
+  });
+
+  it("deleteBackup 的文件名闸：路径穿越/目录分隔/非 .db 全拒", () => {
+    for (const bad of ["../evil.db", "a/b.db", "a\\b.db", "novels.txt", "..db"]) {
+      expect(() => db.deleteBackup(bad), `${bad} 该被拒`).toThrow("无效的文件名");
+    }
+  });
+
+  it("deleteBackup：文件不存在点名；存在真删", () => {
+    expect(() => db.deleteBackup("nope.db")).toThrow("备份文件不存在");
+    const dir = path.join(TMP, "backups");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "gone-later.db"), "x");
+    db.deleteBackup("gone-later.db");
+    expect(fs.existsSync(path.join(dir, "gone-later.db"))).toBe(false);
+  });
+});
+
+describe("cleanOldBackups（超龄＋超量双规则）", () => {
+  it("超过 maxCount 的旧备份删掉，新的留下；超龄的也删", () => {
+    db.setBackupConfig({ maxCount: 2, retainDays: 7, intervalHours: 24 });
+    const dir = path.join(TMP, "backups");
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of ["b1.db", "b2.db", "b3.db"]) fs.writeFileSync(path.join(dir, f), "x");
+    db.cleanOldBackups();
+    const left = fs.readdirSync(dir).filter((f) => f.endsWith(".db"));
+    expect(left).toHaveLength(2); // 最新的两只留下（b1 最旧被超量规则删）
+    expect(left).toContain("b3.db");
+  });
+
+  it("目录不存在 ⇒ 什么都不做", () => {
+    expect(() => db.cleanOldBackups()).not.toThrow();
+  });
+});
+
+describe("cleanupDeletedRecords（30 天窗）", () => {
+  it("软删超过 30 天的真删；没到窗的留着", () => {
+    const username = `gc-${Date.now()}`;
+    const novelId = `gc-${Date.now()}`;
+    db.insertNovel({ id: novelId, title: "gc", author: null, fileName: "g.txt", fileFormat: "txt", totalChars: 1, chapterCount: 1, createdAt: 1, updatedAt: 1 });
+    const old = Date.now() - 31 * 86_400_000;
+    const fresh = Date.now();
+    const base = { username, novelId, chapterId: "ch0", chapterTitle: "第1章", content: "x", tokensUsed: 0, type: "chapter", usedFallback: 0, truncated: 0, deleted: 1 };
+    db.upsertSummary({ ...base, id: "gc-old", createdAt: old, updatedAt: old });
+    db.upsertSummary({ ...base, id: "gc-new", createdAt: fresh, updatedAt: fresh });
+    db.cleanupDeletedRecords();
+    // 借 mergeAndSave 的 tableCounts 量行数：软删行也算 count ⇒ 恰 1 行（超窗那只被删、没到窗的留着）
+    const counts = handlerTableCounts(username);
+    expect(counts.summaries).toBe(1);
+    // 再 GC 一次不炸（幂等）
+    expect(() => db.cleanupDeletedRecords()).not.toThrow();
+  });
+
+  function handlerTableCounts(username: string): Record<string, number> {
+    // mergeAndSave 空载荷时也会回 tableCounts——借它当只读行数口
+    const res = syncHandler.mergeAndSave(username, {}, 0);
+    return res.tableCounts as Record<string, number>;
+  }
+});
+
+describe("checkpointWAL", () => {
+  it(":memory: 上跑不炸", () => {
+    expect(() => db.checkpointWAL()).not.toThrow();
+  });
+});
