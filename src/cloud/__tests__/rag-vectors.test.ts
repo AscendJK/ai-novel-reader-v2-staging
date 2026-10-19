@@ -167,7 +167,7 @@ describe("searchCloudVectors（RPC 形状）", () => {
     const { cfg, session } = await setupSignedIn();
     const gate = new AbortController();
     // mock 认 fetch 收到的那枚 signal（产品传的是 any() 合成信号）——它一断就 reject
-    const stuck = (_url: unknown, init?: { signal?: AbortSignal }) =>
+    const stuck = (_url: string, init?: RequestInit) =>
       new Promise<Response>((_, rej) => {
         init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")));
       });
@@ -179,7 +179,7 @@ describe("searchCloudVectors（RPC 形状）", () => {
 
   it("传了外部 signal 也不能丢 15s 超时闸（外部永不触发时超时照咬，第一遍审查黄条）", async () => {
     const { cfg, session } = await setupSignedIn();
-    const never = (_url: unknown, init?: { signal?: AbortSignal }) =>
+    const never = (_url: string, init?: RequestInit) =>
       new Promise<Response>((_, rej) => {
         init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")));
       });
