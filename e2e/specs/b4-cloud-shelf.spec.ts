@@ -149,10 +149,10 @@ test.describe("云端那一档默认不出现，且一条请求都不往外走",
 
     await page.getByRole("button", { name: "检查" }).click();
     await expect(page.getByText(/Invalid API key/)).toBeVisible();
-    // 钥匙不对时云端照样回话（401），所以第一行只能是"有回话"，不许顺嘴说钥匙能用
-    await expect(page.getByText(/云端有回话/)).toBeVisible();
-    await expect(page.getByText(/地址与钥匙能用/)).toHaveCount(0);
-    await expect(page.getByText(/读得到目录/)).toHaveCount(0);
+    // 钥匙不对时云端照样回话（401），所以第一行只能是"连接正常"，不许顺嘴说密钥能用
+    await expect(page.getByText(/云端连接正常/)).toBeVisible();
+    await expect(page.getByText(/地址与密钥能用/)).toHaveCount(0);
+    await expect(page.getByText(/能读到云端书库/)).toHaveCount(0);
     expect(cloud.restHits()).toHaveLength(1);
     await leaveSettings(page);
     await expect(cloudSection(page)).toHaveAttribute("data-cloud-state", "on-signed-out");
@@ -169,7 +169,7 @@ test.describe("云端那一档默认不出现，且一条请求都不往外走",
     await enableCloudFromUi(page, cloudBaseUrl(page), "钥匙里有中文");
 
     await page.getByRole("button", { name: "检查" }).click();
-    await expect(page.getByText(/浏览器发不出去的字符/).first()).toBeVisible();
+    await expect(page.getByText(/无法发送的字符/).first()).toBeVisible();
     await expect(page.getByText(/连不上云端/)).toHaveCount(0);
     expect(cloud.hits(), "这一格坏在输入框，请求根本不该出网").toHaveLength(0);
   });
@@ -290,15 +290,15 @@ test.describe("云端那张表还没建（真云实测形状）", () => {
     await enableCloudFromUi(page, cloudBaseUrl(page), cloud.cloud.key);
 
     await page.getByRole("button", { name: "检查" }).click();
-    await expect(page.getByText("✅ 云端有回话（地址能打通）")).toBeVisible();
-    await expect(page.getByText(/那张表还没建/).first()).toBeVisible();
+    await expect(page.getByText("✅ 云端连接正常")).toBeVisible();
+    await expect(page.getByText(/云端书库还没有初始化/).first()).toBeVisible();
     await expect(page.getByText("云端没有这个文件")).toHaveCount(0);
 
     // 书架那一段走的是另一条腿（`scanCloud`），同一格也得说准
     await loginThroughUi(page, CLOUD_ACCOUNT.email, CLOUD_ACCOUNT.password);
     await leaveSettings(page);
     await scanBtn(page).click();
-    await expect(page.locator("[data-cloud-error]")).toContainText("那张表还没建");
+    await expect(page.locator("[data-cloud-error]")).toContainText("云端书库还没有初始化");
     await expect(page.locator("[data-cloud-pull]")).toHaveCount(0);
     expect(cloud.objectHits(), "表都没有，不许白下去任何一对象").toHaveLength(0);
   });

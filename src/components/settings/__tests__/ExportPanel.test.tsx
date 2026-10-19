@@ -193,7 +193,7 @@ describe("导入备份：回执说什么、说完之后回到什么状态", () =
     ex.importFromJSON.mockResolvedValue({ ...base, ignoredSettings: 2 });
     await mount();
     pickFile();
-    await waitFor(() => expect(screen.getByText(/已忽略 2 条 API 配置（备份不携带钥匙，请重新填写）/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/已忽略 2 条 API 配置（备份不携带密钥，请重新填写）/)).toBeTruthy());
     cleanup();
     ex.importFromJSON.mockResolvedValue({ ...base, ignoredSettings: 0 });
     await mount();

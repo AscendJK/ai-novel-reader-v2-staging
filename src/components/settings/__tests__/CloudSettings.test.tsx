@@ -95,7 +95,7 @@ describe("地址与钥匙：只落本机，落的是规范化值", () => {
     await screen.findByText("已开启 · 未登录");
     fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: `${FAKE_URL}/` } });
     fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
-    fireEvent.click(screen.getByRole("button", { name: /保存地址与钥匙/ }));
+    fireEvent.click(screen.getByRole("button", { name: /保存地址与密钥/ }));
 
     await waitFor(() => expect(String(screen.getByLabelText("项目地址").getAttribute("value"))).toBe(FAKE_URL));
     const record = await sharedDB.settings.get("cloud-config:_anonymous");
@@ -227,7 +227,7 @@ describe("云端云端书库还没有初始化（真云实测形状，文档 §2
     await screen.findByText("已开启 · 未登录");
     fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
     fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
-    fireEvent.click(screen.getByRole("button", { name: "保存地址与钥匙" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存地址与密钥" }));
     // 保存是异步落库的：不等它落定就去点「检查」，面板会拿旧的（空的）地址去探——
     // 这一格单跑绿、整档红就是这个时序洞（坑 95 同族）
     await waitFor(async () => {

@@ -21,7 +21,7 @@ export async function gotoSettingsPage(page: Page, tab: SettingsTab): Promise<vo
 export const settings = (page: Page) => ({
   add: page.getByRole("button", { name: "添加 API" }),
   // `exact` 是被云端那块逼出来的：`getByRole(name)` 默认按**子串**匹配，设置屏现在多了
-  // 「保存地址与钥匙」那一枚，不加 exact 就是 strict mode violation（实测一次砸红 56 条）。
+  // 「保存地址与密钥」那一枚，不加 exact 就是 strict mode violation（实测一次砸红 56 条）。
   save: page.getByRole("button", { name: "保存", exact: true }),
   name: page.locator("#api-name"),
   key: page.locator("#api-key"),
@@ -106,7 +106,7 @@ export async function enableCloudFromUi(page: Page, base: string, key: string): 
   await expect(page.locator("#cloud-enabled")).toBeChecked();
   await page.locator("#cloud-baseurl").fill(base);
   await page.locator("#cloud-key").fill(key);
-  await page.getByRole("button", { name: "保存地址与钥匙" }).click();
+  await page.getByRole("button", { name: "保存地址与密钥" }).click();
 }
 
 /** 云端登录（地址与钥匙已经存过之后）。凭证由调用方给——这一层不认任何 fixture。 */

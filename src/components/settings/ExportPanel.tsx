@@ -31,7 +31,7 @@ export function ExportPanel() {
       const result = await importFromJSON(file);
       // 丢弃不许静默：用户会以为"恢复了却找不到自己的服务商"是这功能坏了
       const ignored = result.ignoredSettings > 0
-        ? `；已忽略 ${result.ignoredSettings} 条 API 配置（备份不携带钥匙，请重新填写）`
+        ? `；已忽略 ${result.ignoredSettings} 条 API 配置（备份不携带密钥，请重新填写）`
         : "";
       // 书已经进库了，设置没写进去（本机存储空间不足）——不能整趟说"导入失败"，但也不能装作没发生
       const failed = result.failedSettings > 0

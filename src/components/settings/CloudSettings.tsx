@@ -49,7 +49,7 @@ function errorText(kind: CloudErrorKind | undefined): string {
 function cloudFixHint(kind: CloudErrorKind | undefined): string | null {
   switch (kind) {
     case "key_bad":
-      return "多半是「项目地址」与「Publishable Key」不是同一个云项目，或者地址抄错了一位：到云控制台 Settings → API 里各复制一次，点「保存地址与钥匙」，再重新登录一次。";
+      return "多半是「项目地址」与「Publishable Key」不是同一个云项目，或者地址抄错了一位：到云控制台 Settings → API 里各复制一次，点「保存地址与密钥」，再重新登录一次。";
     case "not_signed_in":
       return "登录已过期或这台设备还没登录：点右边「退出云端」→ 填云端邮箱与密码 → 点「登录云端」。";
     case "offline":
@@ -202,7 +202,7 @@ export function CloudSettings() {
         </CardTitle>
         <CardDescription>
           云端是可选的第三份副本：不开、不登录，本地阅读与后端书库一点都不受影响。
-          这里的地址与钥匙只由你自己填，只保存在这台浏览器的本地存储里，永不同步到后端。
+          这里的地址与密钥只由你自己填，只保存在这台浏览器的本地存储里，永不同步到后端。
           书是全用户共用的：同一云项目里别人传的书你也能取回来看；你的笔记、摘要、图谱、进度是各自独立的，别人看不见。
         </CardDescription>
       </CardHeader>
@@ -235,7 +235,7 @@ export function CloudSettings() {
         </div>
         <Button variant="outline" size="sm" onClick={() => void handleSave()}
           disabled={phase === "off" || busy === "save"}>
-          {busy === "save" ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : null} 保存地址与钥匙
+          {busy === "save" ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : null} 保存地址与密钥
         </Button>
 
         {phase !== "off" && phase !== "loading" && !hasSession && (

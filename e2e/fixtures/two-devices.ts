@@ -113,7 +113,7 @@ export async function connectCloud(d: Device): Promise<void> {
   await expect(d.page.locator("#cloud-enabled")).toBeChecked();
   await d.page.locator("#cloud-baseurl").fill(cloudBaseUrl(d.page));
   await d.page.locator("#cloud-key").fill(d.cloud.cloud.key);
-  await d.page.getByRole("button", { name: "保存地址与钥匙" }).click();
+  await d.page.getByRole("button", { name: "保存地址与密钥" }).click();
   await d.page.locator("#cloud-email").fill(CLOUD_ACCOUNT.email);
   await d.page.locator("#cloud-password").fill(CLOUD_ACCOUNT.password);
   await d.page.getByRole("button", { name: "登录云端" }).click();
