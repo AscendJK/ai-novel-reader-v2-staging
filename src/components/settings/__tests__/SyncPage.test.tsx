@@ -81,29 +81,29 @@ describe("两条腿那一格（后端 ／ 云）", () => {
     expect(useUIStore.getState().offlineMode).toBe(false);
   });
 
-  it("后端停了、云还开着 ⇒ **当场**写一句点名云端的话 ＋ 那颗「连云端一起停」在", () => {
+  it("后端停了、云还开着 ⇒ **当场**写一句点名云端的话 ＋ 那颗「云端也一起停」在", () => {
     useUIStore.setState({ offlineMode: true });
     setCloudReady();
     render(<SyncPage />);
     const hint = document.querySelector("[data-legs-hint]");
     expect(hint, "暂停之后要有那一句实话（把原来埋在 confirm 墙中间的那半句搬到明面上）").toBeTruthy();
     expect(hint?.textContent).toContain("云端");
-    expect(screen.getByRole("button", { name: "连云端一起停" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "云端也一起停" })).toBeTruthy();
   });
 
-  it("对照臂：云压根没开 ⇒ 不出现「连云端一起停」（没东西可停）", () => {
+  it("对照臂：云压根没开 ⇒ 不出现「云端也一起停」（没东西可停）", () => {
     useUIStore.setState({ offlineMode: true });
     useCloudStatusStore.setState({ gate: "off", leg: "unknown", reason: null, lastOkAt: null, pending: 0, failStreak: 0 } as never);
     render(<SyncPage />);
     expect(document.querySelector("[data-legs-hint]")).toBeNull();
-    expect(screen.queryByRole("button", { name: "连云端一起停" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "云端也一起停" })).toBeNull();
   });
 
-  it("「连云端一起停」＝把云那个总开关关掉（地址与钥匙留着）", async () => {
+  it("「连云端也停」＝把云那个总开关关掉（地址与钥匙留着）", async () => {
     useUIStore.setState({ offlineMode: true });
     setCloudReady();
     render(<SyncPage />);
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "连云端一起停" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "云端也一起停" })); });
     expect(mockSaveCloudConfig).toHaveBeenCalledWith({ enabled: false });
   });
 
@@ -111,7 +111,7 @@ describe("两条腿那一格（后端 ／ 云）", () => {
     useCloudStatusStore.setState({ gate: "ready", leg: "degraded", reason: "key_bad", lastOkAt: null, pending: 0, failStreak: 2 } as never);
     render(<SyncPage />);
     expect(document.querySelector("[data-cloud-leg]")?.textContent).toContain("故障");
-    expect(document.querySelector("[data-cloud-leg-detail]")?.textContent).toContain("地址或 key 不对");
+    expect(document.querySelector("[data-cloud-leg-detail]")?.textContent).toContain("地址或密钥不对");
   });
 
   /**

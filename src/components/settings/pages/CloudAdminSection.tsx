@@ -70,7 +70,7 @@ export function CloudAdminSection({ cloudCfg, enabled }: { cloudCfg: CloudConfig
       if (!live.ok) { setError(CLOUD_ERROR_TEXT[live.kind]); return; }
       const { objectDeleted, rowDeleted, vectorsDeleted } = await adminDeleteCloudBook(cloudCfg, live.session, row);
       if (rowDeleted === 0) {
-        setError("没删动：云端没有接受这次删除（行数 0）。多半是这把会话不是管理员，或云端策略没配 admin 分支。");
+        setError("没删动：云端没有接受这次删除（行数 0）。多半是这个账号不是管理员，或云端权限还没配置管理员分支。");
       } else if (!objectDeleted) {
         setNotice(`《${row.title}》目录行已删，但桶里那份原文删除失败（它成了孤儿，可以在云控制台手动清）。`);
       } else if (vectorsDeleted === -1) {
@@ -94,22 +94,22 @@ export function CloudAdminSection({ cloudCfg, enabled }: { cloudCfg: CloudConfig
           云端管理（管理员）
         </CardTitle>
         <CardDescription>
-          这一朵云上所有用户共享的书与各账号的数据格。删除共享书＝把原文与目录从池子里拿走；各用户的笔记/摘要/图谱只有那个人自己看得见。
+          这一云项目上所有用户共享的书与各账号的数据。删除共享书＝把原文与目录从共享书库中移除；各用户的笔记/摘要/图谱只有那个人自己看得见。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="text-sm" data-testid="admin-inventory">
-          <p className="font-medium">数据格盘点（按账号）</p>
+          <p className="font-medium">用户数据统计（按账号）</p>
           <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
             {dataByOwner.map((o) => (
-              <li key={o.ownerId} data-testid="owner-row">账号 <code>{shortOwner(o.ownerId)}</code>：{o.rows} 格</li>
+              <li key={o.ownerId} data-testid="owner-row">账号 <code>{shortOwner(o.ownerId)}</code>：{o.rows} 条记录</li>
             ))}
-            {dataByOwner.length === 0 && <li>还没有任何数据格。</li>}
+            {dataByOwner.length === 0 && <li>还没有任何用户数据。</li>}
           </ul>
         </div>
 
         <div className="text-sm" data-testid="admin-books">
-          <p className="font-medium">共享书池（{books.length} 本）</p>
+          <p className="font-medium">共享书库（{books.length} 本）</p>
           <ul className="mt-1 space-y-1">
             {books.map((b) => (
               <li key={b.content_hash} className="flex items-center justify-between gap-2" data-testid="admin-book-row">
@@ -121,7 +121,7 @@ export function CloudAdminSection({ cloudCfg, enabled }: { cloudCfg: CloudConfig
                 </Button>
               </li>
             ))}
-            {books.length === 0 && <li className="text-xs text-muted-foreground">池子里没有书。</li>}
+            {books.length === 0 && <li className="text-xs text-muted-foreground">书库里还没有书。</li>}
           </ul>
         </div>
 

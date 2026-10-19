@@ -459,7 +459,7 @@ describe("读腿落到现有导入链（§19-D-5）", () => {
     // 措辞在第二轮审查后收窄过：原来这一句把"没解析出正文"与"它按指纹认出已在架上了"
     // 并成一句带括号的红字，于是"另一台刚取回过"那一形被说成了失败（见下面那一臂）。
     // 现在这一句只担"解析失败"这一种原因——按指纹跳过那一形走 `[data-cloud-notice]`。
-    await screen.findByText(/这本没进书架：这台没能把正文解析出来/);
+    await screen.findByText(/没有加入书架：文件内容解析失败/);
     expect(screen.queryByText(/已从云端导入/)).toBeNull();
   });
 });
@@ -712,7 +712,7 @@ describe("『取回』只是一只读手：一个字都不往云上写（㊁）"
     parser.parseFile.mockResolvedValue(null);
     fireEvent.click(container.querySelector('[data-cloud-pull="h1"]') as HTMLButtonElement);
 
-    await screen.findByText(/这本没进书架/);
+    await screen.findByText(/没有加入书架/);
     expect(deletes()).toHaveLength(0);
     expect(mine().filter((r) => r.key === "h1")).toHaveLength(CLOUD_SHELF_KINDS.length);
   });
@@ -762,7 +762,7 @@ describe("『取回』只是一只读手：一个字都不往云上写（㊁）"
  * ②云开关关着 ⇒ 假云一条 rest 都没收到，而且账上**不带指纹**——这台此刻没资格替整个账号摘格；
  * ③开着云但那本没指纹（旧版那一扇门导的）⇒ 摘格那一发压根不打（不许拿 `novelId` 之外的东西猜一枚 key），
  *   本机删除照旧完成；
- * ④那一发红 ⇒ 那句"没摘掉……下次同步这台会再说一遍"必须在屏幕上，**而且不许反过来撤销本机那一下硬删**。
+ * ④那一发红 ⇒ 那句"没有清除……下次同步这台会再说一遍"必须在屏幕上，**而且不许反过来撤销本机那一下硬删**。
  */
 describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那一枚指纹摘那五格", () => {
   const H = "c".repeat(64);
@@ -811,7 +811,7 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
     expect(fake.dataRows().some((r) => r.key === "别的书"), "只点这一本，不许把另一本带走").toBe(true);
     expect(deletes().every((c) => c.path.includes("/rest/v1/cloud_data"))).toBe(true);
     expect(deletes().every((c) => c.hasSession)).toBe(true);
-    await waitFor(() => expect(noticeOf(container)).toContain("摘掉 5 格"));
+    await waitFor(() => expect(noticeOf(container)).toContain("已一并清除 5 条"));
   });
 
   it("云开关关着 ⇒ 假云一条 rest 都没收到，账上那一行**不带指纹**（这台此刻没资格替账号摘格）", async () => {
@@ -844,7 +844,7 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
     // #363 审查（E）：确认弹窗承诺过「云上它名下的那五样当场摘掉」，而这一本摘不了 ⇒ 不许静默，
     // 得当场说一句实话（旧形状断言的是 `toBe("")`，等于把"什么都不说"钉成了正确行为）
     expect(noticeOf(container), "摘不了就要说一句实话，不许一个字都不说").not.toBe("");
-    expect(noticeOf(container)).toContain("指纹");
+    expect(noticeOf(container)).toContain("内容标记");
   });
 
   it("云端回 2xx 却一格没交回 ⇒ 账上那半句不许划（#363 审查：那句承诺的重试不许成为空话）", async () => {
@@ -857,19 +857,19 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
     await waitFor(() => expect(deletes()).toHaveLength(CLOUD_SHELF_KINDS.length));
 
     expect(markCloudDelivered, "没落地＝没说完，不许划账（划了那句「下次同步再说一遍」就永远不来）").not.toHaveBeenCalled();
-    await waitFor(() => expect(noticeOf(container)).toContain("没摘掉"));
+    await waitFor(() => expect(noticeOf(container)).toContain("没有清除"));
     expect(noticeOf(container)).toContain("下次同步");
     expect(fake.dataRows(), "云上那五格还在——所以才不能划账").toHaveLength(CLOUD_SHELF_KINDS.length);
   });
 
-  it("云上那一发红 ⇒「没摘掉……下次同步这台会再说一遍」必须写在屏幕上，而不许撤销本机那一下硬删", async () => {
+  it("云上那一发红 ⇒「没有清除……下次同步这台会再说一遍」必须写在屏幕上，而不许撤销本机那一下硬删", async () => {
     for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: H, json: { items: [] } });
     const container = await shelfWithBook({ enabled: true, hash: H });
     vi.spyOn(window, "confirm").mockReturnValue(true);
     fake.setOptions({ dataWriteForbidden: true });
 
     fireEvent.click(screen.getByTitle("删除此书"));
-    await waitFor(() => expect(noticeOf(container)).toContain("没摘掉"));
+    await waitFor(() => expect(noticeOf(container)).toContain("没有清除"));
 
     expect(deleteNovel, "云上没连上不许把删除本身撤销（这一格踩过：删除点了没反应比留下一格更糟）").toHaveBeenCalledWith("local-1");
     expect(markCloudDelivered, "没送达就不许划账").not.toHaveBeenCalled();
@@ -977,10 +977,10 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     const c = await shelf();
     const list = c.querySelector("[data-hash-nohash-list]");
     expect(list, "有一本没指纹时那一栏必须出现").toBeTruthy();
-    expect(list?.textContent).toContain("没有指纹");
+    expect(list?.textContent).toContain("缺少识别标记");
     // 文案与云解耦（第五轮块 1）：这句说的是"指纹是什么、为什么要你指认"，不再写"它们的阅读进度上不了云"
     // ——那句在云关着时读不通，正是这一块要解开的结（云中立的那一半在设置页那只工具上判）
-    expect(list?.textContent).toContain("重新指认");
+    expect(list?.textContent).toContain("选择一次原文件");
     expect(list?.textContent).not.toContain("上不了云");
     expect(line(c, NOHASH)?.textContent).toContain("没指纹那本");
     expect(pick(c, NOHASH), "每一本都得有一只自己的手（不许只做一句总述）").toBeTruthy();
@@ -1034,7 +1034,7 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     expect(json.chapterIndex).toBe(2);
     expect(json, "章 id 与本机 novelId 都是导入那一刻现造的 UUID，压根不许上云").not.toHaveProperty("chapterId");
     expect(json).not.toHaveProperty("novelId");
-    expect(noticeOf(c)).toContain("已上云");
+    expect(noticeOf(c)).toContain("已同步到云端");
     // 第五轮块 3：指认顺手把**原文那份字节**也送上云。它落在 `cloud_books` 那一行与桶里那只对象上，
     // **不在** `cloud_data` 上——所以上面"恰好一发"那一句数不到它，两处各判一次（这里判真发出去了）
     await waitFor(() => expect(objectCalls().length, "原文那一发要真打出去").toBeGreaterThan(0));
@@ -1053,7 +1053,7 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
     pickFile(c, "别的另一本.txt", PICK_BODY);
 
-    await waitFor(() => expect(noticeOf(c)).toContain("一个字都没改"));
+    await waitFor(() => expect(noticeOf(c)).toContain("没有做任何更改"));
     expect(asked, "名字对不上必须问一次——按错字节落指纹回不来").toHaveBeenCalledTimes(1);
     expect(String(asked.mock.calls[0][0])).toContain("文件名");
     expect(vi.mocked(setNovelContentHash)).not.toHaveBeenCalled();
@@ -1087,7 +1087,7 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     // 回执是这一串的**最后一格**（前面还有后端那一发与云端那几发），要等它出
     // ——等"指纹落本机"那一步只说明链条开头跑完了（这一条与下一条原先都是查得太急，全量跑时偶发红）
     await waitFor(() => expect(noticeOf(c)).toContain("没登录"));
-    expect(noticeOf(c)).not.toContain("已上云");
+    expect(noticeOf(c)).not.toContain("已同步到云端");
   });
 
   it("这本在这台还没有阅读进度 → 说实话「还没有阅读进度可送」，并且一发都不许出去", async () => {
@@ -1098,7 +1098,7 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
 
     await waitFor(() => expect(hashStore.get(NOHASH)?.contentHash).toBe(PICK_HASH));
     await waitFor(() => expect(noticeOf(c)).toContain("还没有阅读进度"));
-    expect(noticeOf(c)).not.toContain("已上云");
+    expect(noticeOf(c)).not.toContain("已同步到云端");
     expect(dataWrites()).toHaveLength(0);
   });
 
@@ -1109,8 +1109,8 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
     pickFile(c, PICK_NAME, PICK_BODY);
 
-    await waitFor(() => expect(noticeOf(c)).toContain("没落住"));
-    expect(noticeOf(c)).not.toContain("已上云");
+    await waitFor(() => expect(noticeOf(c)).toContain("没能完成识别"));
+    expect(noticeOf(c)).not.toContain("已同步到云端");
     expect(dataWrites()).toHaveLength(0);
     expect(line(c, NOHASH), "没落住就还得留在名单上").toBeTruthy();
   });
@@ -1134,7 +1134,7 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
     pickFile(c, PICK_NAME, PICK_BODY);
 
-    await waitFor(() => expect(noticeOf(c)).toContain("指纹已补上"));
+    await waitFor(() => expect(noticeOf(c)).toContain("已重新识别完成"));
     await waitFor(() => expect(catalogueLists().length, "云上刚多了一份原文 ⇒ 目录该重列一发").toBe(listOnce + 1));
     expect(vi.mocked(loadAllNovelMeta).mock.calls.length, "本机那一份也要重读一次").toBeGreaterThan(shelfReads);
   });
@@ -1147,7 +1147,7 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     fireEvent.click(pick(c, NOHASH) as HTMLButtonElement);
     pickFile(c, PICK_NAME, PICK_BODY);
 
-    await waitFor(() => expect(noticeOf(c)).toContain("指纹已补上"));
+    await waitFor(() => expect(noticeOf(c)).toContain("已重新识别完成"));
     expect(catalogueLists(), "没读过就不许列：替用户按那颗按钮＝凭空打一发公网").toHaveLength(0);
   });
 });

@@ -584,8 +584,8 @@ describe("判据 C6｜先核章名，对不上再按章名唯一命中（口径�
     ]);
     const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
     const text = cellPullText("notes", s);
-    expect(text).toContain("1 条按那一章的名字挪到了这台的对应章");
-    expect(text).toContain("1 条这台对不上（挂成没有章的一条，在「全部笔记」里能读到）");
+    expect(text).toContain("1 条按章节标题对到了这台的对应章节");
+    expect(text).toContain("1 条没有匹配到章节（在「全部笔记」里能读到）");
   });
 
   it("悬空那一条：笔记说的是「全部笔记」、摘要说的是「全书分析」——两类出口不同，不许共用一句", async () => {

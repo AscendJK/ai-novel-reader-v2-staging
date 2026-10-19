@@ -347,16 +347,16 @@ export function progressPullText(summary: ProgressPullSummary): string {
 export function progressPushText(title: string, o: ProgressPushOutcome): string {
   switch (o.status) {
     case "pushed":
-      return `《${title}》的指纹已补上，进度已上云`;
+      return `《${title}》已重新识别完成，阅读进度已同步到云端`;
     case "unchanged":
-      return `《${title}》的指纹已补上（云上那一格已经是最新的，这次没白打第二发）`;
+      return `《${title}》已重新识别完成（云端已经是最新的）`;
     case "skipped":
-      if (o.why === "off") return `《${title}》的指纹已补上，但云端开关是关的，进度没送`;
-      if (o.why === "signed_out") return `《${title}》的指纹已补上，但云端还没登录，进度这一发没出去`;
-      if (o.why === "no_position") return `《${title}》的指纹已补上，但这本在这台还没有阅读进度可送`;
+      if (o.why === "off") return `《${title}》已重新识别完成，但云端书库开关是关的，进度没有同步`;
+      if (o.why === "signed_out") return `《${title}》已重新识别完成，但云端还没登录，进度没有同步`;
+      if (o.why === "no_position") return `《${title}》已重新识别完成，这本书在这台设备上还没有阅读进度`;
       // 刚写完指纹却还说没指纹＝那一行压根没落住（这台机器里找不到那一本），不能说补上了
-      return `《${title}》的指纹没落住：这台机器还是没认出它（刷新书架再看一次）`;
+      return `《${title}》没能完成重新识别：这台设备还是没能认出它（刷新书架再试一次）`;
     case "failed":
-      return `《${title}》的指纹已补上，但进度没送上去：${CLOUD_ERROR_TEXT[o.reason] ?? "云端回了一个没认出来的错"}`;
+      return `《${title}》已重新识别完成，但进度同步失败：${CLOUD_ERROR_TEXT[o.reason] ?? "云端回了一个没认出来的错"}`;
   }
 }

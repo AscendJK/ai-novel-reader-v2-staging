@@ -193,7 +193,7 @@ export async function retreatCloudBook(
 export function retreatCloudBookText(s: CloudRetreatSummary): string {
   const parts = CLOUD_SHELF_KINDS.filter((k) => s.byKind[k] > 0).map((k) => `${CLOUD_SHELF_KIND_LABEL[k]} ${s.byKind[k]}`);
   const held = s.asked - s.dropped;
-  const retry = "，下次同步这台会再说一遍";
+  const retry = "，下次同步时会自动重试";
   if (s.status === "failed") {
     // 原因那段用「，原因：」接，**不再套一层外层括号**——`offline` 那句文案自带括号
     // （`连不上云端（网络或地址不通）`），先前后会读成 `（连不上云端（网络或地址不通））`，两层叠着（真云 31 跑读到）
@@ -202,13 +202,13 @@ export function retreatCloudBookText(s: CloudRetreatSummary): string {
       .filter((k) => s.askedByKind[k] > s.byKind[k])
       .map((k) => ({ kind: k, n: s.askedByKind[k] - s.byKind[k] }));
     const missingTotal = missing.reduce((sum, m) => sum + m.n, 0);
-    if (missing.length === 0) return `云上这一本名下那些格没摘掉${why}${retry}`;
-    const tally = `${missing.map((m) => `${CLOUD_SHELF_KIND_LABEL[m.kind]} ${m.n}`).join("／")}${s.dropped > 0 ? `，另有 ${s.dropped} 格已摘掉` : ""}`;
-    return `云上这一本名下那 ${missingTotal} 格没摘掉（${tally}）${why}${retry}`;
+    if (missing.length === 0) return `这本书在云端的数据没有清除${why}${retry}`;
+    const tally = `${missing.map((m) => `${CLOUD_SHELF_KIND_LABEL[m.kind]} ${m.n}`).join("／")}${s.dropped > 0 ? `，另有 ${s.dropped} 条已清除` : ""}`;
+    return `这本书在云端还有 ${missingTotal} 条数据没有清除（${tally}）${why}${retry}`;
   }
   if (s.asked === 0) return "";
-  if (s.dropped === 0) return `云上这一本名下那 ${s.asked} 格没摘掉（云端回了成功却一格都没交回来，那一发可能压根没成）${retry}`;
-  return `云上这一本名下那些格一并摘掉 ${s.dropped} 格（${parts.join("／")}${held > 0 ? `，另有 ${held} 格云端没交回来${retry}` : ""}）`;
+  if (s.dropped === 0) return `这本书在云端还有 ${s.asked} 条数据没有清除（云端回了成功却没有删除任何记录，这次操作可能没有生效）${retry}`;
+  return `这本书在云端的数据已一并清除 ${s.dropped} 条（${parts.join("／")}${held > 0 ? `，另有 ${held} 条云端没有确认${retry}` : ""}）`;
 }
 
 /**

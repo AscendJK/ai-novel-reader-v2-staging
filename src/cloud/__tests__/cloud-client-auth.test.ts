@@ -387,7 +387,7 @@ describe("云端那张表还没建（真云实测的 404 PGRST205，见文档 §
     expect(err).toBeInstanceOf(CloudError);
     expect((err as CloudError).kind).toBe("table_missing");
     expect((err as CloudError).message).not.toContain("文件");
-    expect((err as CloudError).message).toContain("表");
+    expect((err as CloudError).message).toContain("云端书库还没有初始化");
   });
 
   it("「检查」那一格：第一行仍要说「有回话」（云端答了 404，不是没答）", async () => {

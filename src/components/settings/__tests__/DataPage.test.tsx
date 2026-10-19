@@ -1,5 +1,5 @@
 /**
- * `DataPage` 那块「补齐旧书的指纹」的契约（第五轮块 1；2026-10-16 拆页时从
+ * `DataPage` 那块「为旧书补充识别标记」的契约（第五轮块 1；2026-10-16 拆页时从
  * `ApiSettings.test.tsx` 平移过来）。只判**这一页有没有把它挂上、把哪份列表交给它**——
  * 那只手自己的行为（云关也能补、五格各发、原文上云）在 `HashBackfill.test.tsx` 里判。
  * 挂载与内容分开判，红了才分得清是"没挂上"还是"挂上了但坏了"。
@@ -59,7 +59,7 @@ describe("本机数据页的三块", () => {
   it("书架上有没指纹的书 ⇒ 那一块出现，并把本机那份列表交给它", async () => {
     vi.mocked(loadAllNovelMeta).mockResolvedValue([shelfBook({})]);
     render(<DataPage />);
-    expect(await screen.findByText("补齐旧书的指纹")).toBeInTheDocument();
+    expect(await screen.findByText("为旧书补充识别标记")).toBeInTheDocument();
     expect(m.hashbackfill, "挂的必须是真组件（这一页少了整功能是坏的形状）").toBe(1);
     // 交过去的正是本机那份列表（两处各读一次就会漂，所以列表由这一页读、组件只收）
     await screen.findByText("1");
@@ -71,7 +71,7 @@ describe("本机数据页的三块", () => {
     // 先把异步那一步等落定，再断言"不在"——拿首帧当"没有"是空判（坑：判界面说没说先等任务落定）
     await waitFor(() => expect(vi.mocked(loadAllNovelMeta)).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 0));
-    expect(screen.queryByText("补齐旧书的指纹")).toBeNull();
+    expect(screen.queryByText("为旧书补充识别标记")).toBeNull();
     expect(m.hashbackfill).toBe(0);
   });
 
@@ -82,6 +82,6 @@ describe("本机数据页的三块", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(m.storage).toBe(1);
     expect(m.exportPanel).toBe(1);
-    expect(screen.queryByText("补齐旧书的指纹")).toBeNull();
+    expect(screen.queryByText("为旧书补充识别标记")).toBeNull();
   });
 });

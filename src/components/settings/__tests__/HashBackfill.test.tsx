@@ -195,7 +195,7 @@ describe("块 1：入口与云无关（云关着也点得动、指纹照样落�
     const list = container.querySelector("[data-hash-nohash-list]");
     expect(list, "云关着也必须看见这一栏——这正是这一块要解开的那个结").toBeTruthy();
     // 文案要云中立：云关着时读「它们的阅读进度上不了云」读不通
-    expect(list?.textContent).toContain("没有指纹");
+    expect(list?.textContent).toContain("缺少识别标记");
     expect(list?.textContent).not.toContain("上不了云");
 
     fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
@@ -210,7 +210,7 @@ describe("块 1：入口与云无关（云关着也点得动、指纹照样落�
     expect(fake.calls.filter((c) => c.path.includes("/rest/v1/"))).toHaveLength(0);
     expect(objectWrites()).toHaveLength(0);
     // 回执不许拿云端那几句来凑（这一格他读的是"我不用云"的场景）
-    await waitFor(() => expect(noticeOf(container)).toContain("指纹已补上"));
+    await waitFor(() => expect(noticeOf(container)).toContain("已重新识别完成"));
     expect(noticeOf(container)).not.toContain("云端开关");
     expect(noticeOf(container)).not.toContain("上云");
   });
@@ -224,8 +224,8 @@ describe("块 1：入口与云无关（云关着也点得动、指纹照样落�
     fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
     pickFile(container);
 
-    await waitFor(() => expect(noticeOf(container)).toContain("后端"));
-    expect(noticeOf(container)).toContain("没改写");
+    await waitFor(() => expect(noticeOf(container)).toContain("服务器上已经有这本书的识别标记"));
+    expect(noticeOf(container)).toContain("没有改动");
     expect(hashStore.get(NOHASH)?.contentHash, "本机那一格照旧落住").toBe(PICK_HASH);
   });
 });
@@ -248,12 +248,12 @@ describe("A5：后端那一格补不上时，回执如实说、本机那格不�
     fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
     pickFile(container);
 
-    await waitFor(() => expect(noticeOf(container)).toContain("后端那一格没补上"));
+    await waitFor(() => expect(noticeOf(container)).toContain("服务器上的记录没能更新"));
     expect(noticeOf(container), "要把后端回的那个码念出来，不然'没补上'分不清是没权限、404 还是后端不在").toContain("HTTP 500");
-    expect(noticeOf(container), "承诺那半句（它的落点在同步那趟的补腿，另有 4 条判据钉着）").toContain("下次同步会自己再补一次");
+    expect(noticeOf(container), "承诺那半句（它的落点在同步那趟的补腿，另有 4 条判据钉着）").toContain("下次同步时会自动再试一次");
     expect(hashStore.get(NOHASH)?.contentHash, "后端那一红不许连累本机那一格").toBe(PICK_HASH);
     expect(onAttached, "本机真落住了，照常通知调用方").toHaveBeenCalledWith(NOHASH, PICK_HASH);
-    expect(noticeOf(container), "本机那半句照说").toContain("指纹已补上");
+    expect(noticeOf(container), "本机那半句照说").toContain("已重新识别完成");
   });
 
   it("连不上后端（那一发直接抛）⇒ 同一句如实回执、点名原话，本机那枚照落", async () => {
@@ -263,9 +263,9 @@ describe("A5：后端那一格补不上时，回执如实说、本机那格不�
     fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
     pickFile(container);
 
-    await waitFor(() => expect(noticeOf(container)).toContain("后端那一格没补上"));
+    await waitFor(() => expect(noticeOf(container)).toContain("服务器上的记录没能更新"));
     expect(noticeOf(container), "抛的那只错的原话要带出来，别只说'失败了'").toContain("Failed to fetch");
-    expect(noticeOf(container)).toContain("下次同步会自己再补一次");
+    expect(noticeOf(container)).toContain("下次同步时会自动再试一次");
     expect(hashStore.get(NOHASH)?.contentHash).toBe(PICK_HASH);
   });
 
@@ -276,14 +276,14 @@ describe("A5：后端那一格补不上时，回执如实说、本机那格不�
     fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
     pickFile(container);
 
-    await waitFor(() => expect(noticeOf(container)).toContain("指纹已补上"));
-    expect(noticeOf(container), "后端明明收下了还说没补上＝把成功说成失败").not.toContain("没补上");
+    await waitFor(() => expect(noticeOf(container)).toContain("已重新识别完成"));
+    expect(noticeOf(container), "后端明明收下了还说没补上＝把成功说成失败").not.toContain("没能更新");
   });
 
   /**
    * A5 的第二形（2026-10-16 制作人在自己那台真机上撞到的就是这一形）：后端回 **401**。
    * 那是"这一发没登录"——会话过期，或者这台压根还没连上后端那条腿；**不是"这一格写坏了"**。
-   * 旧文案只写「下次同步会自己再补一次」，在没有会话之前是句空话，读起来像"马上就补"：
+   * 旧文案只写「下次同步时会自动再试一次」，在没有会话之前是句空话，读起来像"马上就补"：
    * 这句必须把前提（先把后端那条腿连上）说出来。
    */
   it("后端回 401／403 ⇒ 回执把前提说出来（「先把后端那条腿连上」），不再只说'下次同步'", async () => {
@@ -294,8 +294,8 @@ describe("A5：后端那一格补不上时，回执如实说、本机那格不�
     pickFile(container);
 
     await waitFor(() => expect(noticeOf(container)).toContain("HTTP 401"));
-    expect(noticeOf(container), "401 是'这一发没登录'，要把这句说出来——不然读的人会去查别处").toContain("没登录");
-    expect(noticeOf(container), "承诺仍在，但带上了前提").toContain("同步那一趟会自己再补一次");
+    expect(noticeOf(container), "401 是'这一发没登录'，要把这句说出来——不然读的人会去查别处").toContain("当前未登录");
+    expect(noticeOf(container), "承诺仍在，但带上了前提").toContain("同步时会自动再试一次");
     expect(hashStore.get(NOHASH)?.contentHash, "401 同样不许连累本机那一格").toBe(PICK_HASH);
   });
 });
@@ -315,7 +315,7 @@ describe("指认做成之后才叫那一声（onDone）", () => {
     fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
     pickFile(container);
 
-    await waitFor(() => expect(noticeOf(container)).toContain("指纹已补上"));
+    await waitFor(() => expect(noticeOf(container)).toContain("已重新识别完成"));
     expect(onDone, "做成一次都不叫＝用户还得自己刷页面").toHaveBeenCalledTimes(1);
     expect(onDone.mock.invocationCallOrder[0], "那一叫要排在'本机落住'之后")
       .toBeGreaterThan(vi.mocked(setNovelContentHash).mock.invocationCallOrder[0]);
@@ -329,7 +329,7 @@ describe("指认做成之后才叫那一声（onDone）", () => {
     fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
     pickFile(container);
 
-    await waitFor(() => expect(noticeOf(container)).toContain("没落住"));
+    await waitFor(() => expect(noticeOf(container)).toContain("没能完成识别"));
     await new Promise((r) => setTimeout(r, 0));
     expect(onDone, "一个字都没落住还叫一声重读＝让调用方白读一遍").not.toHaveBeenCalled();
   });
@@ -381,7 +381,7 @@ describe("便宜件＋块 3：云开着时那五格与原文一起走", () => {
     // 写那一发的 `kind` 在正文里（查询串只有 GET 才有 `kind=eq.`），所以读假云那张表更硬：
     // 它同时说明"发出去了"与"落住了"（坑 86／87）。
     expect(fake.dataRows().map((r) => r.kind).sort()).toEqual(["graphs", "maps", "notes", "progress", "summaries"]);
-    expect(noticeOf(container)).toContain("指纹已补上");
+    expect(noticeOf(container)).toContain("已重新识别完成");
   });
 
   it("对照臂：本机那四格空着 ⇒ 只有进度那一发（空的几格不许拿「没有」去抹掉云上那一格）", async () => {
@@ -455,8 +455,8 @@ describe("H7 云那半：云上缺这一份 ⇒ 再指认一次把原文补回�
     const stored = fake.storedObjectBytes(`novels/${PICK_HASH}.txt`);
     // 逐字节比（两个 Uint8Array 不同源，`toEqual` 会因构造器不同而假红）：比数组内容
     expect(Array.from(stored ?? []), "桶里那只对象得是用户选的那份字节").toEqual(Array.from(new TextEncoder().encode(PICK_BODY)));
-    expect(noticeOf(container)).toContain("云上缺的那一份");
-    expect(noticeOf(container), "这一支不是'补指纹'（它本来就有）").not.toContain("指纹已补上");
+    expect(noticeOf(container)).toContain("云端缺少的那一份");
+    expect(noticeOf(container), "这一支不是'补指纹'（它本来就有）").not.toContain("已重新识别完成");
   });
 
   it("指纹不一致 ⇒ **一个字节都不发**，回执点名'是另一本书'（不许拿别人的字节挂在这本名下）", async () => {

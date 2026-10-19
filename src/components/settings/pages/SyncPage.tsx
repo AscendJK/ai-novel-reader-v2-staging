@@ -29,14 +29,14 @@ export function SyncPage() {
       : cloudStatus.leg === "degraded" ? "故障"
         : cloudStatus.leg === "online" ? "在线" : "待命";
   const cloudDetail = cloudStatus.gate === "off"
-    ? "云端书库这个开关没开：那五格只在本机。要开就到上面那块打开。"
+    ? "云端书库这个开关没开：阅读数据只保存在本机。要开启就到上面那块打开。"
     : cloudStatus.gate === "signed_out"
-      ? "开关开着、但没登录云账号：登录之后才会上去。"
+      ? "开关开着、但没登录云账号：登录之后数据才会上传。"
       : cloudStatus.leg === "degraded"
-        ? `这一格现在不通：${cloudStatus.reason ? CLOUD_ERROR_TEXT[cloudStatus.reason] : "云端回了一个没认出来的错"}`
+        ? `现在连接不上：${cloudStatus.reason ? CLOUD_ERROR_TEXT[cloudStatus.reason] : "云端回了一个没认出来的错"}`
         : cloudStatus.leg === "online"
-          ? `最近一次探通：${clockText(cloudStatus.lastOkAt) || "开机后第一次"}${cloudStatus.pending > 0 ? `；还有 ${cloudStatus.pending} 处改动没上去` : ""}。`
-          : "还没探过（开机会先探一发）。";
+          ? `最近一次连通：${clockText(cloudStatus.lastOkAt) || "打开应用后第一次"}${cloudStatus.pending > 0 ? `；还有 ${cloudStatus.pending} 处改动没上传` : ""}。`
+          : "正在检查连接……";
   /** 把云那条腿停掉（＝关掉「启用云端书库」这个总开关；地址与钥匙留着） */
   const stopCloud = async () => { await saveCloudConfig({ enabled: false }); };
 
@@ -49,7 +49,7 @@ export function SyncPage() {
   return (
     <SettingsPage
       title="同步与云端"
-      description="这一台跟外面的两条腿：后端服务器与云端书库。阅读、笔记、AI 直连这三样本机就能跑，这一页管的是这台往不往外传。"
+      description="这台设备与外面的两处连接：后端服务器与云端书库。阅读、笔记、AI 直连这三样本机就能完成，这一页管的是这台往不往外传。"
     >
       {/* 云端书库：整块可选，默认关。开关没开时这一层一发请求都不许发（判据见 §19-D-2） */}
       <CloudSettings />
@@ -64,10 +64,10 @@ export function SyncPage() {
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
             {offlineMode ? <WifiOff className="h-4 w-4 text-amber-500" /> : <Wifi className="h-4 w-4" />}
-            两条腿：后端服务器 ／ 云端书库
+            连接状态：后端服务器 ／ 云端书库
           </CardTitle>
           <CardDescription>
-            阅读、笔记、AI 直连这三样本机就能跑；这一块管的是这台往不往外传——它是两条腿，各停各的。
+            阅读、笔记、AI 直连这三样本机就能完成；这一块管的是这台往不往外传——两处连接各自独立，暂停互不影响。
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -79,7 +79,7 @@ export function SyncPage() {
               </p>
               <p className="text-xs text-muted-foreground">
                 {offlineMode
-                  ? "已开启。这一项只管后端服务器：这台不再与它通信，后端同步已停止。云端书库是另一条腿——开着就照旧上传与取回。"
+                  ? "已开启。这一项只管后端服务器：这台不再与它通信，后端同步已停止。云端书库是另一处连接——开着就照旧上传与取回。"
                   : "服务器不可用时会自动开启（3 次心跳失败后）。手动切换会重置自动检测。"}
               </p>
               {offlineMode && (
@@ -119,10 +119,9 @@ export function SyncPage() {
           {offlineMode && cloudStatus.gate !== "off" && cloudStatus.gate !== "signed_out" && (
             <div className="space-y-2 rounded border border-dashed p-2" data-legs-hint>
               <p className="text-xs text-muted-foreground">
-                后端停了，云端还开着：你的改动仍会上传／取回。要一起停，按下面这颗（或把上面「启用云端书库」关掉）。
-              </p>
+                后端停了，云端还开着：你的改动仍会上传／取回。要一起停，点下面这个按钮（或把上面「启用云端书库」关掉）。</p>
               <Button size="sm" className="h-7 text-xs" data-stop-both onClick={() => void stopCloud()}>
-                连云端一起停
+                云端也一起停
               </Button>
             </div>
           )}

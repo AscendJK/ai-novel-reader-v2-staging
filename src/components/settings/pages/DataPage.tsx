@@ -43,7 +43,7 @@ export function DataPage() {
   }, [reloadShelfNovels]);
 
   return (
-    <SettingsPage title="本机数据" description="浏览器本地存储、导出备份，以及给旧书补指纹。这三件事都只碰本机，与云端开不开无关。">
+    <SettingsPage title="本机数据" description="浏览器本地存储、导出备份，以及为较早导入的书补充识别标记。这三件事都只在本机完成，与云端开不开无关。">
       <StorageManager />
 
       <ExportPanel />
@@ -57,11 +57,11 @@ export function DataPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
-              <Fingerprint className="h-4 w-4" />补齐旧书的指纹
+              <Fingerprint className="h-4 w-4" />为旧书补充识别标记
             </CardTitle>
             <CardDescription>
-              导入较早的书没有内容指纹。补上之后，它们的阅读进度／笔记／摘要／地图／图谱在云端才有身份可挂；
-              这件事不需要开云端书库，随时可以补。
+              较早导入的书缺少识别标记。补上之后，它们的阅读进度／笔记／摘要／地图／图谱在云端才有归属；
+              这件事不需要开启云端书库，随时可以补。
             </CardDescription>
           </CardHeader>
           <CardContent>

@@ -476,38 +476,38 @@ export function cellPushText(title: string, kind: CloudCellKind, o: CellPushOutc
   const what = CLOUD_CELL_LABEL[kind];
   switch (o.status) {
     case "pushed":
-      return `《${title}》的${what}已上云（${o.count} 条）`;
+      return `《${title}》的${what}已同步到云端（${o.count} 条）`;
     case "unchanged":
-      return `《${title}》的${what}云上已经是最新的，这次没白打第二发`;
+      return `《${title}》的${what}云端已经是最新的`;
     case "skipped":
-      if (o.why === "off") return `《${title}》的${what}没送：云端开关是关的`;
-      if (o.why === "signed_out") return `《${title}》的${what}没送：云端还没登录`;
-      if (o.why === "empty") return `《${title}》这台没有${what}，云上那一格没动`;
-      return `《${title}》的${what}没送：这本在这台还没有指纹（书架上「指认原文件」补一次就好）`;
+      if (o.why === "off") return `《${title}》的${what}没有同步：云端书库开关是关的`;
+      if (o.why === "signed_out") return `《${title}》的${what}没有同步：云端还没登录`;
+      if (o.why === "empty") return `《${title}》在这台设备上还没有${what}，云端没有变化`;
+      return `《${title}》的${what}没有同步：这本书在这台设备上还缺少识别标记（在书架上点「选择原文件」补一次即可）`;
     case "failed":
-      return `《${title}》的${what}没送上去：${CLOUD_ERROR_TEXT[o.reason] ?? "云端回了一个没认出来的错"}`;
+      return `《${title}》的${what}同步失败：${CLOUD_ERROR_TEXT[o.reason] ?? "云端回了一个没认出来的错"}`;
   }
 }
 
 /** 取回之后要说的那句实话 */
 export function cellPullText(kind: CloudCellKind, s: CellPullSummary): string {
   const what = CLOUD_CELL_LABEL[kind];
-  if (s.status === "skipped") return s.why === "off" ? `云端开关没开，${what}一个字都没动` : `云端还没登录，${what}没取`;
+  if (s.status === "skipped") return s.why === "off" ? `云端书库开关没开，${what}没有变动` : `云端还没登录，${what}没有取回`;
   if (s.status === "failed") {
     if (s.reason === "local") {
       return s.applied > 0
-        ? `云端${what}只合了一半（这台机器读不出自己的库）：已更新 ${s.applied} 条`
-        : `云端${what}没取回来：这台机器读不出自己的库，云端一个字都没动`;
+        ? `云端的${what}只应用了一半（本机数据读取失败）：已更新 ${s.applied} 条`
+        : `云端的${what}没有取回：本机数据读取失败，内容没有变动`;
     }
-    return `云端${what}没取回来：${s.reason ? new CloudError(s.reason, 0, "").message : "云端回了一个没认出来的错"}`;
+    return `云端的${what}没有取回：${s.reason ? new CloudError(s.reason, 0, "").message : "云端回了一个没认出来的错"}`;
   }
-  const parts = [`云端${what}：新增 ${s.added} 条`];
-  if (s.updated) parts.push(`换掉 ${s.updated} 条`);
-  if (s.deleted) parts.push(`${s.deleted} 条跟着云上删掉`);
-  if (s.kept) parts.push(`${s.kept} 条这台更新`);
-  if (s.relocated) parts.push(`${s.relocated} 条按那一章的名字挪到了这台的对应章`);
+  const parts = [`云端的${what}：新增 ${s.added} 条`];
+  if (s.updated) parts.push(`更新 ${s.updated} 条`);
+  if (s.deleted) parts.push(`${s.deleted} 条按云端记录删除`);
+  if (s.kept) parts.push(`${s.kept} 条保留这台的新版本`);
+  if (s.relocated) parts.push(`${s.relocated} 条按章节标题对到了这台的对应章节`);
   // 两类悬空那条各有各的出口（笔记在「全部笔记」那一屏、摘要在「全书分析」底下那张卡），话说准到哪一面能读到
-  if (s.unmapped) parts.push(`${s.unmapped} 条这台对不上（挂成没有章的一条，${kind === CLOUD_NOTES_KIND ? "在「全部笔记」里能读到" : "在「全书分析」底下能读到"}）`);
-  if (s.absurd) parts.push(`${s.absurd} 条按云端收到的时刻算（那台设备的钟差得离谱）`);
+  if (s.unmapped) parts.push(`${s.unmapped} 条没有匹配到章节（${kind === CLOUD_NOTES_KIND ? "在「全部笔记」里能读到" : "在「全书分析」底下能读到"}）`);
+  if (s.absurd) parts.push(`${s.absurd} 条按云端记录的时间排序（来源设备的时间偏差过大）`);
   return parts.join("，");
 }

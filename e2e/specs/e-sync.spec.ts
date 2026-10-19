@@ -422,5 +422,5 @@ test("E10 云那条腿坏了（假云 401）⇒ 顶栏云那格变琥珀、后�
   await expect(page.locator('[data-leg="backend"]'), "后端那格仍是在线（15 秒心跳好着）").toHaveClass(/text-green-500/);
   // 点开面板能看见原因原话（复用的是 CLOUD_ERROR_TEXT 那套）
   await page.locator("button:has([data-leg=\"backend\"])").click();
-  await expect(page.locator("[data-legs-panel]")).toContainText("云端没给这个登录角色授权");
+  await expect(page.locator("[data-legs-panel]")).toContainText("云端没有给这个账号授权");
 });

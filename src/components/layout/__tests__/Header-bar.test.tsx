@@ -287,8 +287,8 @@ describe("两条腿那一枚：云那格（三格 + 故障）", () => {
     expect(leg("cloud").className).toContain("text-amber-500");
     expect(leg("cloud").textContent).toContain("云端故障");
     fireEvent.click(legsBadge());
-    expect(screen.getByText(/云端这一格现在不通/)).toBeInTheDocument();
-    expect(screen.getByText(/云端没给这个登录角色授权/)).toBeInTheDocument();
+    expect(screen.getByText(/现在连接不上云端/)).toBeInTheDocument();
+    expect(screen.getByText(/云端没有给这个账号授权/)).toBeInTheDocument();
   });
 
   it("有东西没上去时，面板里把那处数说出来（读本机账，不发请求）", () => {
@@ -296,7 +296,7 @@ describe("两条腿那一枚：云那格（三格 + 故障）", () => {
     setCloud({ ...CLOUD_ON, pending: 3 });
     show();
     fireEvent.click(legsBadge());
-    expect(screen.getByText(/还有 3 处改动没上去/)).toBeInTheDocument();
+    expect(screen.getByText(/还有 3 处改动没上传/)).toBeInTheDocument();
   });
 });
 
@@ -346,13 +346,13 @@ describe("面板里那三枚动作", () => {
     expect(useUIStore.getState().offlineMode, "关云不该顺手把后端也停了——那是两条腿").toBe(false);
   });
 
-  it("「连云端一起停」＝两枚一起按（后端置停 ＋ 云关掉）", async () => {
+  it("「云端也一起停」＝两枚一起按（后端置停 ＋ 云关掉）", async () => {
     m.sync.user = "甲";
     setOffline(true);
     setCloud(CLOUD_ON);
     show();
     fireEvent.click(legsBadge());
-    await act(async () => { fireEvent.click(btn("连云端一起停")); });
+    await act(async () => { fireEvent.click(btn("云端也一起停")); });
     expect(useUIStore.getState().offlineMode).toBe(true);
     expect(saveCloudConfig).toHaveBeenCalledWith({ enabled: false });
   });
@@ -375,7 +375,7 @@ describe("面板里那三枚动作", () => {
     show();
     fireEvent.click(legsBadge());
     expect(screen.getAllByText(/云端书库/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/暂停后端同步」只管后端服务器/)).toBeInTheDocument();
+    expect(screen.getByText(/只管后端服务器/)).toBeInTheDocument();
   });
 });
 

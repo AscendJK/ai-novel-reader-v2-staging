@@ -52,26 +52,26 @@ export const Header = memo(function Header({ inBook, bookTitle, onBack, onSettin
   const isManualOffline = offlineMode && !syncClient.isAutoOffline;
 
   const backend: LegView = !username
-    ? { tone: "idle", label: "未登录", detail: "这台还没登录，后端同步没跑。登录之后这台才会与服务器对账。", actionable: false }
+    ? { tone: "idle", label: "未登录", detail: "还没登录账号，后端同步没有运行。登录之后这台才会与服务器同步。", actionable: false }
     : isManualOffline
-      ? { tone: "paused", label: "后端已暂停", detail: "你自己关的：后端同步已停，阅读／笔记／AI 直连照常。", actionable: true }
+      ? { tone: "paused", label: "后端已暂停", detail: "你手动暂停的：后端同步已停止，阅读／笔记／AI 直连照常。", actionable: true }
       : offlineMode
-        ? { tone: "bad", label: "后端离线", detail: "服务器不可达（自动切的离线）：等它回来自动恢复，也可以手动切回在线。", actionable: true }
-        : { tone: "ok", label: "后端在线", detail: "与后端服务器在同步（15 秒一次心跳）。", actionable: true };
+        ? { tone: "bad", label: "后端离线", detail: "服务器暂时连不上（已自动进入离线）：等它恢复会自动重连，也可以手动切回在线。", actionable: true }
+        : { tone: "ok", label: "后端在线", detail: "正在与后端服务器保持同步。", actionable: true };
 
   const cloudLeg: LegView = (() => {
-    if (cloud.gate === "off") return { tone: "idle", label: "云端未开", detail: "云端书库这个开关没开：进度／笔记／摘要／地图／图谱只在本机。要开就到设置里打开。", actionable: false };
-    if (cloud.gate === "signed_out") return { tone: "idle", label: "云端未登录", detail: "开关开着、但没登录云账号：那五格只在本机；登录之后才会上去。", actionable: false };
-    if (cloud.gate === "loading") return { tone: "idle", label: "云端待命", detail: "还没探过（开机会先探一发）。", actionable: false };
+    if (cloud.gate === "off") return { tone: "idle", label: "云端未开", detail: "云端书库这个开关没开：进度／笔记／摘要／地图／图谱只保存在本机。要开启请到设置里打开。", actionable: false };
+    if (cloud.gate === "signed_out") return { tone: "idle", label: "云端未登录", detail: "开关开着、但没登录云账号：数据只保存在本机；登录之后才会上传。", actionable: false };
+    if (cloud.gate === "loading") return { tone: "idle", label: "云端待命", detail: "正在检查云端连接……", actionable: false };
     if (cloud.leg === "degraded") {
       const why = cloud.reason ? CLOUD_ERROR_TEXT[cloud.reason] : "云端回了一个没认出来的错";
-      return { tone: "bad", label: "云端故障", detail: `云端这一格现在不通：${why}`, actionable: true };
+      return { tone: "bad", label: "云端故障", detail: `现在连接不上云端：${why}`, actionable: true };
     }
     if (cloud.leg === "online") {
-      const pending = cloud.pending > 0 ? `；还有 ${cloud.pending} 处改动没上去` : "";
-      return { tone: "ok", label: "云端在线", detail: `最近一次探通：${clockText(cloud.lastOkAt) || "开机后第一次"}${pending}。`, actionable: true };
+      const pending = cloud.pending > 0 ? `；还有 ${cloud.pending} 处改动没上传` : "";
+      return { tone: "ok", label: "云端在线", detail: `最近一次连通：${clockText(cloud.lastOkAt) || "打开应用后第一次"}${pending}。`, actionable: true };
     }
-    return { tone: "idle", label: "云端待命", detail: "还在等第一次探测的结果。", actionable: false };
+    return { tone: "idle", label: "云端待命", detail: "正在检查云端连接……", actionable: false };
   })();
 
   /** 面板里做完一件事就把它收起来：那层 `fixed inset-0` 遮罩开着时，底下的书架是点不到的 */
@@ -200,9 +200,9 @@ export const Header = memo(function Header({ inBook, bookTitle, onBack, onSettin
                     )}
                   </div>
 
-                  {/* 这两句是这一整块的口径（离线模式只管后端那一条腿，云是另一条） */}
+                  {/* 这两句是这一整块的口径（离线模式只管后端服务器，云是另一处独立连接） */}
                   <p className="text-muted-foreground border-t pt-2">
-                    这是两条腿：「暂停后端同步」只管后端服务器；云端书库是另一条腿，要停它得关掉「启用云端书库」这个开关。
+                    两处连接互不影响：「暂停后端同步」只管后端服务器；要停云端书库，关掉设置里的「启用云端书库」开关即可。
                   </p>
 
                   {offlineMode && cloud.gate !== "off" && cloud.gate !== "signed_out" && (
@@ -213,7 +213,7 @@ export const Header = memo(function Header({ inBook, bookTitle, onBack, onSettin
                       onClick={() => void stopBoth()}
                     >
                       <CloudOff className="h-3 w-3 mr-1" />
-                      连云端一起停
+                      云端也一起停
                     </Button>
                   )}
                 </div>

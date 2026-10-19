@@ -113,8 +113,8 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
       return;
     }
     if (file.name !== novel.fileName && !window.confirm(
-      `这只文件叫「${file.name}」，和书架上《${novel.title}》记的文件名「${novel.fileName}」不一样。\n\n确定要按这只文件算指纹吗？\n按错了，这本在云端会认成另一本书。`)) {
-      setHashNotice(`已取消，《${novel.title}》的指纹一个字都没改。`);
+      `所选文件叫「${file.name}」，和书架上《${novel.title}》记录的文件名「${novel.fileName}」不一样。\n\n确定要用这个文件识别这本书吗？\n选错了，它在云端会被认成另一本书。`)) {
+      setHashNotice(`已取消，《${novel.title}》没有做任何更改。`);
       return;
     }
     setHashingId(novelId);
@@ -125,12 +125,12 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
       // 拿它去推等于把别人的字节挂在这本的目录行上（那一发覆写下去回不来：别人读的也是同一枚哈希）。
       const reuploadingCloudCopy = !!novel.contentHash;
       if (reuploadingCloudCopy && hash !== novel.contentHash) {
-        setHashNotice(`这只文件算出来的指纹与《${novel.title}》在书架上的那一枚不一样——它会是**另一本书**，所以这一格一个字都没动。（要补的是当初导入的那份原文件。）`);
+        setHashNotice(`所选文件与《${novel.title}》书架上记录的原始文件不一致——它会被认成另一本书，所以这次没有做任何更改。（要补的是当初导入的那份原文件。）`);
         return;
       }
       // 只写那一格（`setNovelContentHash` 只碰 `contentHash`）。回 false＝这台机器里没有那一行
       if (!reuploadingCloudCopy && !(await setNovelContentHash(novelId, hash))) {
-        setHashNotice(`《${novel.title}》的指纹没落住：这台机器里找不到那一本（刷新书架再看一次）`);
+        setHashNotice(`《${novel.title}》没能完成识别：这台设备上找不到这一本（刷新书架再试一次）`);
         return;
       }
       if (!reuploadingCloudCopy) onAttached?.(novelId, hash);
@@ -145,8 +145,8 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
         if (reuploadingCloudCopy) {
           // 这一支**不是**"补指纹"（它本来就有）：进度那一句按它自己的话说，别借用`progressPushText`
           // 那句以"指纹已补上"开头的文案（判据②当场抓到过这句假话）。
-          if (prog.status === "pushed") parts.push("进度那一格也顺手推了一发");
-          else if (prog.status === "failed") parts.push(`进度那一格没送上去：${CLOUD_ERROR_TEXT[prog.reason] ?? "云端回了一个没认出来的错"}`);
+          if (prog.status === "pushed") parts.push("阅读进度也已同步到云端");
+          else if (prog.status === "failed") parts.push(`阅读进度没能同步：${CLOUD_ERROR_TEXT[prog.reason] ?? "云端回了一个没认出来的错"}`);
         } else {
           parts.push(progressPushText(novel.title, prog));
         }
@@ -171,13 +171,13 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
         }), novel.title);
         if (uploadLine) parts.push(uploadLine);
       } else if (reuploadingCloudCopy) {
-        parts.push(`《${novel.title}》云上缺的那一份没补：云端开关是关的`);
+        parts.push(`《${novel.title}》云端缺少的那一份没有补上：云端书库开关是关的`);
       } else {
-        parts.push(`《${novel.title}》的指纹已补上`);
+        parts.push(`《${novel.title}》已重新识别完成`);
       }
 
       if (backendNote) parts.push(backendNote);
-      if (reuploadingCloudCopy && cloudOn) parts.push(`《${novel.title}》云上缺的那一份（目录行与原文）补上了`);
+      if (reuploadingCloudCopy && cloudOn) parts.push(`《${novel.title}》云端缺少的那一份（书目与原文）已补上`);
       setHashNotice(parts.join("；"));
       // 收工那一声：先让人看见回执，再让调用方去重读它自己那份（本机书架／云目录／两本账）。
       // 放在 setHashNotice 之后、且在 finally 之前——这一格已经是"真做成了"，下面没有能翻案的步骤了。
@@ -185,7 +185,7 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
       // 重读是调用方的事，它自己坏了不该反过来诬陷这一格。
       try { onDone?.(); } catch (e) { console.warn("[hash] 指认之后那一声重读抛了:", e); }
     } catch (e) {
-      setHashNotice(`《${novel.title}》的指纹没算出来：${e instanceof Error ? e.message : "读那只文件失败"}`);
+      setHashNotice(`没能识别《${novel.title}》：${e instanceof Error ? e.message : "读取文件失败"}`);
     } finally {
       setHashingId(null);
     }
@@ -198,11 +198,11 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
       {noHashNovels.length > 0 && (
         <div className="space-y-1.5 rounded border border-dashed p-3" data-hash-nohash-list>
           <p className="text-xs text-muted-foreground">
-            有 {noHashNovels.length} 本没有指纹。指纹是导入那一刻的原文字节算出来的，
-            本机与后端都没留那份字节——所以要请你重新指认一次原文件（一次一本）。
+            有 {noHashNovels.length} 本较早导入的书缺少识别标记。识别标记在导入那一刻由原文件内容算出，
+            本机与服务器都没留存那份原始文件——所以需要请你重新选择一次原文件（一次一本）。
             {cloudCfg?.enabled === true
-              ? "补上之后，这几本的阅读进度／笔记／摘要／地图／图谱才能跟着上云。"
-              : "补上之后，以后要是开了云端书库，这几本的旧内容也能跟着上去。"}
+              ? "补上之后，这几本的阅读进度／笔记／摘要／地图／图谱才能同步到云端。"
+              : "补上之后，以后要是开启云端书库，这几本的旧内容也能跟着同步上去。"}
           </p>
           {noHashNovels.map((n) => (
             <div key={n.id} className="flex items-center justify-between gap-2" data-hash-nohash={n.id}>
@@ -216,7 +216,7 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
                 onClick={() => startAttachHash(n.id)}
                 disabled={hashingId !== null}
               >
-                {hashingId === n.id ? (cloudCfg?.enabled === true ? "算指纹／上传中…" : "算指纹中…") : "指认原文件"}
+                {hashingId === n.id ? (cloudCfg?.enabled === true ? "识别并上传中…" : "识别中…") : "选择原文件"}
               </Button>
             </div>
           ))}
@@ -225,9 +225,9 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
       {cloudMissingNovels.length > 0 && (
         <div className="space-y-1.5 rounded border border-dashed p-3" data-hash-cloud-missing-list>
           <p className="text-xs text-muted-foreground">
-            有 {cloudMissingNovels.length} 本**本机有、云上却没有这一份**（被管理页删过，或换过一朵云）。
-            云上那份原文只有导入那一刻送得上去，所以要请你把当初那只原文件再指认一次——指纹必须与书架上那枚相同，
-            否则它会认成另一本（不一致时这一个字都不动）。
+            有 {cloudMissingNovels.length} 本在云端缺少原文（可能被管理员删除过，或更换过云项目）。
+            云端那份原文只在导入时上传，所以需要请你重新选择一次当初的原文件——文件内容必须与书架上这本一致，
+            否则会被认成另一本书（不一致时不会做任何更改）。
           </p>
           {cloudMissingNovels.map((n) => (
             <div key={n.id} className="flex items-center justify-between gap-2" data-hash-cloud-missing={n.id}>
@@ -241,7 +241,7 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
                 onClick={() => startAttachHash(n.id)}
                 disabled={hashingId !== null}
               >
-                {hashingId === n.id ? "补云上那一份中…" : "指认原文件"}
+                {hashingId === n.id ? "上传原文中…" : "选择原文件"}
               </Button>
             </div>
           ))}
@@ -253,7 +253,7 @@ export function HashBackfill({ novels, onAttached, cloudCatalogue, onDone }: {
         ref={hashInputRef}
         type="file"
         id="novel-hash-input" name="novel-hash-input"
-        aria-label="指认原文件"
+        aria-label="选择原文件"
         accept={isIOS ? undefined : ".txt,.epub"}
         className="hidden"
         onChange={(e) => {
@@ -287,13 +287,13 @@ async function patchBackendHash(novelId: string, contentHash: string): Promise<s
       // 所以这一支要把前提说出来（2026-10-16 制作人在真机上撞到的就是这一形：他离线时指认，
       // 回执只写着"下次同步会自己再补"，读起来像"马上就补"）。
       if (res.status === 401 || res.status === 403) {
-        return `后端那一格没补上（HTTP ${res.status}：后端说这台现在没登录／会话过期了）——后端那条腿一连上，同步那一趟会自己再补一次`;
+        return `服务器上的记录没能更新（HTTP ${res.status}：当前未登录或登录已过期）——重新连上服务器后，同步时会自动再试一次`;
       }
-      return `后端那一格没补上（HTTP ${res.status}）——下次同步会自己再补一次`;
+      return `服务器上的记录没能更新（HTTP ${res.status}）——下次同步时会自动再试一次`;
     }
     const body = await res.json() as { changed?: boolean };
-    return body.changed === false ? "后端那一格已经有一枚指纹了，没改写" : null;
+    return body.changed === false ? "服务器上已经有这本书的识别标记，没有改动" : null;
   } catch (e) {
-    return `后端那一格没补上（${e instanceof Error ? e.message : "连不上后端"}）——下次同步会自己再补一次`;
+    return `服务器上的记录没能更新（${e instanceof Error ? e.message : "连不上服务器"}）——下次同步时会自动再试一次`;
   }
 }

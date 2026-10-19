@@ -375,9 +375,9 @@ test.describe("写腿：上架不等云端（㉔-A）", () => {
 
     await importFiles(page, [txtFile("挂住的这本.txt", miniNovel("挂住的这本"))]);
     await expect(shelfTitle(page, "挂住的这本")).toBeVisible();
-    await expect(page.getByText(/还没上云：云端回了一个没认出来的错/)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/还没上传到云端：云端回了一个没认出来的错/)).toBeVisible({ timeout: 30_000 });
 
-    await expect(page.locator("[data-cloud-pending-list]")).toContainText("还没上云 1 本");
+    await expect(page.locator("[data-cloud-pending-list]")).toContainText("尚未上传到云端 1 本");
     await expect(pendingLine(page)).toContainText("第 1 次没成");
     // 挂着不等于白挂着：原文字节要真的停在这台机器上，「补发」才是颗活的按钮
     expect(await page.evaluate((u) => new Promise((resolve) => {
@@ -395,7 +395,7 @@ test.describe("写腿：上架不等云端（㉔-A）", () => {
 
     cloud.cloud.setOptions({ uploadFails: undefined });
     await page.getByRole("button", { name: "补发" }).click();
-    await expect(page.getByText(/补发好了 1 本/)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/已重新上传 1 本/)).toBeVisible({ timeout: 30_000 });
     await expect(page.locator("[data-cloud-pending-list]")).toHaveCount(0);
     // 补发只补那一本：一次点一发上传，不许反复刷公网（㉖-A 的原话）
     expect(objectWrites(cloud)).toHaveLength(2);
@@ -539,7 +539,7 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走池子
     await expect(shelfTitle(page, "在册的那本")).toBeVisible();
 
     // 回执那句要上屏幕（删除那一记走的是 `data-notice`，不是扫描那一栏）：只记在控制台等于读者看不见
-    await expect(page.locator("[data-notice]")).toContainText("云上这一本名下那些格一并摘掉 1 格（笔记 1）", { timeout: 20_000 });
+    await expect(page.locator("[data-notice]")).toContainText("这本书在云端的数据已一并清除 1 条（笔记 1）", { timeout: 20_000 });
     const dataDeletes = deletes(cloud).filter((h) => h.path.includes("/rest/v1/cloud_data"));
     expect(dataDeletes, "摘格那一发要真出门，且只打 `cloud_data`").toHaveLength(1);
     expect(decodeURIComponent(dataDeletes[0].url)).toContain(`key=in.(${goneHash})`);
@@ -575,7 +575,7 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走池子
     await page.getByTitle("删除此书", { exact: true }).click();
     await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
 
-    await expect(page.locator("[data-notice]")).toContainText("一并摘掉 1 格", { timeout: 20_000 });
+    await expect(page.locator("[data-notice]")).toContainText("已一并清除 1 条", { timeout: 20_000 });
     expect(cloud.cloud.dataRows().filter((r) => r.kind === "notes"), "书架空了那一形照样摘得动（不再看这台报得出几本）").toEqual([]);
 
     cloud.cloud.putData({ kind: "notes", key: "另一台刚写的那格", json: { v: 1, items: [{ id: "n-8", content: "另一台在删之后写的那条笔记", createdAt: 1, updatedAt: 1 }] } });
@@ -625,7 +625,7 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走池子
     page.once("dialog", (d) => void d.accept());
     await page.getByTitle("删除此书", { exact: true }).click();
     await expect(shelfTitle(page, CLOUD_TITLE)).toHaveCount(0);
-    await expect(page.locator("[data-notice]")).toContainText("一并摘掉 5 格", { timeout: 20_000 });
+    await expect(page.locator("[data-notice]")).toContainText("已一并清除 5 条", { timeout: 20_000 });
     expect(cloud.cloud.dataRows().filter((r) => r.key === hash), "删除那一刻就该一行不剩").toEqual([]);
 
     // 靶留到『取回』那一发手里（刀 KE2）：按同一枚指纹再摆一格＝另一台在删之后写的
@@ -947,7 +947,7 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
     // 文案与云解耦（第五轮块 1）：这句说的是"指纹是什么、为什么要你指认"，不再写"它们的阅读进度上不了云"
     // ——那句在云关着时读不通，正是那一块要解开的结（云关也能补那一半在设置页那只工具上判）。
     // 判的是**栏目标题**上那句总述（每一行是书名＋文件名＋那只手），所以按栏判而不是按行判
-    await expect(noHashPanel(page)).toContainText("没有指纹");
+    await expect(noHashPanel(page)).toContainText("缺少识别标记");
     await expect(noHashPanel(page)).not.toContainText("上不了云");
     await expect(noHashRow(page, "没指纹那本")).toContainText("没指纹那本.txt");
     expect(dataWrites(cloud), "名单只读本机列表，出现它不该多打一发").toHaveLength(0);
@@ -958,7 +958,7 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
     ]);
     await chooser.setFiles(txtFile(H_NAME, H_BODY));
 
-    await expect(hashNotice(page)).toContainText("已上云");
+    await expect(hashNotice(page)).toContainText("已同步到云端");
     await expect
       .poll(() => progressRows(cloud).length, { timeout: 20_000, message: "指认之后那一格要真落到假云表上" })
       .toBe(1);
@@ -1013,7 +1013,7 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
       pickBtn(page, "没指纹那本").click(),
     ]);
     await chooser.setFiles(txtFile("改了名的另一本.txt", H_BODY));
-    await expect(hashNotice(page)).toContainText("已上云");
+    await expect(hashNotice(page)).toContainText("已同步到云端");
     await expect.poll(() => progressRows(cloud).length, { timeout: 20_000 }).toBe(1);
     expect(progressRows(cloud)[0].key).toBe(H_HASH);
     expect(asked, "两支各问一次").toHaveLength(2);
@@ -1033,7 +1033,7 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
     await chooser.setFiles(txtFile(H_NAME, H_BODY));
 
     await expect(hashNotice(page)).toContainText("没登录");
-    await expect(hashNotice(page)).not.toContainText("已上云");
+    await expect(hashNotice(page)).not.toContainText("已同步到云端");
     expect(dataWrites(cloud), "没有会话就不该有一发写").toHaveLength(0);
     expect(cloud.restHits().filter((h) => h.method !== "GET").length).toBe(0);
   });
@@ -1074,7 +1074,7 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
       pickBtn(page, "没指纹那本").click(),
     ]);
     await chooser.setFiles(txtFile(H_NAME, H_BODY));
-    await expect(hashNotice(page)).toContainText("已上云");
+    await expect(hashNotice(page)).toContainText("已同步到云端");
 
     // ① 云上刚多了一份原文 ⇒ 目录该重列一发
     await expect

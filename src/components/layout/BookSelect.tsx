@@ -639,7 +639,7 @@ export function BookSelect() {
           setCloudNotice(`本机已经有《${row.title}》这一本（按内容认出来的），这次没再下载`);
           return;
         }
-        setCloudError(`《${row.title}》这本没进书架：这台没能把正文解析出来`);
+        setCloudError(`《${row.title}》没有加入书架：文件内容解析失败`);
         return;
       }
       // 云端那一行的哈希落到本机这一行上：不落，下一次就还是只能按名字认，上面第①道闸在这台机器上永远命中不了
@@ -689,7 +689,7 @@ export function BookSelect() {
     }
     clearMissingOnServer();
     setServerMissing([]);
-    setNotice(done > 0 ? `已把 ${done} 本补回服务器` : "一本都没补上（后端可能没连上），下次同步那一趟再试");
+    setNotice(done > 0 ? `已将 ${done} 本重新上传到服务器` : "没有成功上传（服务器可能未连接），下次同步时会自动重试");
   }, []);
 
   const flushCloud = useCallback(async () => {
@@ -704,7 +704,7 @@ export function BookSelect() {
       const unsent = await flushUnsent();
       setCloudUnsent(loadUnsent());
       const 原文那句 = done > 0
-        ? `补发好了 ${done} 本${still > 0 ? `，还有 ${still} 本没上去，逐条原因在上面` : ""}`
+        ? `已重新上传 ${done} 本${still > 0 ? `，还有 ${still} 本没有成功，具体原因见下方列表` : ""}`
         : `这一跑一本都没补上（还挂着 ${still} 本），逐条原因在上面`;
       setCloudNotice([flushUnsentText(unsent), 原文那句].filter(Boolean).join("；"));
     } finally {
@@ -875,7 +875,7 @@ export function BookSelect() {
 
   const handleDelete = useCallback(async (e: React.MouseEvent, novelId: string, title: string) => {
     e.stopPropagation();
-    if (!window.confirm(`从书架移除《${title}》？\n\n将删除你关于此书的所有数据：\n- AI 总结和分析\n- 人物关系图谱\n- 笔记\n- 阅读进度\n\n小说本身仍保留在服务器书库和云端原文池里，之后能从「读取云端书库」把正文取回来。但「这本我不要了」会替你这个账号说一次：后端名单上划掉，云上它名下的那五样（进度／笔记／摘要／地图／图谱）当场摘掉——取回时得到的是干净的正文，那五样回不来（除非另一台机器本机还留着它们，之后又往云上推一次）。\n\n这一句是账号级的，不分哪一台：同一个账号在别的设备上推到云上的那几格也一起摘掉，那本从此也不会再自动搬回那些设备（它们本机那一份还在，直到那台自己删）。`)) return;
+    if (!window.confirm(`从书架移除《${title}》？\n\n将删除你关于此书的所有数据：\n- AI 总结和分析\n- 人物关系图谱\n- 笔记\n- 阅读进度\n\n小说本身仍保留在服务器书库和云端共享书库中，之后能从「读取云端书库」把正文取回来。但这一步会向你的整个账号生效：服务器名单上移除这本书，云端它名下的阅读进度／笔记／摘要／地图／图谱也会同时清空——取回时得到的是干净的正文，这些数据将无法恢复（除非你的另一台设备本机还保留着它们，之后又上传到云端一次）。\n\n此操作对整个账号生效，不分设备：同一个账号在其他设备上同步到云端的数据也会一并清空，那本书从此也不会再自动出现在那些设备上（那些设备本机的副本还在，直到它们自己也删除）。`)) return;
     // ㊁ 规则①：删除那一刻，做删除动作的这一台把三处一起收——本机硬删＋后端划卡＋云上按指纹摘那五格。
     // 指纹要在**删本机之前**读（那一行删掉就读不出来了）。丁之后书的身份就是那份字节的 sha256，
     // 所以旧版那一扇门导的没记指纹的行还能从 `novelId` 兜一层；两条都不中就是空串——
@@ -939,7 +939,7 @@ export function BookSelect() {
       // #363 审查（E）：上面那枚确认弹窗承诺过「云上它名下的那五样当场摘掉」，而这台**算不出这一本的指纹**
       // ⇒ 那一发打不出去（没有指纹就算不出该打哪一枚 key），也没有账可留（没有指纹就补不回来）。
       // 这种情况不许静默：用户按弹窗的承诺以为云上清干净了，其实那五格原样留着。
-      setNotice("云上那半句没送出：这台算不出这一本的指纹，云上它名下的那几格留着了。要清得去管理页那一栏动手。");
+      setNotice("云端清理没有完成：无法识别这本书的内容标记，云端它名下的数据还保留着。如需清理请到设置的管理员区块操作。");
     }
     // ㊁：本机硬删不留任何章（`deleteNovel` 一行的这一台一行不剩）。
     // 但"还没上云"的那一本要连着待传记录与停放的原文一起清掉：本机书架都没这本了，
@@ -1096,10 +1096,10 @@ export function BookSelect() {
             {serverMissing.length > 0 && (
               <div className="mt-2 flex items-center justify-between gap-2 rounded border border-dashed p-2.5" data-server-missing>
                 <p className="text-xs text-muted-foreground">
-                  有 {serverMissing.length} 本书服务器上没有（在书架上照旧能读）——「补上去」＝把书与章节传回服务器；云上那份要另走「指认原文件」
+                  有 {serverMissing.length} 本书服务器上没有（在书架上照旧能读）——「补上传」＝把书与章节传回服务器；云端那份要另到设置里「选择原文件」
                 </p>
                 <Button variant="outline" size="sm" id="server-missing-repush" onClick={() => void reuploadMissing()}>
-                  补上去
+                  补上传
                 </Button>
               </div>
             )}
@@ -1286,7 +1286,7 @@ export function BookSelect() {
             {cloudPending.length > 0 && (
               <div className="space-y-1.5 rounded border border-dashed p-3" data-cloud-pending-list>
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs text-muted-foreground">还没上云 {cloudPending.length} 本（书架上读得到，云端还没有）</p>
+                  <p className="text-xs text-muted-foreground">尚未上传到云端 {cloudPending.length} 本（书架上可以正常阅读）</p>
                   <Button variant="outline" size="sm" id="cloud-flush" onClick={flushCloud} disabled={cloudFlushing}>
                     {cloudFlushing ? "补发中..." : "补发"}
                   </Button>

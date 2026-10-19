@@ -249,16 +249,16 @@ export async function flushCloudPending(deps: CloudWriteDeps = {}): Promise<Clou
 /** 待传账上那一条在界面上要说的那句实话（**唯一出处**：书架那一栏与补发回执读的是这同一只手） */
 export function cloudPendingText(item: CloudPendingItem): string {
   if (item.bytesGone) {
-    return `《${item.title}》的原文不在这台机器上了（待传清理过）——要上云请重新选一次这本文件`;
+    return `《${item.title}》的原文件已不在这台设备上——要上传到云端，请重新选择一次这本书的文件`;
   }
   if (item.lastReason === "quota") {
-    return `《${item.title}》先不传：云端文件到了 ${formatBytes(CLOUD_FILE_BLOCK_BYTES)} 这道线（免费档共 ${formatBytes(CLOUD_FREE_TIER_FILE_BYTES)}）——云上清过再点「补发」`;
+    return `《${item.title}》暂时不上传：云端文件已达 ${formatBytes(CLOUD_FILE_BLOCK_BYTES)} 上限（免费额度共 ${formatBytes(CLOUD_FREE_TIER_FILE_BYTES)}）——清理云端空间后再点「补发」`;
   }
   if (item.lastReason === "bytes_gone") {
-    return `《${item.title}》的原文不在这台机器上了（待传清理过）——要上云请重新选一次这本文件`;
+    return `《${item.title}》的原文件已不在这台设备上——要上传到云端，请重新选择一次这本书的文件`;
   }
-  const why = CLOUD_ERROR_TEXT[item.lastReason] ?? "云端没收到这一本";
-  return `《${item.title}》还没上云（第 ${item.attempts} 次没成）：${why}`;
+  const why = CLOUD_ERROR_TEXT[item.lastReason] ?? "云端没有收到这一本";
+  return `《${item.title}》还没上传到云端（已重试 ${item.attempts} 次未成功）：${why}`;
 }
 
 /** 写腿的回执（toast 与云端那一栏读的都是这一句） */
@@ -276,12 +276,12 @@ export function cloudReceiptText(outcome: CloudWriteOutcome, title: string): str
         const used = outcome.usedBytes !== undefined ? formatBytes(outcome.usedBytes) : "接近上限";
         // 有行没记录大小时这个数算不准：说出来，别让人拿一个偏小的数去决定"还能装几本"（R2-5）
         const unsure = outcome.unknownSize ? `（另有 ${outcome.unknownSize} 本云端没记录大小，按已记录的最大一本估）` : "";
-        return `《${title}》先不传：云端文件已用 ${used}/${formatBytes(CLOUD_FREE_TIER_FILE_BYTES)}${unsure}，到 ${formatBytes(CLOUD_FILE_BLOCK_BYTES)} 就停手——云上清过再点「补发」`;
+        return `《${title}》暂时不上传：云端空间已用 ${used}/${formatBytes(CLOUD_FREE_TIER_FILE_BYTES)}${unsure}，达到 ${formatBytes(CLOUD_FILE_BLOCK_BYTES)} 就停止上传——清理云端空间后再点「补发」`;
       }
-      return `《${title}》还没上云：${outcome.reason === "bytes_gone" ? "原文不在这台机器上了" : CLOUD_ERROR_TEXT[outcome.reason]}——云端那一栏点「补发」`;
+      return `《${title}》还没上传到云端：${outcome.reason === "bytes_gone" ? "原文件已不在这台设备上" : CLOUD_ERROR_TEXT[outcome.reason]}——可在书架的云端区块点「补发」`;
     case "failed":
       return outcome.reason === "hash"
-        ? `《${title}》没算出内容指纹（这台浏览器给不出这点内存），这一本没上云`
-        : `《${title}》没上云：${CLOUD_ERROR_TEXT[outcome.reason]}`;
+        ? `《${title}》没能计算内容标识（这台设备的浏览器内存不足），这一本没有上传`
+        : `《${title}》没能上传到云端：${CLOUD_ERROR_TEXT[outcome.reason]}`;
   }
 }

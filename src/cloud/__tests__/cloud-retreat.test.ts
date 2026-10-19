@@ -94,7 +94,7 @@ describe("判据 R7｜退仓那一发：只摘那一枚指纹名下那五格，�
     }
     expect(deleteCalls()).toHaveLength(5);
     expect(deleteCalls().every((c) => c.path.includes("/rest/v1/cloud_data"))).toBe(true);
-    expect(retreatCloudBookText(s)).toContain("摘掉 5 格");
+    expect(retreatCloudBookText(s)).toContain("清除 5 条");
   });
 
   it("别人名下同一枚 key 那一格照旧在（㊀-D：那一发的射程由主键圈住，账只数自己交回来的）", async () => {
@@ -113,7 +113,7 @@ describe("判据 R7｜退仓那一发：只摘那一枚指纹名下那五格，�
     putCell(CLOUD_MAPS_KIND, HASH);
     const one = await retreatCloudBook({ cloudFetch: fake.fetchImpl }, creds, HASH);
     expect(one.dropped).toBe(1);
-    expect(retreatCloudBookText(one), "上面那条的「空」要有这一条撑着").toContain("摘掉 1 格");
+    expect(retreatCloudBookText(one), "上面那条的「空」要有这一条撑着").toContain("清除 1 条");
   });
 
   it("这一本那格是墓碑（㉝③ 那批日子里写的软删）⇒ 一起摘，不许留下一格永远打不中的孤儿", async () => {
@@ -147,7 +147,7 @@ describe("判据 R7｜退仓那一发：只摘那一枚指纹名下那五格，�
 });
 
 describe("判据 R7B｜没落地与半红要说准，不许记成删完了（界面那句还预告下一趟会说）", () => {
-  it("云端回 200 而 0 行（行还留着）⇒ 记成「没交回来」，那句必须喊「没摘掉」而不是「摘掉了」", async () => {
+  it("云端回 200 而 0 行（行还留着）⇒ 记成「没交回来」，那句必须喊「没有清除」而不是「摘掉了」", async () => {
     for (const kind of CLOUD_SHELF_KINDS) putCell(kind, HASH);
     fake.setOptions({ dataDeleteEmpty: true });
     const s = await retreatCloudBook({ cloudFetch: fake.fetchImpl }, creds, HASH);
@@ -155,8 +155,8 @@ describe("判据 R7B｜没落地与半红要说准，不许记成删完了（界
     expect({ asked: s.asked, dropped: s.dropped }).toEqual({ asked: 5, dropped: 0 });
     expect(fake.dataRows(), "一行都没少").toHaveLength(5);
     const text = retreatCloudBookText(s);
-    expect(text).toContain("没摘掉");
-    expect(text).not.toContain("一并摘掉");
+    expect(text).toContain("没有清除");
+    expect(text).not.toContain("一并清除");
     expect(text, "下一趟同步会说这句要当场说清").toContain("下次同步");
   });
 
@@ -171,8 +171,8 @@ describe("判据 R7B｜没落地与半红要说准，不许记成删完了（界
     expect(s.askedByKind, "五格都列到了（列那一发没红），所以每一格都欠着").toEqual({ progress: 1, notes: 1, summaries: 1, maps: 1, graphs: 1 });
     const text = retreatCloudBookText(s);
     for (const kind of CLOUD_SHELF_KINDS) expect(text, "挂着的那几类要点全").toContain(CLOUD_SHELF_KIND_LABEL[kind]);
-    expect(text).toContain("策略");
-    expect(text).toContain("没摘掉");
+    expect(text).toContain("访问规则");
+    expect(text).toContain("没有清除");
   });
 
   /**
@@ -192,16 +192,16 @@ describe("判据 R7B｜没落地与半红要说准，不许记成删完了（界
     expect(text).toContain("笔记 1");
     expect(text).toContain("地图 1");
     expect(text, "云上压根没写过东西的那一格不能算进账里").not.toContain("进度");
-    expect(text).toContain("那 2 格没摘掉");
+    expect(text).toContain("还有 2 条数据没有清除");
   });
 
   /**
    * 真云台架 `21-退仓那句读点.mjs` Q5 那一形的靶：网络整趟断，**列**第一发（进度）就红 ⇒ 旧话术永远说
-   * 「云上这一本名下那进度那一格没摘掉」，而那本名下挂着的是笔记＋地图，进度那一格这一趟什么都没写过。
+   * 「云上这一本名下那进度那一格没有清除」，而那本名下挂着的是笔记＋地图，进度那一格这一趟什么都没写过。
    * 这一形没有任何一格被数过（`askedByKind` 全 0）⇒ 新话术**一个类名都不许点**、也不许编格子总数，
    * 但那句仍不许沉默（坑 115：光按 `asked-dropped` 挑类会挑出空集然后闭嘴）。
    */
-  it("列都列不成（网络不通）⇒ 不点任何一类的名，只说「那些格没摘掉」，那句仍不许沉默", async () => {
+  it("列都列不成（网络不通）⇒ 不点任何一类的名，只说「那些格没有清除」，那句仍不许沉默", async () => {
     putCell(CLOUD_NOTES_KIND, HASH);
     putCell(CLOUD_MAPS_KIND, HASH);
     const down: CloudFetch = async () => { throw new TypeError("fetch failed"); };
@@ -210,7 +210,7 @@ describe("判据 R7B｜没落地与半红要说准，不许记成删完了（界
       status: "failed", reason: "offline", failedKind: CLOUD_PROGRESS_KIND, asked: 0, dropped: 0,
     });
     const text = retreatCloudBookText(s);
-    expect(text).toBe("云上这一本名下那些格没摘掉，原因：连不上云端（网络或地址不通），下次同步这台会再说一遍");
+    expect(text).toBe("这本书在云端的数据没有清除，原因：连不上云端（网络或地址不通），下次同步时会自动重试");
     // 原因那段自带括号（`offline` 的文案就是「连不上云端（网络或地址不通）」），拼句时不许再套一层外层括号
     expect(text, "两层括号叠着＝读起来像少了一层").not.toContain("（连不上云端（");
     for (const kind of CLOUD_SHELF_KINDS) expect(text, "没数过的格不能编出类名").not.toContain(CLOUD_SHELF_KIND_LABEL[kind]);
@@ -221,7 +221,7 @@ describe("判据 R7B｜没落地与半红要说准，不许记成删完了（界
   /**
    * 审查（10-13）抓到的那一形：**DELETE 回 2xx 却一格都没交回**（`asked>0, dropped=0`）。
    * 旧码只在"抛错"时判 `failed` ⇒ 这一形 `status` 也是 `done` ⇒ 两个调用方据此把账划掉，
-   * 而界面那句还承诺"下次同步这台会再说一遍" ⇒ **那句话永远等不到第二次**，云上那五格留着，
+   * 而界面那句还承诺"下次同步时会自动重试" ⇒ **那句话永远等不到第二次**，云上那五格留着，
    * 下一次任何一台读云端书库都会把它们当"新增"搬回来（正是 ㊁ 要防的"删掉又复活"）。
    * 判据钉在 `landed`（＝`asked === dropped`）这一枚上：`status` 只说"没抛错"，"说完了"要看 `landed`。
    */
@@ -281,7 +281,7 @@ describe("判据 R7B｜没落地与半红要说准，不许记成删完了（界
       status: "failed", failedKind: CLOUD_NOTES_KIND, dropped: 1, byKindNotes: 0, byKindMaps: 1,
     });
     const text = retreatCloudBookText(s);
-    expect(text).toContain("那 1 格没摘掉（笔记 1，另有 1 格已摘掉）");
+    expect(text).toContain("还有 1 条数据没有清除（笔记 1，另有 1 条已清除）");
     expect(text, "真摘成的那一格不该再被算进挂着的那个").not.toContain("地图");
   });
 

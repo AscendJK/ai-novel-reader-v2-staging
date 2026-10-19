@@ -119,7 +119,7 @@ describe("地址与钥匙：只落本机，落的是规范化值", () => {
     expect(alert.textContent).toContain("没有注册入口");
   });
 
-  it("没填地址就点登录 → 说的是「还没填云端地址与 key」，不许转圈也不许报「连不上」", async () => {
+  it("没填地址就点登录 → 说的是「还没填云端地址与密钥」，不许转圈也不许报「连不上」", async () => {
     const toggle = await renderPanel();
     fireEvent.click(toggle);
     await screen.findByText("已开启 · 未登录");
@@ -127,13 +127,13 @@ describe("地址与钥匙：只落本机，落的是规范化值", () => {
     fireEvent.change(screen.getByLabelText("云端密码"), { target: { value: PASSWORD } });
     fireEvent.click(screen.getByRole("button", { name: /登录云端/ }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("还没填云端地址与 key");
+    expect(alert.textContent).toContain("还没填云端地址与密钥");
     expect(fake.calls.filter((c) => c.path.includes("/auth/v1/token"))).toHaveLength(0);
   });
 });
 
 describe("「检查」那三行读数不许合成一句假话", () => {
-  it("开了但没登录 → 说「没有云端会话」，不许说成「云端没有书」", async () => {
+  it("开了但没登录 → 说「还没登录云端账号」，不许说成「云端没有书」", async () => {
     const toggle = await renderPanel();
     fireEvent.click(toggle);
     await screen.findByText("已开启 · 未登录");
@@ -141,11 +141,11 @@ describe("「检查」那三行读数不许合成一句假话", () => {
     fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
     fireEvent.click(screen.getByRole("button", { name: /检查/ }));
 
-    await waitFor(() => expect(screen.getByText(/没有云端会话/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/还没登录云端账号/)).toBeTruthy());
     expect(screen.queryByText(/读得到目录/)).toBeNull();
   });
 
-  it("登录后 → 报「读得到目录：N 本」，并且明说这一版没验写入那一格", async () => {
+  it("登录后 → 报「能读到云端书库：N 本」，并且明说这一版没验写入那一格", async () => {
     const toggle = await renderPanel();
     fireEvent.click(toggle);
     await screen.findByText("已开启 · 未登录");
@@ -157,16 +157,16 @@ describe("「检查」那三行读数不许合成一句假话", () => {
     await screen.findByText("已登录");
 
     fireEvent.click(screen.getByRole("button", { name: /检查/ }));
-    await waitFor(() => expect(screen.getByText(/读得到目录：0 本/)).toBeTruthy());
-    expect(screen.getByText(/这一颗只验/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/能读到云端书库：0 本/)).toBeTruthy());
+    expect(screen.getByText(/这里只检查/)).toBeTruthy();
   });
 
   /**
    * 钥匙不对时云端**照样回话**（401 `Invalid API key`），所以 `reachable` 是 `true`。
-   * 第一行要是写成「地址与钥匙能用」，它就会和第三行当场打嘴——用户看到的第一行是绿的，
+   * 第一行要是写成「地址与密钥没问题」，它就会和第三行当场打嘴——用户看到的第一行是绿的，
    * 就只会去反复确认自己有没有复制错地址。这一条钉的是"读数不许互相说谎"。
    */
-  it("钥匙不对 → 第三行说准那一格，第一行不许顺嘴说「钥匙能用」", async () => {
+  it("钥匙不对 → 第三行说准那一格，第一行不许顺嘴说「密钥没问题」", async () => {
     const toggle = await renderPanel();
     fireEvent.click(toggle);
     await screen.findByText("已开启 · 未登录");
@@ -175,8 +175,8 @@ describe("「检查」那三行读数不许合成一句假话", () => {
     fireEvent.click(screen.getByRole("button", { name: /检查/ }));
 
     await waitFor(() => expect(screen.getByText(/Invalid API key/)).toBeTruthy());
-    expect(screen.getByText(/云端有回话/)).toBeTruthy();
-    expect(screen.queryByText(/地址与钥匙能用/)).toBeNull();
+    expect(screen.getByText(/云端连接正常/)).toBeTruthy();
+    expect(screen.queryByText(/地址与密钥没问题/)).toBeNull();
     // 2026-10-16 加的那一行：红字只回答"哪儿不对"，还得说"下一步做什么"——
     // 制作人当天真撞的就是这一格（界面那时只说"地址或 key 不对"，没说去哪核对什么）
     expect(document.querySelector("[data-cloud-fix-hint]")?.textContent, "得给可行动的那一步").toMatch(/不是同一朵云|各复制一次/);
@@ -202,7 +202,7 @@ describe("「检查」那三行读数不许合成一句假话", () => {
     expect(hint, "连不上却教人去换钥匙＝把人支错方向").not.toMatch(/不是同一朵云|各复制一次/);
   });
 
-  it("key 里有非 ASCII → 第一行不许说「有回话」，且假云零命中", async () => {
+  it("key 里有非 ASCII → 第一行不许说「连接正常」，且假云零命中", async () => {
     const toggle = await renderPanel();
     fireEvent.click(toggle);
     await screen.findByText("已开启 · 未登录");
@@ -210,15 +210,15 @@ describe("「检查」那三行读数不许合成一句假话", () => {
     fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: "钥匙里有中文" } });
     fireEvent.click(screen.getByRole("button", { name: /检查/ }));
 
-    await waitFor(() => expect(screen.getByText(/浏览器发不出去的字符/)).toBeTruthy());
-    expect(screen.queryByText(/云端有回话/)).toBeNull();
-    expect(screen.getByText("❌ 云端没有回话")).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/无法发送的字符/)).toBeTruthy());
+    expect(screen.queryByText(/云端连接正常/)).toBeNull();
+    expect(screen.getByText("❌ 云端没有响应")).toBeTruthy();
     expect(fake.calls).toHaveLength(0);
   });
 });
 
-describe("云端那张表还没建（真云实测形状，文档 §22）", () => {
-  it("第三行要说「那张表还没建」，不许说成「云端没有这个文件」", async () => {
+describe("云端云端书库还没有初始化（真云实测形状，文档 §22）", () => {
+  it("第三行要说「云端书库还没有初始化」，不许说成「云端没有这个文件」", async () => {
     fake = createFakeCloud({ books: [], tableMissing: true });
     globalThis.fetch = fake.fetchImpl as unknown as typeof fetch;
 
@@ -236,8 +236,8 @@ describe("云端那张表还没建（真云实测形状，文档 §22）", () =>
     });
     fireEvent.click(screen.getByRole("button", { name: /检查/ }));
 
-    await screen.findByText("✅ 云端有回话（地址能打通）");
-    expect(screen.getByText(/那张表还没建/).textContent).not.toContain("没有这个文件");
+    await screen.findByText("✅ 云端连接正常");
+    expect(screen.getByText(/云端书库还没有初始化/).textContent).not.toContain("没有这个文件");
     expect(screen.queryByText("云端没有这个文件")).toBeNull();
   });
 });
@@ -248,7 +248,7 @@ describe("云端那张表还没建（真云实测形状，文档 §22）", () =>
  * 照那句去改地址的人只会白折腾。这一档钉的是：**第三行点名授权，且不许出现「钥匙」二字。**
  */
 describe("表在、但登录角色没被授权（真云实测 401 42501，文档 §25.3）", () => {
-  it("已登录点「检查」→ 第一行仍说「有回话」，第三行说「没给这个登录角色授权」，不许说钥匙不对", async () => {
+  it("已登录点「检查」→ 第一行仍说「连接正常」，第三行说「没有给这个账号授权」，不许说钥匙不对", async () => {
     fake = createFakeCloud({ books: [], grantDenied: true });
     globalThis.fetch = fake.fetchImpl as unknown as typeof fetch;
 
@@ -263,8 +263,8 @@ describe("表在、但登录角色没被授权（真云实测 401 42501，文档
     await waitFor(() => expect(screen.getByText("已登录")).toBeTruthy());
 
     fireEvent.click(screen.getByRole("button", { name: /检查/ }));
-    await screen.findByText("✅ 云端有回话（地址能打通）");
-    const line = await screen.findByText(/没给这个登录角色授权/);
+    await screen.findByText("✅ 云端连接正常");
+    const line = await screen.findByText(/没有给这个账号授权/);
     expect(line.textContent).not.toContain("钥匙");
     expect(screen.queryByText(/地址或钥匙不对/)).toBeNull();
   });

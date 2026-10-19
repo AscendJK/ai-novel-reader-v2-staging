@@ -192,7 +192,7 @@ export function flushUnsentText(o: FlushUnsentOutcome): string {
   if (o.pushed === 0 && o.still === 0) return "";
   const parts: string[] = [];
   if (o.pushed > 0) parts.push(`那几格改动补上了 ${o.pushed} 处`);
-  if (o.still > 0) parts.push(`还有 ${o.still} 处没上云（云端这会儿还不通，下次开机再试）`);
+  if (o.still > 0) parts.push(`还有 ${o.still} 处没同步（云端暂时连不上，下次打开应用时再试）`);
   return parts.join("，");
 }
 
@@ -201,6 +201,6 @@ export function unsentSummaryText(entries: UnsentEntry[]): string {
   if (entries.length === 0) return "";
   const byKind = new Map<UnsentKind, number>();
   for (const e of entries) byKind.set(e.kind, (byKind.get(e.kind) ?? 0) + 1);
-  const detail = [...byKind.entries()].map(([k, n]) => `${UNSENT_KIND_LABEL[k]} ${n} 格`).join("、");
-  return `有 ${entries.length} 处改动还没上云（${detail}）——云端掉线那阵子在这台改的，云上那份还是旧的；点「补发」再试一次`;
+  const detail = [...byKind.entries()].map(([k, n]) => `${UNSENT_KIND_LABEL[k]} ${n} 处`).join("、");
+  return `有 ${entries.length} 处改动还没同步到云端（${detail}）——断网期间在这台设备上修改的，云端那份还是旧的；点「补发」再试一次`;
 }

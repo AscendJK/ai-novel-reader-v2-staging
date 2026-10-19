@@ -49,18 +49,18 @@ function errorText(kind: CloudErrorKind | undefined): string {
 function cloudFixHint(kind: CloudErrorKind | undefined): string | null {
   switch (kind) {
     case "key_bad":
-      return "多半是「项目地址」与「Publishable Key」不是同一朵云，或者地址抄错了一位：到云控制台 Settings → API 里各复制一次，按「保存地址与钥匙」，再重新登录一次。";
+      return "多半是「项目地址」与「Publishable Key」不是同一个云项目，或者地址抄错了一位：到云控制台 Settings → API 里各复制一次，点「保存地址与钥匙」，再重新登录一次。";
     case "not_signed_in":
-      return "会话过期或这台还没登录：点右边「退出云端」→ 填云端邮箱与密码 → 「登录云端」一次。";
+      return "登录已过期或这台设备还没登录：点右边「退出云端」→ 填云端邮箱与密码 → 点「登录云端」。";
     case "offline":
-      return "地址没通：先把「项目地址」整串核对一遍（域名抄错一位就解析不出来），再看这台机器能不能访问外网。";
+      return "地址没连上：先把「项目地址」整串核对一遍（域名抄错一位就解析不出来），再看这台设备能不能访问外网。";
     case "table_missing":
     case "data_table_missing":
     case "bucket_missing":
     case "policy_missing":
     case "grant_missing":
     case "data_grant_missing":
-      return "这朵云还没建好：照 CLOUD-SETUP.md 把建库脚本跑一遍（表、桶、三十二条策略缺哪一样，红字里会点名）。";
+      return "云端书库还没配置完成：照 CLOUD-SETUP.md 指南把初始化脚本在云控制台跑一遍（缺哪一样，红字里会点名）。";
     case "bad_credentials":
       return "云端账号或密码不对：这个账号要在云控制台里建（应用里没有注册入口）。";
     default:
@@ -202,8 +202,8 @@ export function CloudSettings() {
         </CardTitle>
         <CardDescription>
           云端是可选的第三份副本：不开、不登录，本地阅读与后端书库一点都不受影响。
-          这里的地址与钥匙只由你自己填，只存在这台浏览器的本地库里，永不同步到后端。
-          书是全用户共用的：同一朵云里别人传的书你也能取回来看；你的笔记、摘要、图谱、进度是各人一格，别人看不见。
+          这里的地址与钥匙只由你自己填，只保存在这台浏览器的本地存储里，永不同步到后端。
+          书是全用户共用的：同一云项目里别人传的书你也能取回来看；你的笔记、摘要、图谱、进度是各自独立的，别人看不见。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -225,12 +225,12 @@ export function CloudSettings() {
 
         <div className="space-y-1">
           <Label htmlFor="cloud-baseurl" className="text-xs">项目地址</Label>
-          <Input id="cloud-baseurl" name="cloud-baseurl" placeholder="https://（把你那朵云的项目地址整段粘进来）"
+          <Input id="cloud-baseurl" name="cloud-baseurl" placeholder="https://（把你的云项目地址整段粘进来）"
             value={draftUrl} onChange={(e) => setDraftUrl(e.target.value)} disabled={phase === "off"} />
         </div>
         <div className="space-y-1">
-          <Label htmlFor="cloud-key" className="text-xs">Publishable Key（可公开的那把）</Label>
-          <Input id="cloud-key" name="cloud-key" type="password" placeholder="控制台里那把可公开的钥匙，只存本机"
+          <Label htmlFor="cloud-key" className="text-xs">Publishable Key（可公开的密钥）</Label>
+          <Input id="cloud-key" name="cloud-key" type="password" placeholder="云控制台里那把可公开的密钥，只保存在本机"
             value={draftKey} onChange={(e) => setDraftKey(e.target.value)} disabled={phase === "off"} />
         </div>
         <Button variant="outline" size="sm" onClick={() => void handleSave()}
@@ -265,7 +265,7 @@ export function CloudSettings() {
             <div className="space-y-0.5">
               <p className="text-xs text-muted-foreground">
                 已登录这台浏览器的云端账号
-                {expiresAt ? ` · 会话到 ${new Date(expiresAt).toLocaleString()} 需要重新登录` : ""}
+                {expiresAt ? ` · 登录有效期到 ${new Date(expiresAt).toLocaleString()}，到期后需要重新登录` : ""}
               </p>
               {/* 两个身份最容易混：书架顶上那个本地用户名跟这朵云没关系。已登录之后登录框收起来了，
                   所以这一句在**这一支**也要写一遍（2026-10-16 制作人就是在这儿问的）。 */}
@@ -296,15 +296,15 @@ export function CloudSettings() {
                   云端照样答你（401 Invalid API key），`reachable` 也是 true，两行会当场打嘴。
                   反过来的假话也堵着：`offline`/`illegal_char` 连一发都没出去，不许报"有回话"。
                   原因写在第三行那一句里，这里不重复同一句话。 */}
-              <li>{probe.reachable ? "✅ 云端有回话（地址能打通）" : "❌ 云端没有回话"}</li>
-              <li>{probe.signedIn ? "✅ 有云端会话" : "⚠ 没有云端会话（下面的列表会是空的）"}</li>
-              <li>{probe.readable ? `✅ 读得到目录：${probe.rows} 本` : `❌ ${errorText(probe.error)}`}</li>
+              <li>{probe.reachable ? "✅ 云端连接正常" : "❌ 云端没有响应"}</li>
+              <li>{probe.signedIn ? "✅ 已登录云端账号" : "⚠ 还没登录云端账号（下面的列表会是空的）"}</li>
+              <li>{probe.readable ? `✅ 能读到云端书库：${probe.rows} 本` : `❌ ${errorText(probe.error)}`}</li>
               {/*
                 这一颗**只答「读得到吗」**，写入那一格不在它的判据里（那一问要走导入／补发那条真路）。
                 ⚠ 别再写成"写入要等上传功能上线"——那句从 P2 之后就是假话了：导入即推上云、
                 没成的挂「还没上云 N 本」＋「补发」、指认原文件时连原文一起传，全都在跑。
               */}
-              <li className="text-muted-foreground">ℹ 这一颗只验「读得到吗」；上传成不成看导入那一步的回执</li>
+              <li>ℹ 这里只检查「能否读取云端」；上传是否成功，以导入那一步的提示为准</li>
               {!probe.readable && fixHint && (
                 <li className="text-muted-foreground" data-cloud-fix-hint>👉 {fixHint}</li>
               )}

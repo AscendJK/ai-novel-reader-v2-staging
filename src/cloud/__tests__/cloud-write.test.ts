@@ -158,35 +158,35 @@ describe("判据 4｜㉖-A 失败挂着、手动补发（不自动重试）", ()
     expect(await loadCloudBytes(items[0].contentHash)).not.toBeNull();
     expect(await cloudPendingBytesTotal()).toBe(new TextEncoder().encode(BODY_A).length);
     const text = cloudPendingText(items[0]);
-    expect(text).toContain("还没上云");
+    expect(text).toContain("还没上传到云端");
     expect(text).toContain(CLOUD_ERROR_TEXT.server);
   });
 
-  it("表还没建 → 那一句说的是「那张表还没建」，不许混成「云端没有这个文件」（§22 那格真缺陷的写腿版）", async () => {
+  it("表还没建 → 那一句说的是「云端书库还没有初始化」，不许混成「云端没有这个文件」（§22 那格真缺陷的写腿版）", async () => {
     fake.setOptions({ tableMissing: true });
     const outcome = await pushBookToCloud(target("n1", "甲", BODY_A), { cloudFetch: fake.fetchImpl });
     expect(outcome.status).toBe("queued");
     const items = await loadCloudPending();
     expect(items[0].lastReason).toBe("table_missing");
     const text = cloudPendingText(items[0]);
-    expect(text).toContain("那张表还没建");
+    expect(text).toContain("云端书库还没有初始化");
     expect(text).not.toContain("云端没有这个文件");
   });
 
-  it("桶还没建 → 说的是「桶还没建」（真云实测 400 `NoSuchBucket` 那一格）", async () => {
+  it("存储空间还没有建立 → 说的是「存储空间还没有建立」（真云实测 400 `NoSuchBucket` 那一格）", async () => {
     fake.setOptions({ bucketMissing: true });
     await pushBookToCloud(target("n1", "甲", BODY_A), { cloudFetch: fake.fetchImpl });
     const items = await loadCloudPending();
     expect(items[0].lastReason).toBe("bucket_missing");
-    expect(cloudPendingText(items[0])).toContain("桶还没建");
+    expect(cloudPendingText(items[0])).toContain("存储空间还没有建立");
   });
 
-  it("策略没配 → 说的是「行级安全策略还没配」，并点名少 `for update` 那条", async () => {
+  it("策略没配 → 说的是「访问规则还没配置」", async () => {
     fake.setOptions({ writeForbidden: true });
     await pushBookToCloud(target("n1", "甲", BODY_A), { cloudFetch: fake.fetchImpl });
     const items = await loadCloudPending();
     expect(items[0].lastReason).toBe("policy_missing");
-    expect(cloudPendingText(items[0])).toContain("策略");
+    expect(cloudPendingText(items[0])).toContain("访问规则");
   });
 
   it("两本挂着 → 点一次「补发」恰好两发上传，成的一本都不留、没成的次数加一", async () => {
@@ -216,10 +216,10 @@ describe("判据 4｜㉖-A 失败挂着、手动补发（不自动重试）", ()
     expect(items).toHaveLength(1);
     expect(items[0].attempts).toBe(2);
     expect(items[0].lastReason).toBe("server");
-    expect(cloudPendingText(items[0])).toContain("第 2 次没成");
+    expect(cloudPendingText(items[0])).toContain("已重试 2 次未成功");
   });
 
-  it("挂着的那本字节已经不在这台机器上了 → 一发请求都不发，只说「重新选一次这本文件」", async () => {
+  it("挂着的那本字节已经不在这台机器上了 → 一发请求都不发，只说「重新选择一次这本书的文件」", async () => {
     await enqueueCloudPending({
       novelId: "n9",
       contentHash: hashOf(BODY_A),
@@ -233,7 +233,7 @@ describe("判据 4｜㉖-A 失败挂着、手动补发（不自动重试）", ()
     const out = await flushCloudPending({ cloudFetch: fake.fetchImpl });
     expect(out[0]).toMatchObject({ status: "queued", reason: "bytes_gone" });
     expect(fake.calls).toHaveLength(0);
-    expect(cloudPendingText((await loadCloudPending())[0])).toContain("重新选一次");
+    expect(cloudPendingText((await loadCloudPending())[0])).toContain("重新选择一次");
   });
 });
 
@@ -250,7 +250,7 @@ describe("判据 6｜配额闸：到了线拒写并明说「已用 X/Y」，不�
     const receipt = cloudReceiptText(outcome, "甲") ?? "";
     expect(receipt).toContain("已用");
     expect(receipt).toContain("补发");
-    expect(cloudPendingText((await loadCloudPending())[0])).toContain("先不传");
+    expect(cloudPendingText((await loadCloudPending())[0])).toContain("暂时不上传");
   });
 
   /**

@@ -84,7 +84,7 @@ describe("判据 1｜写那一行：按主键去重、把那一行要回来核�
       caught = e as CloudError;
     }
     expect(caught?.kind).toBe("policy_missing");
-    expect(caught?.message).toContain("策略");
+    expect(caught?.message).toContain("访问规则");
   });
 });
 
@@ -146,7 +146,7 @@ describe("判据 4｜表还没建那种红要说准是哪张表", () => {
       caught = e as CloudError;
     }
     expect(caught?.kind).toBe("data_table_missing");
-    expect(caught?.message).toContain("cloud_data");
+    expect(caught?.message).toContain("云端存放阅读数据的表还没有建立");
     expect(caught?.message).not.toContain("cloud_books");
   });
 
@@ -159,7 +159,7 @@ describe("判据 4｜表还没建那种红要说准是哪张表", () => {
       caught = e as CloudError;
     }
     expect(caught?.kind).toBe("data_grant_missing");
-    expect(caught?.message).toContain("cloud_data");
+    expect(caught?.message).toContain("没有给这个账号授权");
   });
 
   it("没会话那一发先被闸住：不发网络请求，红说「云端还没登录」", async () => {
