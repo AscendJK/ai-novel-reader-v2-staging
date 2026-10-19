@@ -161,14 +161,13 @@ create trigger cloud_data_arrived
   before insert or update on public.cloud_data
   for each row execute function public.cloud_data_stamp();
 
--- ── 6. Realtime（件二）：把 `cloud_data` 挂进 supabase_realtime 那个发布 ─────────
+-- ── 5. Realtime（件二）：把 `cloud_data` 挂进 supabase_realtime 那个发布 ─────────
 --    前端拿 postgres_changes 订这张表（按登录者的 `owner_id` 过滤——RLS 在 Realtime 通道上
 --    照样生效，收到的本来就只有自己的行）。
 --    ⚠ 第一版这里写的是裸 `alter publication ... add table`，注释还声称"幂等"——**是错的**：
 --    表已经在发布里时重跑整份脚本会报 42710 already member（制作人 2026-10-17 真跑撞出来）。
 --    正解＝DO 块接住那枚错（Postgres 没有 add table if not exists），已挂上就什么都不做。
 --    撤（清场时）：alter publication supabase_realtime drop table public.cloud_data;
-select count(*) from pg_publication where pubname = 'supabase_realtime';
 do $$
 begin
   alter publication supabase_realtime add table public.cloud_data;
@@ -190,7 +189,7 @@ alter table public.cloud_data replica identity full;
 --       这不是脚本能修的，记录在此免得后人再去试 filter。
 grant select on public.cloud_data to supabase_realtime_admin;
 
--- ── 7. 向量底座（件三）：**每引擎一张表** + 一只检索路由函数 ──────────────────
+-- ── 6. 向量底座（件三）：**每引擎一张表** + 一只检索路由函数 ──────────────────
 --    口径（制作人拍）：**书共享 ⇒ 向量共享**——登录者读得到同一朵云里任何一本书的向量；
 --    写只认自己（往别人名下塞格会被策略挡回 403）；删给本人与 admin。
 --    **编码不在前端做**：向量由制作人搭的付费公共服务器算好、回浏览器，经本机缓存
@@ -317,7 +316,7 @@ end $$;
 revoke all on function public.match_rag_chunks(vector, text, text, int) from public, anon;
 grant execute on function public.match_rag_chunks(vector, text, text, int) to authenticated;
 
--- ── 8. 跑完必复验（这几发都是只读，列在这是为了让照做的人能自己核）──────────
+-- ── 7. 跑完必复验（这几发都是只读，列在这是为了让照做的人能自己核）──────────
 -- 二十八条表侧策略（books 4＋data 4＋向量五表×4=20）＋四条桶侧策略，判据＝32 条：
 --   select schemaname||'.'||tablename||' | '||policyname||' | '||cmd||' | '||coalesce(qual,'-')||' | '||coalesce(with_check,'-')
 --     from pg_policies

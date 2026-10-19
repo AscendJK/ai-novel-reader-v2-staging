@@ -518,7 +518,7 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
       return json(200, data.filter(matches));
     }
 
-    // ── 向量底座（件三）：表 + RPC。形状照建库 SQL 第 7 步的 RLS：
+    // ── 向量底座（件三）：表 + RPC。形状照建库 SQL 第 6 步的 RLS：
     //    select 全放行（共享口径）、写只认自己（盖 owner 章）、RPC 走 POST。──
     if (path.includes("/rest/v1/cloud_rag_vectors")) {
       const vecToken = tokens.get(token);
