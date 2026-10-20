@@ -201,7 +201,9 @@ describe("块 1：入口与云无关（云关着也点得动、指纹照样落�
     fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
     pickFile(container);
 
-    await waitFor(() => expect(hashStore.get(NOHASH)?.contentHash).toBe(PICK_HASH));
+    // 5s：全量并发（8 worker 抢 CPU）时"读文件字节→sha256→落库"这条异步链会让默认 1s 的
+    // waitFor 超时（实测偶发红）；这里等的是行为，不是等时间
+    await waitFor(() => expect(hashStore.get(NOHASH)?.contentHash).toBe(PICK_HASH), { timeout: 5000 });
     expect(setNovelContentHash).toHaveBeenCalledWith(NOHASH, PICK_HASH);
     // 后端那一格：这一发补的是"别的设备按内容认这本"的凭据
     expect(apiFetch).toHaveBeenCalledWith(`/api/novels/${NOHASH}/hash`, expect.objectContaining({ method: "PATCH" }));
@@ -210,7 +212,7 @@ describe("块 1：入口与云无关（云关着也点得动、指纹照样落�
     expect(fake.calls.filter((c) => c.path.includes("/rest/v1/"))).toHaveLength(0);
     expect(objectWrites()).toHaveLength(0);
     // 回执不许拿云端那几句来凑（这一格他读的是"我不用云"的场景）
-    await waitFor(() => expect(noticeOf(container)).toContain("已重新识别完成"));
+    await waitFor(() => expect(noticeOf(container)).toContain("已重新识别完成"), { timeout: 5000 });
     expect(noticeOf(container)).not.toContain("云端开关");
     expect(noticeOf(container)).not.toContain("上云");
   });
@@ -276,7 +278,7 @@ describe("A5：后端那一格补不上时，回执如实说、本机那格不�
     fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
     pickFile(container);
 
-    await waitFor(() => expect(noticeOf(container)).toContain("已重新识别完成"));
+    await waitFor(() => expect(noticeOf(container)).toContain("已重新识别完成"), { timeout: 5000 });
     expect(noticeOf(container), "后端明明收下了还说没补上＝把成功说成失败").not.toContain("没能更新");
   });
 
@@ -315,7 +317,7 @@ describe("指认做成之后才叫那一声（onDone）", () => {
     fireEvent.click(container.querySelector(`[data-hash-pick="${NOHASH}"]`) as HTMLButtonElement);
     pickFile(container);
 
-    await waitFor(() => expect(noticeOf(container)).toContain("已重新识别完成"));
+    await waitFor(() => expect(noticeOf(container)).toContain("已重新识别完成"), { timeout: 5000 });
     expect(onDone, "做成一次都不叫＝用户还得自己刷页面").toHaveBeenCalledTimes(1);
     expect(onDone.mock.invocationCallOrder[0], "那一叫要排在'本机落住'之后")
       .toBeGreaterThan(vi.mocked(setNovelContentHash).mock.invocationCallOrder[0]);

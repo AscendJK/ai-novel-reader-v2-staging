@@ -40,8 +40,8 @@ jobs:
       - name: Lint (含 server/ 纯 JS 的 no-undef 类崩溃检查)
         run: npm run lint
 
-      - name: Unit tests
-        run: npm test
+      - name: Unit tests (含覆盖率回退闸)
+        run: npm run test:coverage
 
       - name: Backup/restore probe (server 端 SQLite 链，需 better-sqlite3 原生模块)
         run: npm run probe:backup

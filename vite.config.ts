@@ -149,6 +149,17 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "json", "html"],
       exclude: ["node_modules/", "src/test/"],
+      /**
+       * 回退闸：`npm run test:coverage` 低于这些线就红。数字取 2026-10-20 实测
+       * （语句 ≈81.4%／行 ≈81%／函数 ≈74%／分支 ≈62%）下浮一档——守的是"有人删判据"
+       * 这一形，不是逼每一笔都涨。只在这一条命令里生效（`npm test` 不插桩）。
+       */
+      thresholds: {
+        statements: 78,
+        lines: 78,
+        functions: 70,
+        branches: 58,
+      },
     },
   },
 });

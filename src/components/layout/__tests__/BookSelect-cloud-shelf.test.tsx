@@ -1034,7 +1034,8 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
     expect(json.chapterIndex).toBe(2);
     expect(json, "章 id 与本机 novelId 都是导入那一刻现造的 UUID，压根不许上云").not.toHaveProperty("chapterId");
     expect(json).not.toHaveProperty("novelId");
-    expect(noticeOf(c)).toContain("已同步到云端");
+    // 回执是这条异步链的后半段写的：同步断言在全量并发时会跑在它前面（实测偶发红），必须等
+    await waitFor(() => expect(noticeOf(c)).toContain("已同步到云端"), { timeout: 5000 });
     // 第五轮块 3：指认顺手把**原文那份字节**也送上云。它落在 `cloud_books` 那一行与桶里那只对象上，
     // **不在** `cloud_data` 上——所以上面"恰好一发"那一句数不到它，两处各判一次（这里判真发出去了）
     await waitFor(() => expect(objectCalls().length, "原文那一发要真打出去").toBeGreaterThan(0));
