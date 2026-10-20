@@ -25,7 +25,7 @@ vi.mock("@/lib/user-utils", () => ({
 }));
 
 import { isCacheReady, downloadAndCache } from "../tts-cache";
-import { prepareTTS, checkTTSCache } from "../zipvoice-engine";
+import { prepareTTS, checkTTSCache, isIOSDevice } from "../zipvoice-engine";
 import { isLoggedIn } from "@/lib/user-utils";
 
 const mockIsLoggedIn = vi.mocked(isLoggedIn);
@@ -33,6 +33,15 @@ const mockIsCacheReady = vi.mocked(isCacheReady);
 const mockDownloadAndCache = vi.mocked(downloadAndCache);
 const mockPrepareTTS = vi.mocked(prepareTTS);
 const mockCheckTTSCache = vi.mocked(checkTTSCache);
+const mockIOS = vi.mocked(isIOSDevice);
+const originalStorage = navigator.storage;
+
+function setEstimate(fn: (() => Promise<unknown>) | undefined) {
+  Object.defineProperty(navigator, "storage", {
+    configurable: true,
+    value: fn ? { estimate: fn } : undefined,
+  });
+}
 
 describe("preloadZipVoice", () => {
   beforeEach(() => {
@@ -42,6 +51,8 @@ describe("preloadZipVoice", () => {
     mockDownloadAndCache.mockResolvedValue(undefined);
     mockPrepareTTS.mockResolvedValue(undefined);
     mockCheckTTSCache.mockResolvedValue({ wasmReady: true, modelReady: true, vocoderReady: true });
+    mockIOS.mockReturnValue(false);
+    setEstimate(undefined);
   });
 
   // 每个测试结束等待单例 Promise 完全结算，避免泄漏到下一个测试
@@ -49,6 +60,7 @@ describe("preloadZipVoice", () => {
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
+    Object.defineProperty(navigator, "storage", { configurable: true, value: originalStorage });
   });
 
   it("未登录时跳过（不做任何网络/缓存操作）", async () => {
@@ -123,5 +135,37 @@ describe("preloadZipVoice", () => {
     expect(s1).toBe("ready");
     expect(s2).toBe("ready");
     expect(mockDownloadAndCache).toHaveBeenCalledTimes(1);
+  });
+
+  it("iOS 剩余配额不足 500MB ⇒ failed，一发下载都不开始（避免下到一半被系统杀）", async () => {
+    mockIOS.mockReturnValue(true);
+    setEstimate(async () => ({ quota: 600 * 1024 * 1024, usage: 200 * 1024 * 1024 })); // 剩 400MB
+
+    const status = await preloadZipVoice();
+
+    expect(status).toBe("failed");
+    expect(mockPrepareTTS).not.toHaveBeenCalled();
+    expect(mockDownloadAndCache).not.toHaveBeenCalled();
+  });
+
+  it("iOS 配额足够 ⇒ 照常准备并下载，最终 ready", async () => {
+    mockIOS.mockReturnValue(true);
+    setEstimate(async () => ({ quota: 2 * 1024 * 1024 * 1024, usage: 100 * 1024 * 1024 }));
+
+    const status = await preloadZipVoice();
+
+    expect(status).toBe("ready");
+    expect(mockPrepareTTS).toHaveBeenCalled();
+    expect(mockDownloadAndCache).toHaveBeenCalled();
+  });
+
+  it("iOS 拿不到 estimate（API 不存在/抛错）⇒ 不拦，继续下载", async () => {
+    mockIOS.mockReturnValue(true);
+    setEstimate(async () => { throw new Error("estimate unavailable"); });
+
+    const status = await preloadZipVoice();
+
+    expect(status).toBe("ready");
+    expect(mockDownloadAndCache).toHaveBeenCalled();
   });
 });

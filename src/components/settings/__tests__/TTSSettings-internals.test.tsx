@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { TTSSettings } from "@/components/settings/TTSSettings";
 import { useTTSStore, __resetTTSSettingsCache, type TTSEngine } from "@/stores/tts-store";
+import { generateAudioFull, loadModel } from "@/tts/zipvoice-engine";
+import { synthesizeServer } from "@/tts/server-engine";
 
 /**
  * `TTSSettings` 内部那一层——浏览器档（`e2e/specs/f-rag-tts.spec.ts` 的 F10~F12）量不到的另一半。
@@ -21,6 +23,7 @@ const fake = vi.hoisted(() => ({
   status: { supported: true, ready: false, reason: "" },
   statusCalls: 0,
   hasManager: false,
+  audioState: "running",
   log: [] as string[],
   spoken: [] as string[],
   getVoices: () => [] as unknown[],
@@ -40,7 +43,7 @@ vi.mock("@/tts/server-engine", () => ({
     fake.statusCalls++;
     return { ...fake.status };
   },
-  synthesizeServer: async () => ({ samples: new Float32Array(4), sampleRate: 24000 }),
+  synthesizeServer: vi.fn(async () => ({ samples: new Float32Array(4), sampleRate: 24000 })),
 }));
 
 // stop 与"改设置"都往同一条时间线打点：只看终态分不出先后，这里分得出
@@ -98,11 +101,17 @@ function makeStream() {
 class FakeAudioContext {
   state = "running";
   destination = {};
-  resume() { return Promise.resolve(); }
+  constructor() { this.state = fake.audioState; }
+  resume() { this.state = fake.audioState; return Promise.resolve(); }
   close() { return Promise.resolve(); }
   createBuffer() { return { copyToChannel: () => undefined }; }
   createBufferSource() {
-    return { buffer: null, connect: () => undefined, start: () => undefined, stop: () => undefined, onended: null };
+    return {
+      buffer: null, connect: () => undefined,
+      start: () => fake.log.push("preview-start"),
+      stop: () => fake.log.push("preview-stop"),
+      onended: null as (() => void) | null,
+    };
   }
 }
 
@@ -153,10 +162,14 @@ describe("TTSSettings 内部：切引擎、试听、逐帧解析与语音列表"
     fake.status = { supported: true, ready: false, reason: "" };
     fake.statusCalls = 0;
     fake.hasManager = false;
+    fake.audioState = "running";
     fake.log = [];
     fake.spoken = [];
     fake.getVoices = () => [];
     fake.fetch = null;
+    vi.mocked(loadModel).mockReset().mockResolvedValue(undefined);
+    vi.mocked(generateAudioFull).mockReset().mockResolvedValue({ audio: new Float32Array(4), sampleRate: 24000 });
+    vi.mocked(synthesizeServer).mockReset().mockResolvedValue({ samples: new Float32Array(4), sampleRate: 24000 });
     __resetTTSSettingsCache();
   });
 
@@ -381,5 +394,55 @@ describe("TTSSettings 内部：切引擎、试听、逐帧解析与语音列表"
     await settle(30_000);
 
     expect(screen.getByText("服务端推理已就绪（模型已下载到服务器，可直接朗读/试听）")).toBeInTheDocument();
+  });
+
+  describe("试听的真实音频链", () => {
+  it("浏览器推理试听：先 loadModel 再 generateAudioFull，建成 buffer 并 start；60 秒兜底 stop", async () => {
+    await mount("zipvoice", { voiceId: "45" });
+    fireEvent.click(screen.getByRole("button", { name: "试听" }));
+    await settle(10);
+
+    expect(loadModel, "试听前必须先加载模型（正文会自己 load，试听不会）").toHaveBeenCalled();
+    expect(generateAudioFull).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ voice: "45" }),
+    );
+    expect(fake.log).toContain("preview-start");
+
+    await settle(60_000);
+    expect(fake.log, "60 秒兜底要停掉，不能一直挂着音频").toContain("preview-stop");
+  });
+
+  it("服务端试听：synthesizeServer 出样本、buffer 播放、60 秒兜底", async () => {
+    fake.status = { supported: true, ready: true, reason: "" };
+    await mount("server", { voiceId: "45" });
+    fireEvent.click(screen.getByRole("button", { name: "试听" }));
+    await settle(10);
+
+    expect(synthesizeServer).toHaveBeenCalled();
+    expect(fake.log).toContain("preview-start");
+    await settle(60_000);
+    expect(fake.log).toContain("preview-stop");
+  });
+
+  it("AudioContext 被拦截 ⇒ 不 start，屏幕给一句可操作的提示", async () => {
+    fake.audioState = "suspended";
+    await mount("zipvoice", { voiceId: "45" });
+    fireEvent.click(screen.getByRole("button", { name: "试听" }));
+    await settle(10);
+
+    expect(fake.log).not.toContain("preview-start");
+    expect(screen.getByText(/浏览器阻止了自动播放/)).toBeInTheDocument();
+  });
+
+  it("生成失败 ⇒ 屏幕写「试听失败：原因」，按钮恢复可点", async () => {
+    vi.mocked(generateAudioFull).mockRejectedValueOnce(new Error("模型炸了"));
+    await mount("zipvoice", { voiceId: "45" });
+    fireEvent.click(screen.getByRole("button", { name: "试听" }));
+    await settle(10);
+
+    expect(screen.getByText("试听失败：模型炸了")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "试听" })).toBeEnabled();
+  });
   });
 });

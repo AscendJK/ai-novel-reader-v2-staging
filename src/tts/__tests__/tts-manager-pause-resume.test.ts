@@ -10,6 +10,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { TTSManager, type TTSChunk } from "../tts-manager";
+import { generateAudio } from "../zipvoice-engine";
 
 // ── 可控 AudioContext mock ──
 type ResumeBehavior = "running" | "stay-suspended" | "reject" | "deferred";
@@ -371,6 +372,68 @@ describe("R-42 Web Speech 暂停：cancel 触发的 onend 不得被当成播完"
     expect(ok).toBe(true);
     await flush(120);
     expect(speechState.spoken).toHaveLength(2);
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+});
+
+describe("Kokoro 调速与音量音高", () => {
+  it("播放中改倍速 ⇒ 当前 chunk 用新参数重新生成，不混两套语速", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(40);
+    const before = vi.mocked(generateAudio).mock.calls.length;
+
+    manager.setPlaybackRate(1.5);
+    await flush(60);
+
+    expect(vi.mocked(generateAudio).mock.calls.length, "改倍速必须重生成当前 chunk").toBeGreaterThan(before);
+    expect(manager.getCurrentChunkIndex()).toBe(0);
+
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+
+  it("暂停中改倍速 ⇒ 不擅自开播，只作废旧预生成", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(40);
+    manager.pause();
+    await flush(10);
+    const before = vi.mocked(generateAudio).mock.calls.length;
+
+    manager.setPlaybackRate(2);
+    await flush(80);
+
+    expect(vi.mocked(generateAudio).mock.calls.length, "暂停中 seek 会把会话直接播起来").toBe(before);
+    expect(manager.isPaused()).toBe(true);
+
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+
+  it("音量/音高夹取后交给 Web Speech", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("webspeech");
+    const cb = makeCallbacks();
+    manager.setVolume(2);   // 夹到 1
+    manager.setPitch(0.1);  // 夹到 0.5
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(90);
+
+    const utterance = speechState.spoken.at(-1)!;
+    expect(utterance.volume).toBe(1);
+    expect(utterance.pitch).toBe(0.5);
+
     manager.stop();
     await chain;
     manager.destroy();

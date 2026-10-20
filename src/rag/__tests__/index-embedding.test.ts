@@ -13,6 +13,9 @@ const h = vi.hoisted(() => {
     initVectors: 1,
     initCalls: 0,
     fromBufferCalls: [] as unknown[][],
+    searchResults: [] as { chunk: { content: string; chapterIndex?: number }; score: number }[],
+    supportsRange: false,
+    searchCalls: 0,
     lruEvictCb: null as ((key: string) => void) | null,
     idbEvictCb: null as ((entries: { id: string }[]) => void) | null,
   };
@@ -39,7 +42,8 @@ const h = vi.hoisted(() => {
       this.vectors = Array.from({ length: state.initVectors }, () => new Float32Array(4));
       onProgress?.({ phase: "done" });
     }
-    async search() { return []; }
+    async search() { state.searchCalls += 1; return state.searchResults; }
+    supportsChapterRange() { return state.supportsRange; }
     dispose() { spies.dispose(); }
     static fromArrayBuffer(buffer: ArrayBuffer, chunks: unknown[], dim: number, engine: string) {
       state.fromBufferCalls.push([buffer, chunks, dim, engine]);
@@ -82,7 +86,7 @@ vi.mock("@/lib/quota-guard", () => ({
 }));
 vi.mock("../qa-context-cache", () => ({ invalidateQaContext: vi.fn() }));
 
-import { buildIndex, getRetriever, getEmbeddingMeta } from "../index";
+import { buildIndex, getRetriever, getEmbeddingMeta, retrieveRelevant, retrieveRelevantWithDetails, retrieveRelevantForRange } from "../index";
 
 const ENGINE = "Xenova/bge-small-zh-v1.5";
 const CHAPTERS = [{ title: "第1章", content: "这是第一章的正文，用来构建嵌入索引。" }];
@@ -94,6 +98,9 @@ beforeEach(() => {
   h.state.initVectors = 1;
   h.state.initCalls = 0;
   h.state.fromBufferCalls = [];
+  h.state.searchResults = [];
+  h.state.supportsRange = false;
+  h.state.searchCalls = 0;
   m.ragGet.mockResolvedValue(undefined);
   m.ragDelete.mockResolvedValue(undefined);
   m.ragPut.mockResolvedValue(undefined);
@@ -168,6 +175,55 @@ describe("嵌入索引：IDB 缓存", () => {
     expect(h.state.fromBufferCalls).toHaveLength(0);
     expect(h.state.initCalls).toBe(1);
     expect(r).toBeInstanceOf(h.MockEmbeddingRetriever);
+  });
+});
+
+describe("嵌入检索的降级与范围", () => {
+  it("embedding 命中 ⇒ engine=嵌入引擎，结果映射 content/score", async () => {
+    const N = novelId();
+    await buildIndex(N, CHAPTERS, ENGINE);
+    h.state.searchResults = [{ chunk: { content: "命中片段", chapterIndex: 0 }, score: 0.9 }];
+
+    const out = await retrieveRelevantWithDetails(N, "第一章正文", 3, ENGINE);
+
+    expect(out.engine).toBe(ENGINE);
+    expect(out.results).toEqual([{ content: "命中片段", score: 0.9 }]);
+    expect(out.text).toContain("[相关度: 0.900] 命中片段");
+  });
+
+  it("embedding 零命中 ⇒ 降级 TF-IDF，不拿空结果交差", async () => {
+    const N = novelId();
+    await buildIndex(N, CHAPTERS, ENGINE);
+    h.state.searchResults = [];
+
+    const out = await retrieveRelevantWithDetails(N, "第一章正文", 3, ENGINE);
+    expect(out.engine, "向量检索为空必须降级，不是引擎报 embedding").toBe("tfidf");
+    expect(out.text).toContain("[TF-IDF]");
+    expect(out.results.length).toBeGreaterThan(0);
+  });
+
+  it("retrieveRelevant 同一条降级链：返回 TF-IDF 正文", async () => {
+    const N = novelId();
+    await buildIndex(N, CHAPTERS, ENGINE);
+    h.state.searchResults = [];
+
+    const text = await retrieveRelevant(N, "第一章正文", 3, ENGINE);
+    expect(text).toContain("第一章");
+    expect(text.length).toBeGreaterThan(0);
+  });
+
+  it("范围检索只留范围内的 embedding 命中", async () => {
+    const N = novelId();
+    await buildIndex(N, CHAPTERS, ENGINE);
+    h.state.searchResults = [
+      { chunk: { content: "第0章命中", chapterIndex: 0 }, score: 0.8 },
+      { chunk: { content: "第5章命中", chapterIndex: 5 }, score: 0.9 },
+    ];
+
+    const out = await retrieveRelevantForRange(N, "正文", 0, 0, 3, ENGINE);
+
+    expect(out.engine).toBe(ENGINE);
+    expect(out.results.map((r) => r.content), "范围外那一块不许混进来").toEqual(["第0章命中"]);
   });
 });
 

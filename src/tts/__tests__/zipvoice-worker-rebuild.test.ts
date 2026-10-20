@@ -35,6 +35,8 @@ class MockWorker {
   terminated = false;
   initCount = 0;
   generateCount = 0;
+  sentTexts: string[] = [];
+  lastGenerateId: number | undefined;
   private listeners = new Set<(e: MessageEvent) => void>();
   addEventListener(type: string, fn: (e: MessageEvent) => void) {
     if (type === "message") this.listeners.add(fn);
@@ -47,16 +49,21 @@ class MockWorker {
     this.onmessage?.(e);
     for (const fn of [...this.listeners]) fn(e);
   }
-  postMessage(msg: { type: string; id?: number }) {
+  postMessage(msg: { type: string; id?: number; text?: string }) {
     if (this.terminated) return;
     if (msg.type === "init") {
       this.initCount++;
       setTimeout(() => this.emit({ type: "sherpa-onnx-tts-ready" }), 0);
     } else if (msg.type === "generate") {
       this.generateCount++;
+      this.sentTexts.push(msg.text ?? "");
+      this.lastGenerateId = msg.id;
       if (!this.autoRespond) return; // 模拟 wasm 同步推理仍在跑
       setTimeout(() => this.emit({ type: "sherpa-onnx-tts-result", id: msg.id, samples: new Float32Array(24000) }), 5);
     }
+  }
+  respond(id = this.lastGenerateId) {
+    this.emit({ type: "sherpa-onnx-tts-result", id, samples: new Float32Array(24000) });
   }
   terminate() { this.terminated = true; }
   fireError(message: string) {
@@ -67,7 +74,7 @@ class MockWorker {
 const mockWorkers: MockWorker[] = [];
 const globalAny = globalThis as Record<string, unknown>;
 
-import { loadModel, generateAudio, isModelLoaded, resetWorker, setWorkerPoolSize } from "../zipvoice-engine";
+import { loadModel, generateAudio, generateAudioFull, isModelLoaded, resetWorker, setWorkerPoolSize, dispose } from "../zipvoice-engine";
 
 beforeEach(() => {
   mockWorkers.length = 0;
@@ -147,4 +154,81 @@ describe("浏览器推理 worker 池", () => {
     expect(isModelLoaded()).toBe(false);
     vi.useRealTimers();
   }, 20000);
+});
+
+describe("任务队列、优先级与超时", () => {
+  it("单 worker 忙时第二个排队，完成一个才派发下一个（FIFO）", async () => {
+    await loadModel();
+    const w = mockWorkers[0];
+    w.autoRespond = false;
+
+    const first = generateAudio("第一段");
+    const second = generateAudio("第二段");
+    expect(w.generateCount, "只有一个 worker，第二段不许同时开跑").toBe(1);
+    expect(w.sentTexts).toEqual(["第一段"]);
+
+    w.respond();
+    await first;
+    await Promise.resolve();
+    expect(w.generateCount).toBe(2);
+    expect(w.sentTexts).toEqual(["第一段", "第二段"]);
+
+    w.respond();
+    await second;
+  }, 20000);
+
+  it("priority 任务插到队首：现场生成先于后台预生成", async () => {
+    await loadModel();
+    const w = mockWorkers[0];
+    w.autoRespond = false;
+
+    const busy = generateAudio("在飞");
+    const background = generateAudio("预生成");
+    const live = generateAudio("现场", { priority: true });
+    expect(w.sentTexts).toEqual(["在飞"]);
+
+    w.respond();
+    await busy;
+    await Promise.resolve();
+    expect(w.sentTexts[1], "现场生成排在预生成后面＝缓冲不足时一直不出声").toBe("现场");
+
+    w.respond();
+    await live;
+    await Promise.resolve();
+    expect(w.sentTexts[2]).toBe("预生成");
+    w.respond();
+    await background;
+  }, 20000);
+
+  it("生成超时 ⇒ reject；迟到的结果只许丢弃，不许误配给别的请求", async () => {
+    vi.useFakeTimers();
+    const loading = loadModel();
+    await vi.advanceTimersByTimeAsync(20);
+    await loading;
+    const w = mockWorkers[0];
+    w.autoRespond = false;
+
+    const p = generateAudio("短句").catch((e) => e);
+    await vi.advanceTimersByTimeAsync(120_000);
+    const err = await p;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe("音频生成超时");
+
+    // 超时后 worker 才回结果：请求已不在账上，只许丢
+    const lateId = w.lastGenerateId;
+    expect(() => w.respond(lateId)).not.toThrow();
+    vi.useRealTimers();
+  }, 20000);
+});
+
+describe("generateAudioFull 的拒绝", () => {
+  it("清洗后没有可朗读内容 ⇒ 明确报错（预览不许静默跳句）", async () => {
+    await loadModel();
+    await expect(generateAudioFull("★★★★★★")).rejects.toThrow("文本为空");
+  }, 20000);
+
+  it("已释放 ⇒ 直接拒绝", async () => {
+    dispose();
+    await expect(generateAudioFull("你好")).rejects.toThrow("TTS 已释放");
+  });
 });
