@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as db from "./database.js";
 import { getTimeoutConfig, setPerChunkTimeout } from "./rag-builder.js";
-import { getUsersOnlineStatus, getUserDevices } from "./sync-handler.js";
+import { getUsersOnlineStatus, getUserDevices, removeUserSessions } from "./sync-handler.js";
 import { dataPath } from "./lib/data-paths.mjs";
 
 // 可通过环境变量重定向，便于测试/探针在不触碰真实口令文件的前提下启动服务器
@@ -82,6 +82,9 @@ export function mountAdminRoutes(app, hooks = {}) {
         db.db.prepare("DELETE FROM user_novels WHERE username = ?").run(name);
         db.db.prepare("DELETE FROM users WHERE username = ?").run(name);
       })();
+      // 删号必须连会话一起撤：内存里的 token/knownDevices 不会随库行消失，
+      // 否则旧设备仍能拉到"已删除用户"的数据，最长到会话 24h 过期。
+      removeUserSessions(name);
       res.json({ ok: true });
     } catch (e) {
       console.error("[admin] delete user failed:", e);

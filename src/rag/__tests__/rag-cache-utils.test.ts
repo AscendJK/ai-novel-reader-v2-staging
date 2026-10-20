@@ -50,14 +50,20 @@ describe("onCacheEviction", () => {
     expect(typeof unsubscribe).toBe("function");
   });
 
-  it("取消后不再收到通知", () => {
-    // 通过 ensureCacheSpace 间接测试：淘汰后应通知监听器
-    // 注册监听器不会直接触发，所以主要是验证接口正确
+  it("取消后不再收到通知（真淘汰一轮来量，不是只调一下退订函数）", async () => {
+    mockStore.cacheSizeMB = 1;
+    setCurrentNovelIdGetter(() => undefined);
+    mockDb.ragCache.each.mockImplementation((callback: (entry: unknown) => void) => {
+      callback({ id: "old-key", novelId: "old", engine: "Xenova/bge-small-zh-v1.5", chunkCount: 20000, dim: 384, vectorsBuffer: new ArrayBuffer(1), chunks: [], createdAt: 0, accessCount: 0 });
+      return Promise.resolve();
+    });
+    mockDb.ragCache.toArray.mockResolvedValue([]);
+
     const listener = vi.fn();
-    const unsubscribe = onCacheEviction(listener);
-    unsubscribe();
-    // 验证接口可用
-    expect(true).toBe(true);
+    const off = onCacheEviction(listener);
+    off();
+    await ensureCacheSpace(30 * 1024 * 1024);
+    expect(listener, "退订之后还收到淘汰通知＝监听器集合没删干净").not.toHaveBeenCalled();
   });
 });
 

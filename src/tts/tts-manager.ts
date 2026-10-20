@@ -137,16 +137,23 @@ export class WebSpeechTTSEngine {
     if (/Android/i.test(ua)) return speechSynthesis.getVoices();
     if (speechSynthesis.getVoices().length > 0) return speechSynthesis.getVoices();
     await new Promise<void>(resolve => {
-      const timeout = setTimeout(() => resolve(), 10000);
+      // 三条出口（事件、轮询命中、10s 超时）都必须走同一套清理：
+      // 旧实现超时那一支只 resolve，监听与 500ms 轮询会永远留着。
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let poll: ReturnType<typeof setInterval> | null = null;
+      let done = false;
       const handler = () => {
-        clearTimeout(timeout);
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
         // 可选链：部分移动 WebView 的 speechSynthesis 非标准 EventTarget
         speechSynthesis.removeEventListener?.("voiceschanged", handler);
-        clearInterval(poll);
+        if (poll) clearInterval(poll);
         resolve();
       };
+      timer = setTimeout(handler, 10000);
       speechSynthesis.addEventListener?.("voiceschanged", handler);
-      const poll = setInterval(() => {
+      poll = setInterval(() => {
         if (speechSynthesis.getVoices().length > 0) handler();
       }, 500);
     });
@@ -769,6 +776,8 @@ export class TTSManager {
   private generationId = 0;
   private seekId = 0;
   private userPaused = false;
+  /** 暂停中 seek：位置已挪，等 resume() 才从新位置开播（不能偷偷出声） */
+  private pausedSeekPending = false;
   // 上次使用过的 Kokoro 引擎类型（stop/destroy 时决定是否释放浏览器 worker）
   private lastKokoroKind: "server" | "zipvoice" | null = null;
   // ── 预生成缓冲池（A+C 方案）：播放时并行推理后续多段 ──
@@ -1195,6 +1204,7 @@ export class TTSManager {
     this.callbacks = callbacks;
     this.stopped = true;
     this.userPaused = false;
+    this.pausedSeekPending = false;
     this.generationId++;
     this.seekId++;
     this.currentParagraphIndex = 0;
@@ -1431,6 +1441,16 @@ export class TTSManager {
    * 调用方须保持暂停态 UI，不能当作已继续播放。
    */
   async resume(): Promise<boolean> {
+    // 暂停中 seek 过：引擎已被 stop()，没有可 resume 的缓冲，必须从新位置重新开播。
+    // 这条分支不走 zipvoice.resume()（它会返回 true 但没有任何音频可续）。
+    if (this.pausedSeekPending) {
+      this.pausedSeekPending = false;
+      this.userPaused = false;
+      this.stopped = false;
+      this.callbacks.onResume?.();
+      void this.speakNextChunk();
+      return true;
+    }
     if (this.engine !== "webspeech" && this.zipvoice) {
       const ok = await this.zipvoice.resume();
       if (!ok) return false;      // 保持 userPaused，也不触发 onResume
@@ -1449,6 +1469,7 @@ export class TTSManager {
   stop(): void {
     this.stopped = true;
     this.userPaused = false;
+    this.pausedSeekPending = false;
     this.generationId++;
     this.seekId++;
     this.currentParagraphIndex = 0;
@@ -1488,8 +1509,9 @@ export class TTSManager {
 
   seekToChunk(index: number): void {
     if (index >= 0 && index < this.chunks.length) {
+      // 暂停意图要在停引擎之前读：stop() 会把引擎侧的暂停态清掉
+      const wasPaused = this.isPaused();
       this.generationId++;
-      this.userPaused = false;
       this.stopped = true;
       this.clearPrefetch(); // 丢弃预生成（目标 chunk 可能不是预生成的）
       this.cancelServerInference(); // 旧 chunk 的排队请求作废，释放队列
@@ -1498,6 +1520,14 @@ export class TTSManager {
       this.currentChunkIndex = index;
       this.currentParagraphIndex = this.chunks[index]?.paragraphIndex ?? 0;
       const sid = ++this.seekId;
+      if (wasPaused) {
+        // 只挪位置，不出声；resume() 从新位置开播。UI 的暂停态保持不变。
+        this.userPaused = true;
+        this.pausedSeekPending = true;
+        return;
+      }
+      this.userPaused = false;
+      this.pausedSeekPending = false;
       setTimeout(() => {
         if (this.seekId !== sid) return;
         this.stopped = false;

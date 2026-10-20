@@ -138,8 +138,8 @@ for (const m of MUTATIONS) {
     continue;
   }
   const before = sha(original);
-  let exitCode = null;
-  let tail = "";
+  let exitCode;
+  let tail;
   try {
     fs.writeFileSync(abs, mutated, "utf8");
     const r = spawnSync(process.execPath, [VITEST, "run", ...m.tests, "--reporter=dot"], {

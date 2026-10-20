@@ -27,7 +27,7 @@ vi.mock("../cell", () => ({ pullCloudCells: m.pull }));
 vi.mock("../stack", () => ({ pullCloudStacks: m.pull }));
 
 import { syncRealtimeWithGate, stopRealtime, realtimeStatus, onRealtimeStatus } from "../realtime";
-import { applyPresenceList, resetSoftKick, softKickState } from "../soft-kick";
+import { applyPresenceList, resetSoftKick, softKickState, cloudDeviceId } from "../soft-kick";
 
 const CFG = { enabled: true, baseUrl: "https://cloud.example.test", publishableKey: "pk" };
 const SESSION = { userSub: "user-1", accessToken: "token" };
@@ -132,6 +132,24 @@ describe("心跳与断线", () => {
     expect(realtimeStatus().state).toBe("down");
   });
 
+  it("30 秒那一拍有回包 ⇒ 60 秒不许误杀；下一拍再没回包仍然会超时", async () => {
+    vi.useFakeTimers();
+    await syncRealtimeWithGate();
+    const ws = FakeWS.instances[0];
+    ws.open();
+
+    vi.advanceTimersByTime(30_000);
+    ws.deliver({ topic: "phoenix", event: "phx_reply", payload: {} });
+    vi.advanceTimersByTime(30_000); // 60 秒：回包已清掉看门狗，不许断
+    expect(realtimeStatus().state, "有回包还被当成超时＝health 检查自己杀人").toBe("live");
+    expect(ws.closed).toBe(false);
+
+    // 60 秒这一拍没有回包 → 再等 60 秒必须断
+    vi.advanceTimersByTime(60_000);
+    expect(ws.closed).toBe(true);
+    expect(realtimeStatus().state).toBe("down");
+  });
+
   it("断线 ⇒ 先落 down，5 分钟后慢节奏重连一次（不是原地自旋）", async () => {
     vi.useFakeTimers();
     await syncRealtimeWithGate();
@@ -166,6 +184,43 @@ describe("心跳与断线", () => {
 
     fresh.deliver({ topic: "realtime:public:cloud_data", event: "postgres_changes", payload: {} });
     await vi.waitFor(() => expect(realtimeStatus().merges).toBe(before + 1));
+  });
+});
+
+describe("presence 增减", () => {
+  it("第二台加入 ⇒ 让位并记住名字；自己的 join 忽略；重复 join 去重；leave 自动夺回", async () => {
+    await syncRealtimeWithGate();
+    const ws = FakeWS.instances[0];
+    ws.open();
+    const me = cloudDeviceId();
+
+    // 自己那一发 join 不许把自己当对手
+    ws.deliver({
+      topic: "realtime:anr-presence", event: "presence_diff",
+      payload: { joins: { [me]: { metas: [{ device_name: "本机" }] } } },
+    });
+    expect(softKickState()).toMatchObject({ peerOnline: false, yielded: false });
+
+    ws.deliver({
+      topic: "realtime:anr-presence", event: "presence_diff",
+      payload: { joins: { "other-device": { metas: [{ device_name: "客厅那台" }] } } },
+    });
+    expect(softKickState()).toMatchObject({ peerOnline: true, yielded: true, peerName: "客厅那台" });
+
+    // 同一台重复 join：只更新名字，不叠加成两个对手
+    ws.deliver({
+      topic: "realtime:anr-presence", event: "presence_diff",
+      payload: { joins: { "other-device": { metas: [{ device_name: "卧室那台" }] } } },
+    });
+    expect(softKickState()).toMatchObject({ peerOnline: true, yielded: true, peerName: "卧室那台" });
+
+    ws.deliver({
+      topic: "realtime:anr-presence", event: "presence_diff",
+      payload: { leaves: { "other-device": {} } },
+    });
+    expect(softKickState(), "对手全下线就自动夺回，不要等用户手点").toMatchObject({
+      peerOnline: false, yielded: false, peerName: null,
+    });
   });
 });
 

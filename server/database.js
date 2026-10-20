@@ -607,6 +607,9 @@ const SYNC_SINCE_SKEW_MS = 24 * 60 * 60 * 1000;
 export function gatherSyncData(username, since = 0) {
   // 只在"增量"这一支放宽（`since > 0` 仍是增量与全量的分界），比较时用放宽后的下界
   const floor = since > 0 ? Math.max(0, since - SYNC_SINCE_SKEW_MS) : 0;
+  // 全量也必须带墓碑：登录会把客户端水位清 0，而客户端落地是"只合并不删"——
+  // 全量过滤掉 deleted 行，另一台删掉的笔记/摘要/地图/图谱就会在这台重新登录后
+  // 一直躺着，用户再编辑一次还会把删除结果顶回去。
   const summaries = since > 0
     ? db.prepare(`
         SELECT id, novel_id AS "novelId", chapter_id AS "chapterId", chapter_title AS "chapterTitle",
@@ -618,7 +621,7 @@ export function gatherSyncData(username, since = 0) {
         SELECT id, novel_id AS "novelId", chapter_id AS "chapterId", chapter_title AS "chapterTitle",
                username, content, tokens_used AS "tokensUsed", created_at AS "createdAt", updated_at AS "updatedAt", type,
                deleted, used_fallback AS "usedFallback", truncated
-        FROM summaries WHERE username = ? AND (deleted IS NULL OR deleted = 0)
+        FROM summaries WHERE username = ?
       `).all(username);
 
   const notes = since > 0
@@ -630,7 +633,7 @@ export function gatherSyncData(username, since = 0) {
     : db.prepare(`
         SELECT id, novel_id AS "novelId", chapter_id AS "chapterId", chapter_title AS "chapterTitle",
                username, content, source, source_label AS "sourceLabel", created_at AS "createdAt", updated_at AS "updatedAt", deleted
-        FROM notes WHERE username = ? AND (deleted IS NULL OR deleted = 0)
+        FROM notes WHERE username = ?
       `).all(username);
 
   const maps = since > 0
@@ -640,7 +643,7 @@ export function gatherSyncData(username, since = 0) {
       `).all(username, floor)
     : db.prepare(`
         SELECT id, novel_id AS "novelId", username, data, created_at AS "createdAt", updated_at AS "updatedAt", deleted
-        FROM maps WHERE username = ? AND (deleted IS NULL OR deleted = 0)
+        FROM maps WHERE username = ?
       `).all(username);
 
   const graphs = since > 0
@@ -650,7 +653,7 @@ export function gatherSyncData(username, since = 0) {
       `).all(username, floor)
     : db.prepare(`
         SELECT id, novel_id AS "novelId", username, data, created_at AS "createdAt", updated_at AS "updatedAt", deleted
-        FROM graphs WHERE username = ? AND (deleted IS NULL OR deleted = 0)
+        FROM graphs WHERE username = ?
       `).all(username);
 
   const progress = getProgress(username);
@@ -766,6 +769,8 @@ function newBackupPath(kind = "novels") {
 }
 
 export function createBackup() {
+  // 恢复换库期间主库连接会被 close，此刻备份会拿到半截状态或直接失败
+  if (isRestoring || restoreInFlight) throw new Error("服务器正在恢复备份，暂不能创建备份");
   if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
   const backupPath = newBackupPath("novels");
   // db.backup() 是异步任务（线程池执行）。这里不 catch：吞掉失败就等于对调用方
@@ -780,12 +785,24 @@ export function createBackup() {
 }
 
 let isRestoring = false;
+/** 恢复流程互斥：并发两次 restore 会各自 close/rename 同一个 DB_PATH，必然互相踩 */
+let restoreInFlight = false;
 
 export function isRestoringBackup() {
   return isRestoring;
 }
 
 export async function restoreBackup(filename) {
+  if (restoreInFlight || isRestoring) throw new Error("已有恢复任务正在进行，请稍后再试");
+  restoreInFlight = true;
+  try {
+    return await restoreBackupInner(filename);
+  } finally {
+    restoreInFlight = false;
+  }
+}
+
+async function restoreBackupInner(filename) {
   // Validate filename FIRST before constructing path
   if (!filename.endsWith(".db") || filename.includes("..") || filename.includes("/") || filename.includes("\\")) {
     throw new Error("无效的文件名");

@@ -74,4 +74,51 @@ describe("restoreBackup 主流程（子进程台架）", () => {
     expect(out.rejected).toContain("备份文件不存在");
     expect(out.isRestoring).toBe(false);
   }, 45_000);
+
+  it("nosnap 臂：恢复前快照失败 ⇒ 中止且主库没被碰、还能写", () => {
+    const { status, out } = runArm("nosnap");
+    expect(out.error).toBeUndefined();
+    expect(out.rejected, "快照失败要说清是快照那一步").toContain("恢复前快照失败");
+    expect(status).toBe(0); // 快照在 close 之前失败，不该触发换库失败的 exit(1)
+    expect(out.liveStillThere).toBe(true);
+    expect(out.stillWritable, "快照失败必须能干净中止，主库连接不许被 close").toBe(true);
+    expect(out.isRestoring).toBe(false);
+    expect(out.stagingGone).toBe(true);
+    expect(out.backupExists, "中止恢复不许把待恢复的源备份删掉").toBe(true);
+  }, 45_000);
+
+  it("swapfail 臂：换库阶段 rename 失败 ⇒ 主库仍是原文件、staging 清掉、503 旗保持", () => {
+    const { status, out } = runArm("swapfail");
+    expect(out.error).toBeUndefined();
+    expect(out.rejected).toContain("换库阶段失败");
+    // 产品在换库失败分支安排 exit(1)：退出码必须是 1，不能被后面的 1500ms 兜底盖成 0
+    expect(status).toBe(1);
+    // rename 没成功 ⇒ 主库文件还是原来那份（两本都在，包括备份之后新增的）
+    expect((out.novels as Array<{ id: string }>).map((n) => n.id)).toEqual(["after-backup", "keep-1"]);
+    expect(out.stagingGone).toBe(true);
+    expect(out.isRestoring, "换库失败后必须继续挂恢复中旗，挡住写请求").toBe(true);
+    expect(out.snapshotExists, "换库失败要留下可人工回退的快照").toBe(true);
+    expect(out.backupExists).toBe(true);
+  }, 45_000);
+
+  it("race 臂：并发两发 restore 只跑一发；恢复期间 createBackup 被拒", () => {
+    const { status, out } = runArm("race");
+    expect(out.error).toBeUndefined();
+    expect(status).toBe(0);
+    const race = out.race as {
+      restore1: { ok: boolean; error?: string };
+      restore2: { ok: boolean; error?: string };
+      backup: { ok: boolean; error?: string };
+      stagingGone: boolean;
+      isRestoring: boolean;
+    };
+    expect(race.restore1.ok).toBe(true);
+    expect(race.restore2.ok, "第二发 restore 必须被互斥闸挡下").toBe(false);
+    expect(race.restore2.error).toContain("已有恢复任务");
+    expect(race.backup.ok, "恢复期间建备份会拿到半截状态").toBe(false);
+    expect(race.backup.error).toContain("正在恢复备份");
+    expect((out.afterRestoreNovels as Array<{ id: string }>).map((n) => n.id)).toEqual(["keep-1"]);
+    expect(race.stagingGone).toBe(true);
+    expect(race.isRestoring).toBe(false);
+  }, 45_000);
 });

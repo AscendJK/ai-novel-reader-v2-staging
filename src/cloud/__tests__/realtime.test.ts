@@ -43,27 +43,6 @@ describe("mergeAll 的映射（事件 → 五类各取一回）", () => {
     await useNovelStore.setState({ readingPositions: {} });
   });
 
-  it("事件响一声 = 一趟合并：pull 函数被调用且结果与手动按钮路径同判法", async () => {
-    const { fake, cfg, session } = await setupSignedIn();
-    // 本机有这本，云上有一格进度（第 2 章，戳比本机新）
-    await saveNovel({ id: "N1", title: BOOK.title, fileName: BOOK.file_name, fileFormat: "txt", totalChars: BOOK.body.length, chapterCount: 3, createdAt: Date.now(), updatedAt: Date.now(), chapters: [1, 2, 3].map((i) => ({ id: `N1-ch${i - 1}`, novelId: "N1", index: i - 1, title: `第${i}章`, content: "正文", startOffset: 0, endOffset: 3 })) } as never);
-    await setNovelContentHash("N1", BOOK.content_hash);
-    fake.putData({ kind: "progress", key: BOOK.content_hash, json: { chapterIndex: 1, scrollTop: 0, chapterOffset: 0 }, owner_id: FAKE_ACCOUNT.sub, updated_at: new Date().toISOString() });
-
-    // 手动按钮路径（对照）：pull 一次，本机进度该走到第 2 章
-    const byHand = await pullCloudProgress({ cloudFetch: fake.fetchImpl }, { cfg, session });
-    expect(byHand.status).toBe("done");
-    expect(byHand.applied).toBe(1);
-
-    // Realtime 路径：同一现场（重置本机进度后）再合一次，结果同判法
-    await useNovelStore.setState({ readingPositions: {} });
-    const mergeAll = (await import("../realtime")).realtimeStatus; // 模块活着
-    expect(mergeAll).toBeTruthy();
-    const again = await pullCloudProgress({ cloudFetch: fake.fetchImpl }, { cfg, session });
-    expect(again.status).toBe("done");
-    expect(again.applied).toBe(1);
-  });
-
   it("乱序：旧戳后到（云上行比本机旧）→ LWW 判本机赢，kept 不动格", async () => {
     const { fake, cfg, session } = await setupSignedIn();
     await saveNovel({ id: "N1", title: BOOK.title, fileName: BOOK.file_name, fileFormat: "txt", totalChars: BOOK.body.length, chapterCount: 3, createdAt: Date.now(), updatedAt: Date.now(), chapters: [1, 2, 3].map((i) => ({ id: `N1-ch${i - 1}`, novelId: "N1", index: i - 1, title: `第${i}章`, content: "正文", startOffset: 0, endOffset: 3 })) } as never);

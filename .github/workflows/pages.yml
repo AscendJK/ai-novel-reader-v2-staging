@@ -17,7 +17,8 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 加了浏览器套之后 15 分钟不够：install chromium + dev/build/admin 三档 e2e
+    timeout-minutes: 30
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -81,6 +82,14 @@ jobs:
 
       - name: Verify COI injected into sw.js
         run: grep -q "Cross-Origin-Embedder-Policy" dist/sw.js
+
+      # 浏览器门：单测/探针都过了也不等于用户点得通。build 产物那一档也在这条里
+      # （playwright.config 的三个 project：dev / build / admin）。
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: E2E (dev + build + admin)
+        run: npm run e2e
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

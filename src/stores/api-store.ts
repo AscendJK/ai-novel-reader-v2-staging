@@ -46,17 +46,22 @@ export const useAPIStore = create<APIState>((set, get) => ({
   loaded: false,
 
   loadFromDB: async () => {
+    const user = localStorage.getItem("sync-username") || "_anonymous";
+    const k = userKeys();
     try {
-      const k = userKeys();
       const [providersRecord, activeRecord] = await Promise.all([
         db.settings.get(k.providers),
         db.settings.get(k.active),
       ]);
+      // 读盘期间换了身份：这批是上一位的配置，丢掉；新身份自己那一趟会填
+      if ((localStorage.getItem("sync-username") || "_anonymous") !== user) return;
       const providers = (providersRecord?.value as ProviderConfig[]) || [];
       const activeId = (activeRecord?.value as string | null) ?? null;
       set({ providers, activeProviderId: activeId, loaded: true });
     } catch {
-      set({ loaded: true });
+      if ((localStorage.getItem("sync-username") || "_anonymous") !== user) return;
+      // 读失败不能保留上一位的钥匙：新身份会拿着别人的 key 发请求
+      set({ providers: [], activeProviderId: null, loaded: true });
     }
   },
 

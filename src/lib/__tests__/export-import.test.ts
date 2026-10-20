@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
  */
 import { exportAllAsJSON, exportNovelAsTXT, exportNovelAsJSON, importFromJSON } from "@/lib/export";
 import { setCurrentUser, getUserDB, sharedDB } from "@/db/database";
+import { loadAllNovelMeta, loadNovel } from "@/db/repositories";
 
 const ME = "export-import-me";
 const OTHER = "export-import-other";
@@ -301,6 +302,59 @@ describe("备份导入：子表身份也查（R3-14）", () => {
     expect(r.chapters).toBe(1);
     expect(r.notes).toBe(1);
     expect(await getUserDB().notes.count()).toBe(1);
+  });
+});
+
+/**
+ * B6：缺必填字段的导入。
+ *
+ * 旧形状把任何对象原样 put：书缺 `createdAt` 时 `loadAllNovelMeta` 的
+ * `orderBy("createdAt")` 直接跳过那一行（导入回执说成功、书架上看不见）；
+ * 章节缺 `novelId` 则写出一堆孤儿。身份/书名在**事务前**拒，排序键按确定值补。
+ */
+describe("B6｜导入必填字段与坏设置", () => {
+  it("书缺标题 ⇒ 整包拒，库里一本都没进", async () => {
+    const id = hex64("b6a");
+    await expect(importFromJSON(jsonFile({ novels: [{ id }] }))).rejects.toThrow(/格式不完整/);
+    expect(await getUserDB().novels.count()).toBe(0);
+  });
+
+  it("章节缺 novelId ⇒ 整包拒，不许写出孤儿", async () => {
+    const id = hex64("b6b");
+    await expect(importFromJSON(jsonFile({
+      novels: [{ id, title: "书" }],
+      chapters: [{ id: `${id}-ch0`, index: 0, title: "第一章", content: "正文" }],
+    }))).rejects.toThrow(/缺少所属书籍/);
+    expect(await getUserDB().chapters.count()).toBe(0);
+  });
+
+  it("书缺 createdAt / 章节缺 index ⇒ 补确定值，书真的出现在书架上且章节有序", async () => {
+    const id = hex64("b6c");
+    const r = await importFromJSON(jsonFile({
+      novels: [{ id, title: "没有时间戳的书" }],
+      chapters: [
+        { id: `${id}-ch1`, novelId: id, title: "第二段", content: "乙" },
+        { id: `${id}-ch0`, novelId: id, title: "第一段", content: "甲" },
+      ],
+    }));
+
+    expect(r.novels).toBe(1);
+    const metas = await loadAllNovelMeta();
+    expect(metas.map((m) => m.id), "缺 createdAt 的书被书架查询跳过＝导入成功但看不见").toContain(id);
+    const full = await loadNovel(id);
+    expect(full?.chapters.map((c) => c.title)).toEqual(["第二段", "第一段"]);
+  });
+
+  it("settings 的 key 是 null/数字 ⇒ 主数据照样落地，坏条目计入 failedSettings", async () => {
+    const id = hex64("b6d");
+    const r = await importFromJSON(jsonFile({
+      novels: [{ id, title: "书" }],
+      settings: [{ key: null, value: "x" }, { key: 42, value: "y" }],
+    }));
+
+    expect(r.novels).toBe(1);
+    expect(r.failedSettings, "两条坏 key 都要数出来").toBe(2);
+    expect((await getUserDB().novels.get(id))?.title).toBe("书");
   });
 });
 

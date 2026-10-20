@@ -390,6 +390,27 @@ describe("BookSelect：删除与 join 那两步", () => {
     expect(enqueuePendingLeave, "本机没删掉却留下了待办账").not.toHaveBeenCalled();
   });
 
+  it("确认框点取消 ⇒ 本机不删、后端不划、云上不发、卡片还在", async () => {
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([meta({ id: "n1", title: "洛阳旧事" })]);
+    const urls: string[] = [];
+    vi.mocked(apiFetch).mockImplementation(async (url) => {
+      urls.push(String(url));
+      return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+    });
+    render(<BookSelect />);
+    await screen.findByText("《洛阳旧事》");
+
+    const asked = vi.spyOn(window, "confirm").mockReturnValue(false);
+    fireEvent.click(screen.getByTitle("删除此书"));
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(deleteNovel, "取消＝什么都不做，不许先删了再问").not.toHaveBeenCalled();
+    expect(urls.some((u) => u.includes("/leave")), "取消后后端名单不许被划掉").toBe(false);
+    expect(enqueuePendingLeave, "取消后不许留待办账").not.toHaveBeenCalled();
+    expect(screen.queryByText("《洛阳旧事》"), "取消后卡片必须还在").not.toBeNull();
+  });
+
   it("章节没取回来就不许把书挂上书架（半截 join 比不响应更糟）", async () => {
     render(<BookSelect />);
     await screen.findByRole("button", { name: "从文件夹导入" });

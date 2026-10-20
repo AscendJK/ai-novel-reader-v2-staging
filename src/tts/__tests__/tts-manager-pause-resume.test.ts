@@ -10,7 +10,8 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { TTSManager, type TTSChunk } from "../tts-manager";
-import { generateAudio } from "../zipvoice-engine";
+import { generateAudio, loadModel, resetWorker } from "../zipvoice-engine";
+import { cancelServerInference } from "../server-engine";
 
 // ── 可控 AudioContext mock ──
 type ResumeBehavior = "running" | "stay-suspended" | "reject" | "deferred";
@@ -130,6 +131,9 @@ vi.mock("../zipvoice-engine", () => ({
 vi.mock("../server-engine", () => ({
   synthesizeServer: vi.fn(async () => ({ samples: new Float32Array(24000), sampleRate: 24000 })),
   cancelServerInference: vi.fn(async () => {}),
+  // tts-manager 的错误分支用 `instanceof` 认它；桩里缺了这个类会在报错路径上
+  // 再抛一个 TypeError，把真正的 onError 顶掉（这条是 B4 用例抓出来的）
+  ServerInferenceTimeoutError: class ServerInferenceTimeoutError extends Error {},
 }));
 
 const chunks: TTSChunk[] = [
@@ -150,6 +154,10 @@ function makeCallbacks() {
     onChunkStart: vi.fn(),
     onChunkEnd: vi.fn(),
     onParagraphChange: vi.fn(),
+    onFallback: vi.fn(),
+    onModelProgress: vi.fn(),
+    onModelLoaded: vi.fn(),
+    onPrepareProgress: vi.fn(),
   };
 }
 
@@ -164,6 +172,13 @@ beforeEach(() => {
   speechState.current = null;
   speechState.cancelFiresOnEnd = true;
   vi.clearAllMocks();
+  // mock 工厂里的默认实现不会被 clearAllMocks 清掉；这里显式恢复，
+  // 让"这一次让它失败"的用例不会把失败实现漏到下一支
+  vi.mocked(loadModel).mockReset().mockResolvedValue(undefined);
+  vi.mocked(generateAudio).mockReset().mockImplementation(async (_t, _o, onChunk) => {
+    await new Promise(r => setTimeout(r, 5));
+    onChunk?.(new Float32Array(24000));
+  });
 });
 
 describe("R-41 Kokoro resume：AudioContext 挂起时必须放弃而非静默卡死", () => {
@@ -372,6 +387,149 @@ describe("R-42 Web Speech 暂停：cancel 触发的 onend 不得被当成播完"
     expect(ok).toBe(true);
     await flush(120);
     expect(speechState.spoken).toHaveLength(2);
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+});
+
+/**
+ * B4：Kokoro 加载/预生成失败时的降级与"不许干等"。
+ *
+ * 加载失败那一支旧代码已经会 onFallback，但没有任何判据：删掉降级、或者每段都
+ * 重新 loadModel 一次，测试都还是绿的。预生成全失败则要立刻开播/报错，不许
+ * 等到 60 秒无进展兜底才露头。
+ */
+describe("B4 Kokoro 失败路径", () => {
+  it("zipvoice 模型加载失败 ⇒ 降级 Web Speech 并整章继续出声，模型只拉一次", async () => {
+    vi.mocked(loadModel).mockRejectedValueOnce(new Error("wasm 加载失败"));
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+
+    await flush(150);
+
+    expect(cb.onFallback, "加载失败要明确告诉 UI 切走了引擎").toHaveBeenCalledWith("zipvoice", "webspeech");
+    expect(speechState.spoken.map(u => u.text), "降级后整章要继续读，不是静静停住").toEqual(["第一段内容"]);
+    expect(vi.mocked(loadModel), "降级后不该再反复拉几百 MB 的模型").toHaveBeenCalledTimes(1);
+
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+
+  it("zipvoice 停止 ⇒ 立刻 resetWorker（wasm 同步推理取消不了单次任务）", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(40);
+
+    manager.stop();
+
+    expect(vi.mocked(resetWorker), "不 terminate worker，CPU 会在后台把整章烧完").toHaveBeenCalled();
+    await chain;
+    manager.destroy();
+  }, 15000);
+
+  it("server 停止 ⇒ 取消服务端排队，且不误杀浏览器 worker", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("server");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(40);
+
+    manager.stop();
+
+    expect(vi.mocked(cancelServerInference), "停止后服务器队列里的旧段必须作废").toHaveBeenCalled();
+    expect(vi.mocked(resetWorker), "服务端推理不涉及浏览器 worker，不许顺手 terminate").not.toHaveBeenCalled();
+    await chain;
+    manager.destroy();
+  }, 15000);
+
+  it("预生成 K 段全失败 ⇒ 立即开播并报错，不等 60s 无进展兜底", async () => {
+    vi.mocked(generateAudio).mockRejectedValue(new Error("worker 挂了"));
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(2);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+
+    await flush(400);
+
+    expect(cb.onPrepareProgress).toHaveBeenLastCalledWith(0, 2);
+    expect(cb.onError, "全失败要走错误回执，不许装成还在生成").toHaveBeenCalled();
+    expect(cb.onPlay, "没有音频就不许报开播").not.toHaveBeenCalled();
+    expect(cb.onChunkStart).toHaveBeenCalled(); // 失败后仍会尝试现场生成
+
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+});
+
+/**
+ * A2：暂停中拖进度条。用户口径是"只挪位置、保持暂停"——旧实现 seekToChunk
+ * 会清掉 userPaused 并立刻 speakNextChunk，UI 还显示暂停、声音已经出来。
+ */
+describe("A2 暂停中 seek：只挪位置，等 resume 才出声", () => {
+  it("zipvoice：seek 后不生成/不播放，位置已挪；resume 从新位置开播", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(40);
+    manager.pause();
+    await flush(10);
+    expect(manager.isPaused()).toBe(true);
+    const sourcesBefore = ctxState.createSourceCalls;
+
+    manager.seekToChunk(1);
+    await flush(40);
+
+    expect(manager.getCurrentChunkIndex()).toBe(1);
+    expect(manager.isPaused(), "暂停意图不许被 seek 清掉").toBe(true);
+    expect(ctxState.createSourceCalls, "暂停中 seek 不许偷偷开播").toBe(sourcesBefore);
+    expect(cb.onChunkStart).not.toHaveBeenCalledWith(1, 2, 1);
+
+    expect(await manager.resume()).toBe(true);
+    expect(manager.isPaused()).toBe(false);
+    await flush(40);
+    expect(cb.onChunkStart).toHaveBeenLastCalledWith(1, 2, 1);
+    expect(ctxState.createSourceCalls).toBe(sourcesBefore + 1);
+
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+
+  it("webspeech：seek 后不读新段；resume 才读，且读的是目标段", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("webspeech");
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(150);
+    manager.pause();
+    await flush(150);
+    const spokenBefore = speechState.spoken.length;
+
+    manager.seekToChunk(1);
+    await flush(150);
+
+    expect(speechState.spoken, "暂停中 seek 不许出声").toHaveLength(spokenBefore);
+    expect(manager.getCurrentChunkIndex()).toBe(1);
+    expect(manager.isPaused()).toBe(true);
+
+    expect(await manager.resume()).toBe(true);
+    await flush(150);
+    expect(speechState.spoken[speechState.spoken.length - 1]?.text).toBe("第二段内容");
+    expect(cb.onChunkStart).toHaveBeenLastCalledWith(1, 2, 1);
+
     manager.stop();
     await chain;
     manager.destroy();

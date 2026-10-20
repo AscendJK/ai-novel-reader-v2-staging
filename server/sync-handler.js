@@ -55,6 +55,21 @@ export function removeSession(token) {
   sessions.delete(token);
 }
 
+/**
+ * 管理员删用户时调用：撤掉该用户所有令牌与设备痕迹。
+ * 只删库行不够——会话与 knownDevices 都在内存里，旧令牌还会活到 24h 过期；
+ * 而 active_device 随用户数据一起删掉后，isActive 会回退到 knownDevices 并继续放行。
+ */
+export function removeUserSessions(username) {
+  for (const [token, s] of sessions) {
+    if (s.username === username) sessions.delete(token);
+  }
+  knownDevices.delete(username);
+  knownDevicesLastSeen.delete(username);
+  connections.delete(username);
+  connectionLastSeen.delete(username);
+}
+
 export function register(username, clientId, token) {
   // Track known devices
   if (!knownDevices.has(username)) knownDevices.set(username, new Set());

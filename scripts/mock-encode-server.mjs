@@ -71,7 +71,7 @@ const server = createServer((req, res) => {
     }
     // 故意坏形状路径：正文带「[BADSHAPE]」→ 回错维度（判据量客户端校验用）
     if (texts.some((t) => t.includes("[BADSHAPE]"))) {
-      res.writeHead(200).end(JSON.stringify({ vectors: texts.map(() => fakeEmbed(t, 3)) }));
+      res.writeHead(200).end(JSON.stringify({ vectors: texts.map((t) => fakeEmbed(t, 3)) }));
       return;
     }
     // 故意垃圾路径：正文带「[GARBAGE]」→ 回非 JSON（判据量客户端解析用）

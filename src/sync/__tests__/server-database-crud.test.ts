@@ -123,17 +123,39 @@ describe("设置", () => {
 });
 
 describe("gatherSyncData", () => {
-  it("since=0 全量带走五类＋书架；since 大于全部时间戳 ⇒ 空", () => {
-    db.createUser(U);
-    db.insertNovel(NOVEL);
-    db.insertChapters([CH(0)]);
-    db.saveProgress(U, NOVEL.id, "ch0", 0, 100);
-    const all = db.gatherSyncData(U, 0);
-    expect(Object.keys(all.novels ?? all)).toBeTruthy();
-    const allKeys = Object.keys(all);
-    expect(allKeys.length).toBeGreaterThan(0);
-    // 远未来水位：啥都不带
-    const none = db.gatherSyncData(U, 9e15);
+  const GU = "gather-user";
+  const GN = { ...NOVEL, id: "gather-n1", contentHash: "h" + "2".repeat(63) };
+
+  it("since=0 全量必须带墓碑：另一台删掉的五类数据，这台登录后才收得到", () => {
+    db.createUser(GU);
+    db.insertNovel(GN);
+    db.insertChapters([CH(0, GN.id)]);
+    db.saveProgress(GU, GN.id, "ch0", 0, 100);
+    const base = { novelId: GN.id, chapterId: "gather-ch0", chapterTitle: "第1章", username: GU, createdAt: 100 };
+    db.upsertSummary({ ...base, id: "gather-sum-live", content: "活的", tokensUsed: 1, updatedAt: 100, type: "chapter" });
+    db.upsertSummary({ ...base, id: "gather-sum-dead", content: "", tokensUsed: 0, updatedAt: 200, type: "chapter", deleted: 1 });
+    db.upsertNote({ ...base, id: "gather-note-live", content: "活的", source: "user", sourceLabel: null, updatedAt: 100 });
+    db.upsertNote({ ...base, id: "gather-note-dead", content: "", source: "user", sourceLabel: null, updatedAt: 200, deleted: 1 });
+    db.upsertMap({ novelId: GN.id, username: GU, id: "gather-map-live", data: "{}", createdAt: 100, updatedAt: 100 });
+    db.upsertMap({ novelId: GN.id, username: GU, id: "gather-map-dead", data: "", createdAt: 100, updatedAt: 200, deleted: 1 });
+    db.upsertGraph({ novelId: GN.id, username: GU, id: "gather-graph-live", data: "{}", createdAt: 100, updatedAt: 100 });
+    db.upsertGraph({ novelId: GN.id, username: GU, id: "gather-graph-dead", data: "", createdAt: 100, updatedAt: 200, deleted: 1 });
+
+    const all = db.gatherSyncData(GU, 0);
+    for (const [table, liveId, deadId] of [
+      ["summaries", "gather-sum-live", "gather-sum-dead"],
+      ["notes", "gather-note-live", "gather-note-dead"],
+      ["maps", "gather-map-live", "gather-map-dead"],
+      ["graphs", "gather-graph-live", "gather-graph-dead"],
+    ] as const) {
+      const rows = (all as Record<string, Array<{ id: string; deleted?: number }>>)[table];
+      expect(rows.find((r) => r.id === liveId), `${table} 的活行必须带`).toBeTruthy();
+      expect(rows.find((r) => r.id === deadId)?.deleted, `${table} 的墓碑不许被全量过滤掉`).toBe(1);
+    }
+  });
+
+  it("since 大于全部时间戳 ⇒ 空（增量分支不受影响）", () => {
+    const none = db.gatherSyncData(GU, 9e15);
     const sizes = Object.values(none as Record<string, unknown[]>).map((v) => (Array.isArray(v) ? v.length : 0));
     expect(sizes.every((n) => n === 0)).toBe(true);
   });

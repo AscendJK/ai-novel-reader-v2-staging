@@ -143,6 +143,39 @@ export async function importFromJSON(file: File): Promise<{
   // 单本导出那份（`novel` 单数）也查：它的章节引用的是同一个 id。
   // 子表的 `novelId` 一起查（R3-14）：只查书名行的话，"novels 新、子表还引用旧 UUID"的
   // 混合备份能过闸，写进库就是一堆 novelId 指向不存在书名行的孤儿行——同样那种半吞半吐。
+  // 结构校验：缺 id/所属书/标题的行不许"先写进去再说"。书缺 createdAt 会被
+  // `orderBy("createdAt")` 直接跳过（书架上看不见），章节缺 index 会排不出顺序——
+  // 这两格在下面按确定值补；身份/归属缺了则整包拒，避免孤儿行与空书名。
+  const brokenRows: string[] = [];
+  const isText = (v: unknown) => typeof v === "string" && v.trim().length > 0;
+  const checkRows = (label: string, rows: unknown[], fields: Array<[string, string]>) => {
+    rows.forEach((row, i) => {
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        brokenRows.push(`${label}第 ${i + 1} 条不是对象`);
+        return;
+      }
+      for (const [key, what] of fields) {
+        if (!isText((row as Record<string, unknown>)[key])) brokenRows.push(`${label}第 ${i + 1} 条${what}`);
+      }
+    });
+  };
+  checkRows("书籍", novelsToImport, [["id", "缺少 id"], ["title", "缺少标题"]]);
+  for (const [label, rows] of [
+    ["章节", data.chapters],
+    ["摘要", data.summaries],
+    ["笔记", data.notes],
+    ["地图", data.maps],
+    ["图谱", data.graphs],
+  ] as const) {
+    checkRows(label, rows ?? [], [["id", "缺少 id"], ["novelId", "缺少所属书籍"]]);
+  }
+  if (brokenRows.length > 0) {
+    throw new Error(
+      `备份里有 ${brokenRows.length} 条记录格式不完整，已中止导入（未改动任何数据）：`
+      + `${brokenRows.slice(0, 3).join("；")}${brokenRows.length > 3 ? " 等" : ""}`,
+    );
+  }
+
   const childRows = [
     ...(data.chapters ?? []), ...(data.summaries ?? []), ...(data.notes ?? []),
     ...(data.maps ?? []), ...(data.graphs ?? []),
@@ -167,11 +200,15 @@ export async function importFromJSON(file: File): Promise<{
     udb.novels, udb.chapters, udb.summaries, udb.notes, udb.maps, udb.graphs,
     async () => {
       for (const n of novelsToImport) {
-        await udb.novels.put(n as unknown as Parameters<typeof udb.novels.put>[0]);
+        // createdAt 是书架查询的排序索引：缺了就补当前时刻，否则 orderBy 会跳过这一行
+        const createdAt = typeof n.createdAt === "number" && Number.isFinite(n.createdAt) ? n.createdAt : Date.now();
+        await udb.novels.put({ ...n, createdAt } as unknown as Parameters<typeof udb.novels.put>[0]);
         novelCount++;
       }
-      for (const ch of data.chapters ?? []) {
-        await udb.chapters.put(ch as unknown as Parameters<typeof udb.chapters.put>[0]);
+      for (const [i, ch] of (data.chapters ?? []).entries()) {
+        // index 缺了就按备份里出现的顺序补：至少章节还在、顺序确定
+        const index = typeof ch.index === "number" && Number.isFinite(ch.index) ? ch.index : i;
+        await udb.chapters.put({ ...ch, index } as unknown as Parameters<typeof udb.chapters.put>[0]);
         chapterCount++;
       }
       for (const s of data.summaries ?? []) {
@@ -211,6 +248,13 @@ export async function importFromJSON(file: File): Promise<{
   let failedSettings = 0;
   if (data.settings?.length) {
     for (const s of data.settings) {
+      // 坏 key（null/数字）此前在 isSensitiveSettingKey 里抛 TypeError：主数据已落地，
+      // 整趟却报"导入失败"。这里逐条挡下并计入 failedSettings，与 put 失败同一口径。
+      if (!s || typeof s.key !== "string" || s.key.length === 0) {
+        failedSettings++;
+        console.warn("[import] 设置缺少合法 key（主数据已导入）:", s);
+        continue;
+      }
       if (isSensitiveSettingKey(s.key)) { ignoredSettings++; continue; }
       try {
         await sharedDB.settings.put(s);

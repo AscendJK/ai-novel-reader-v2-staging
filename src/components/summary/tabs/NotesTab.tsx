@@ -165,6 +165,8 @@ export function NotesTab({ notesHook, filteredNotes }: NotesTabProps) {
                           variant="ghost"
                           size="icon"
                           className="h-5 w-5 hover:text-destructive shrink-0"
+                          aria-label={`删除笔记 ${n.content.slice(0, 20)}`}
+                          title="删除笔记"
                           onClick={() => notesHook.handleDeleteNote(n.id)}
                         >
                           <Trash2 className="h-2.5 w-2.5" />

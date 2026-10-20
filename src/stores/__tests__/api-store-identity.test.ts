@@ -1,0 +1,84 @@
+/**
+ * API 凭证按身份分家（B1）。
+ *
+ * 这一格最贵的错法不是"读不到"，而是"读到上一位的"：loadFromDB 失败时
+ * 旧实现只置 loaded=true、不动 providers，新登录的人会直接拿上一位的 key 发请求。
+ * 另外换身份时读盘是异步的，读回来要先确认"还是不是同一位"。
+ *
+ * 注意：这里必须静态 import store 与 sharedDB——用 `vi.resetModules()` 会重建
+ * 一份 database 模块，桩打在旧实例上，失败路径压根不会被触发（这条被变异刀抓过）。
+ */
+import "fake-indexeddb/auto";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { sharedDB } from "@/db/database";
+import { useAPIStore } from "../api-store";
+
+const A = "api-user-a";
+const B = "api-user-b";
+const provider = (id: string) => ({ id, name: id, baseUrl: "https://api.example.test", apiKey: `sk-${id}`, model: "m" });
+
+beforeEach(async () => {
+  localStorage.clear();
+  await sharedDB.settings.clear();
+  useAPIStore.setState({ providers: [], activeProviderId: null, loaded: false });
+});
+
+describe("API 凭证按身份分家", () => {
+  it("换到没有配置的用户 ⇒ 不沿用上一位的 providers", async () => {
+    localStorage.setItem("sync-username", A);
+    await sharedDB.settings.put({ key: `api-providers:${A}`, value: [provider("a-key")] });
+    await sharedDB.settings.put({ key: `api-active-provider:${A}`, value: "a-key" });
+    await useAPIStore.getState().loadFromDB();
+    expect(useAPIStore.getState().providers.map((p) => p.id)).toEqual(["a-key"]);
+
+    localStorage.setItem("sync-username", B);
+    await useAPIStore.getState().loadFromDB();
+
+    expect(useAPIStore.getState().providers, "B 没配置就不许继承 A 的钥匙").toEqual([]);
+    expect(useAPIStore.getState().activeProviderId).toBeNull();
+  });
+
+  it("读盘失败 ⇒ 清空并置 loaded，不许保留上一位的钥匙", async () => {
+    localStorage.setItem("sync-username", A);
+    await sharedDB.settings.put({ key: `api-providers:${A}`, value: [provider("a-key")] });
+    await sharedDB.settings.put({ key: `api-active-provider:${A}`, value: "a-key" });
+    await useAPIStore.getState().loadFromDB();
+    expect(useAPIStore.getState().providers).toHaveLength(1);
+
+    localStorage.setItem("sync-username", B);
+    const getSpy = vi.spyOn(sharedDB.settings, "get").mockRejectedValue(new Error("quota"));
+    await useAPIStore.getState().loadFromDB();
+    getSpy.mockRestore();
+
+    expect(useAPIStore.getState().providers, "读失败时保留上一位的 key＝拿别人的凭据发请求").toEqual([]);
+    expect(useAPIStore.getState().activeProviderId).toBeNull();
+    expect(useAPIStore.getState().loaded).toBe(true);
+  });
+
+  it("读盘途中换身份 ⇒ 晚到的那批不许覆盖新身份", async () => {
+    localStorage.setItem("sync-username", A);
+    await sharedDB.settings.put({ key: `api-providers:${A}`, value: [provider("a-key")] });
+
+    // 让 A 的那次读盘卡住
+    let releaseA!: () => void;
+    const gate = new Promise<void>((r) => { releaseA = r; });
+    const realGet = sharedDB.settings.get.bind(sharedDB.settings);
+    const getSpy = vi.spyOn(sharedDB.settings, "get");
+    getSpy.mockImplementation((async (key: string) => {
+      if (String(key).includes(A)) await gate;
+      return realGet(key as never);
+    }) as never);
+
+    const loadA = useAPIStore.getState().loadFromDB();
+    // 读盘还没回来就切到 B，并由 B 自己那一趟填好
+    localStorage.setItem("sync-username", B);
+    await useAPIStore.getState().loadFromDB();
+    expect(useAPIStore.getState().providers).toEqual([]);
+
+    releaseA();
+    await loadA;
+    getSpy.mockRestore();
+
+    expect(useAPIStore.getState().providers, "A 的晚到结果不许盖掉已经登录的 B").toEqual([]);
+  });
+});

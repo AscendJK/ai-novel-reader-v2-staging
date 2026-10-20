@@ -80,3 +80,33 @@ describe("F7②｜后端腿的钟离谱兜底：对面那把戳跑到未来超�
     expect(row?.content, "宁可留一条戳怪的，也别把这条数据丢了").toBe("只有对面有的一条");
   });
 });
+
+/**
+ * A1：登录会把水位清 0，全量下拉现在也带墓碑。墓碑落下来的唯一作用就是
+ * 让这台机器把旧行标成已删——只 upsert 不改 deleted 的话，另一台删掉的东西
+ * 会一直留在本机，编辑一次还会真的复活。
+ */
+describe("A1｜全量登录带下来的墓碑必须落成本机删除", () => {
+  it("笔记墓碑：本机旧行被 deleted=1 覆盖", async () => {
+    await getUserDB().notes.put({ ...note("tomb-note", "本机旧笔记", NOW - 1000), deleted: 0 } as never);
+
+    await applyServerData({ notes: [{ ...note("tomb-note", "", NOW), deleted: 1 }] } as never);
+
+    const row = (await getUserDB().notes.get("tomb-note")) as { deleted?: number; content?: string };
+    expect(row?.deleted, "墓碑没落下来 ⇒ 另一台删掉的笔记在这台还活着").toBe(1);
+    expect(row?.content).toBe("");
+  });
+
+  it("地图/图谱墓碑同理（五类共用同一条全量下拉）", async () => {
+    await getUserDB().maps.put({ id: "tomb-map", novelId: "n1", data: "{\"v\":1}", createdAt: 1, updatedAt: NOW - 1000 } as never);
+    await getUserDB().graphs.put({ id: "tomb-graph", novelId: "n1", data: "{\"v\":1}", createdAt: 1, updatedAt: NOW - 1000 } as never);
+
+    await applyServerData({
+      maps: [{ id: "tomb-map", novelId: "n1", data: "", createdAt: 1, updatedAt: NOW, deleted: 1 }],
+      graphs: [{ id: "tomb-graph", novelId: "n1", data: "", createdAt: 1, updatedAt: NOW, deleted: 1 }],
+    } as never);
+
+    expect((await getUserDB().maps.get("tomb-map"))?.deleted).toBe(1);
+    expect((await getUserDB().graphs.get("tomb-graph"))?.deleted).toBe(1);
+  });
+});

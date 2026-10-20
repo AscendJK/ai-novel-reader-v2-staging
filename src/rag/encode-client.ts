@@ -58,7 +58,7 @@ export async function encodeViaServer(
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
-    throw new Error(`编码服务不可达: ${e instanceof Error ? e.message : e}`);
+    throw new Error(`编码服务不可达: ${e instanceof Error ? e.message : e}`, { cause: e });
   }
   if (!res.ok) {
     const body = await res.text().catch(() => "");

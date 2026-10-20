@@ -79,10 +79,10 @@ ${"这是第二章的内容。".repeat(10)}
     const chapters = detectChapters(text);
     const result = splitByChapters(text, chapters);
 
-    if (result.length >= 2) {
-      expect(result[0].content).toContain("第一章的内容");
-      expect(result[1].content).toContain("第二章的内容");
-    }
+    // 无条件断言：放在 if 里时，一旦切分成 0/1 段，这条用例会"零判据通过"
+    expect(result.length).toBeGreaterThanOrEqual(2);
+    expect(result[0].content).toContain("第一章的内容");
+    expect(result[1].content).toContain("第二章的内容");
   });
 
   it("应该处理没有章节的文本", () => {
