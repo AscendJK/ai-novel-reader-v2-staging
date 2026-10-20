@@ -46,6 +46,7 @@ const m = vi.hoisted(() => ({
   helpClose: Array<() => void>;
   mismatch: Array<{ frontend: string; backend: string }>;
   mismatchClose: Array<() => void>;
+  syncReadyCbs: Array<() => void>;
   syncHandlers: Array<() => void>;
   userHandlers: Array<(u: string) => void>;
   logoutHandlers: Array<() => void>;
@@ -431,19 +432,21 @@ describe("版本不一致那枚弹窗", () => {
  * ③ 别页登出 ⇒ 本页 reload（否则顶栏还挂着已登出的用户名）
  */
 describe("跨标签页三条接线", () => {
-  const pushNow = vi.mocked(syncClient.pushNow);
+  // syncClient 的 isLoggedIn/user 在真类型里是只读 getter；这份是 mock，用可变视图改它
+  const syncMock = syncClient as unknown as { isLoggedIn: boolean; user: string; pushNow: ReturnType<typeof vi.fn> };
+  const pushNow = syncMock.pushNow;
 
   beforeEach(() => {
     m.syncHandlers.length = 0;
     m.userHandlers.length = 0;
     m.logoutHandlers.length = 0;
     pushNow.mockClear();
-    syncClient.isLoggedIn = false;
-    syncClient.user = "甲";
+    syncMock.isLoggedIn = false;
+    syncMock.user = "甲";
   });
 
   it("① 别页同步完成且本页已登录、非离线 ⇒ 本页补一发 pushNow", () => {
-    syncClient.isLoggedIn = true;
+    syncMock.isLoggedIn = true;
     render(<AppLayout />);
     expect(m.syncHandlers, "外壳必须挂上 onSyncComplete").toHaveLength(1);
     act(() => {
@@ -455,7 +458,7 @@ describe("跨标签页三条接线", () => {
   it("① 对照臂：离线模式 / 未登录 ⇒ 收到事件也不推（这条腿不该出网）", () => {
     // 离线
     useUIStore.setState({ offlineMode: true });
-    syncClient.isLoggedIn = true;
+    syncMock.isLoggedIn = true;
     const first = render(<AppLayout />);
     act(() => {
       m.syncHandlers.forEach((h) => h());
@@ -464,7 +467,7 @@ describe("跨标签页三条接线", () => {
     first.unmount();
     // 未登录
     useUIStore.setState({ offlineMode: false });
-    syncClient.isLoggedIn = false;
+    syncMock.isLoggedIn = false;
     render(<AppLayout />);
     act(() => {
       m.syncHandlers.forEach((h) => h());
