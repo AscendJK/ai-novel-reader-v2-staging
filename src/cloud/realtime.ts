@@ -229,11 +229,15 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
       } catch {
         /* 发不出去等 watchdog 判断 */
       }
-      if (heartbeatWatchdog) clearTimeout(heartbeatWatchdog);
-      heartbeatWatchdog = setTimeout(() => {
-        console.info("[realtime] 心跳超时（静默停用）");
-        teardown("heartbeat-timeout");
-      }, HEARTBEAT_TIMEOUT_MS);
+      // 看门狗只在「没有在等的那一拍」时起表：每隔 30 秒发一拍，60 秒没回＝连丢两拍
+      // 才断。每拍都 clear+重起的话，下一拍（30 秒后）会在看门狗（60 秒后）到点前
+      // 把它清掉 ⇒ 超时永远不会触发（这个 bug 是生命周期判据抓出来的）。
+      if (!heartbeatWatchdog) {
+        heartbeatWatchdog = setTimeout(() => {
+          console.info("[realtime] 心跳超时（静默停用）");
+          teardown("heartbeat-timeout");
+        }, HEARTBEAT_TIMEOUT_MS);
+      }
     }, HEARTBEAT_MS);
     setState({ state: "live" });
   };

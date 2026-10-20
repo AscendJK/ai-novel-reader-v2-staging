@@ -1,0 +1,309 @@
+/**
+ * 摘要主流程（非问答）的 hook 级判据。
+ *
+ * `SummaryPanel` 的组件测试把整个 hook 桩掉了，所以「批量总结/全局/人物/时间线/地图/图谱」
+ * 这六条主线在单测里一直是空的。这里把 agent 与落库换成可观察的桩，钉的是 hook 自己
+ * 的编排语义：
+ *  - 批量总结要跳过已有章节、逐章落库、单章失败不拖垮整批；
+ *  - 全书类结果落库时带上 type/chapterId 与「精简版」标记；
+ *  - 失败要写进那本书的错误台账（面板不在场时回来还能看见）；
+ *  - 地图/图谱在任务里自落库并挂云推，不依赖发起它的面板还在不在。
+ */
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { renderHook, act } from "@testing-library/react";
+import { useSummarizer } from "../useSummarizer";
+import { useNovelStore } from "@/stores/novel-store";
+import { useAPIStore } from "@/stores/api-store";
+import { useAiTaskStore } from "@/stores/ai-task-store";
+
+const NOVEL = "sum-n1";
+
+const m = vi.hoisted(() => ({
+  runAiTask: vi.fn(),
+  summarizerRun: vi.fn(),
+  globalRun: vi.fn(),
+  characterRun: vi.fn(),
+  timelineRun: vi.fn(),
+  graphRun: vi.fn(),
+  mapRun: vi.fn(),
+  saveSummary: vi.fn(),
+  saveMap: vi.fn(),
+  saveGraph: vi.fn(),
+  deleteMap: vi.fn(),
+  loadNovel: vi.fn(),
+  loadChapters: vi.fn(),
+  summaryFirst: vi.fn(),
+  summaryToArray: vi.fn(),
+  scheduleCell: vi.fn(),
+  scheduleStack: vi.fn(),
+  pushNow: vi.fn(),
+  statusCalls: [] as string[],
+  signal: new AbortController().signal,
+  buildIndex: vi.fn(),
+  retrieve: vi.fn(),
+}));
+
+vi.mock("@/lib/ai-task-queue", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/ai-task-queue")>();
+  return { ...actual, runAiTask: m.runAiTask, cancelNovelTasks: vi.fn(), cancelAllAiTasks: vi.fn() };
+});
+vi.mock("@/agents/summarizer", () => ({
+  summarizerAgent: { run: m.summarizerRun },
+  globalSummarizerAgent: { run: m.globalRun },
+}));
+vi.mock("@/agents/analyzers", () => ({
+  characterAnalysisAgent: { run: m.characterRun },
+  timelineAgent: { run: m.timelineRun },
+}));
+vi.mock("@/agents/graph-agent", () => ({ characterGraphAgent: { run: m.graphRun } }));
+vi.mock("@/agents/map-agent", () => ({ mapAgent: { run: m.mapRun } }));
+vi.mock("@/db/repositories", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/db/repositories")>();
+  return {
+    ...actual,
+    saveSummary: m.saveSummary,
+    saveMap: m.saveMap,
+    saveGraph: m.saveGraph,
+    deleteMap: m.deleteMap,
+    loadNovel: m.loadNovel,
+    loadChapters: m.loadChapters,
+  };
+});
+vi.mock("@/db/database", () => ({
+  getUserDB: () => ({
+    summaries: {
+      where: () => ({ first: m.summaryFirst, toArray: m.summaryToArray }),
+    },
+  }),
+}));
+vi.mock("@/hooks/useCloudCellSync", () => ({
+  scheduleCellPushGated: m.scheduleCell,
+  scheduleStackPushGated: m.scheduleStack,
+}));
+vi.mock("@/sync/sync-client", () => ({ syncClient: { pushNow: m.pushNow } }));
+vi.mock("@/rag/index", () => ({
+  buildIndex: m.buildIndex,
+  retrieveRelevantWithDetails: m.retrieve,
+}));
+
+const CHAPTERS = [1, 2, 3].map((i) => ({
+  id: `c${i}`,
+  novelId: NOVEL,
+  index: i - 1,
+  title: `第${i}章`,
+  content: `第${i}章的正文内容，足够长到可以总结。`.repeat(3),
+  startOffset: 0,
+  endOffset: 60,
+}));
+
+const NOVEL_OBJ = {
+  id: NOVEL,
+  title: "测试书",
+  fileName: "a.txt",
+  fileFormat: "txt",
+  totalChars: 300,
+  chapterCount: 3,
+  chapters: CHAPTERS,
+  createdAt: 1,
+  updatedAt: 1,
+};
+
+const MAP_DATA = {
+  places: [{ id: "p1", name: "渡口", x: 100, y: 200, level: 1, type: "地点", description: "起点" }],
+  routes: [],
+};
+const GRAPH_DATA = {
+  nodes: [{ id: "a", group: "主角", description: "主角" }],
+  edges: [{ source: "a", target: "a", label: "自省" }],
+};
+
+function chapterResult(id: string) {
+  return {
+    success: true,
+    data: { summaries: [{ chapterTitle: `《${id}》`, content: `总结-${id}`, tokens: 11 }] },
+    tokensUsed: 11,
+    metadata: { usedFallback: true, truncated: false },
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  m.statusCalls.length = 0;
+  m.signal = new AbortController().signal;
+
+  useNovelStore.setState({ currentNovel: NOVEL_OBJ as never, selectedChapterId: "c1" });
+  useAPIStore.setState({
+    providers: [{
+      id: "p1", format: "openai", name: "测试", apiKey: "k",
+      baseUrl: "https://example.invalid/v1", model: "m",
+    }],
+    activeProviderId: "p1",
+  });
+  useAiTaskStore.setState({ tasks: [], errorByNovel: {}, engineByNovel: {} });
+
+  m.runAiTask.mockImplementation(async (
+    _meta: unknown,
+    fn: (ctx: unknown) => Promise<unknown>,
+  ) => fn({
+    novelId: NOVEL,
+    signal: m.signal,
+    status: (msg: string) => m.statusCalls.push(msg),
+    progress: vi.fn(),
+    usedEngine: vi.fn(),
+  }));
+  m.loadNovel.mockResolvedValue(NOVEL_OBJ);
+  m.loadChapters.mockResolvedValue(CHAPTERS);
+  m.saveSummary.mockResolvedValue(undefined);
+  m.saveMap.mockResolvedValue(undefined);
+  m.saveGraph.mockResolvedValue(undefined);
+  m.deleteMap.mockResolvedValue(undefined);
+  m.summaryFirst.mockResolvedValue(null);
+  m.summaryToArray.mockResolvedValue([]);
+  m.buildIndex.mockResolvedValue(undefined);
+  m.retrieve.mockResolvedValue({ text: "", results: [], engine: "tfidf" });
+  m.pushNow.mockResolvedValue(undefined);
+  m.summarizerRun.mockImplementation(async (ctx: { chapterIds: string[] }) => chapterResult(ctx.chapterIds[0]));
+  m.globalRun.mockResolvedValue({
+    success: true,
+    data: { content: "全书主线", usedFallback: true },
+    tokensUsed: 7,
+  });
+  m.characterRun.mockResolvedValue({ success: true, data: { content: "人物关系", usedFallback: false }, tokensUsed: 5 });
+  m.timelineRun.mockResolvedValue({ success: true, data: { content: "时间线", usedFallback: false }, tokensUsed: 5 });
+  m.graphRun.mockResolvedValue({ success: true, data: { graphData: GRAPH_DATA } });
+  m.mapRun.mockResolvedValue({ success: true, data: { mapData: MAP_DATA } });
+});
+
+function setup() {
+  return renderHook(() => useSummarizer());
+}
+
+describe("批量总结所有章节", () => {
+  it("跳过已有总结的章，只跑缺的那几章；单章失败不拖垮整批，最后报失败章数", async () => {
+    m.summaryToArray.mockResolvedValue([{ chapterId: "c1" }]);
+    m.summarizerRun.mockImplementation(async (ctx: { chapterIds: string[] }) => {
+      if (ctx.chapterIds[0] === "c3") return { success: false, error: "这一章失败" };
+      return chapterResult(ctx.chapterIds[0]);
+    });
+
+    const hook = setup();
+    await act(async () => { await hook.result.current.summarizeAllChapters(); });
+
+    expect(m.summarizerRun.mock.calls.map((c) => c[0].chapterIds[0])).toEqual(["c2", "c3"]);
+    expect(m.saveSummary).toHaveBeenCalledTimes(1);
+    expect(m.saveSummary.mock.calls[0][0]).toMatchObject({
+      novelId: NOVEL,
+      chapterId: "c2",
+      content: "总结-c2",
+      type: "chapter",
+      usedFallback: true,
+      truncated: false,
+    });
+    expect(useAiTaskStore.getState().errorByNovel[NOVEL]).toBe("批量总结完成，1 章失败");
+    expect(m.pushNow, "批量跑完要补一次同步").toHaveBeenCalled();
+  });
+
+  it("所有章节都已有总结 ⇒ 一章都不跑、一个字不写，并把原因写进任务状态", async () => {
+    m.summaryToArray.mockResolvedValue(CHAPTERS.map((c) => ({ chapterId: c.id })));
+
+    const hook = setup();
+    await act(async () => { await hook.result.current.summarizeAllChapters(); });
+
+    expect(m.summarizerRun).not.toHaveBeenCalled();
+    expect(m.saveSummary).not.toHaveBeenCalled();
+    expect(m.statusCalls).toContain("所有章节已有总结");
+  });
+
+  it("skipExisting=false ⇒ 已经有总结的章也重跑", async () => {
+    m.summaryToArray.mockResolvedValue(CHAPTERS.map((c) => ({ chapterId: c.id })));
+
+    const hook = setup();
+    await act(async () => { await hook.result.current.summarizeAllChapters({ skipExisting: false }); });
+
+    expect(m.summarizerRun).toHaveBeenCalledTimes(3);
+    expect(m.saveSummary).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("全书类总结", () => {
+  it("全局总结成功 ⇒ 按 global 落库，标题带「精简版」标记", async () => {
+    const hook = setup();
+    await act(async () => { await hook.result.current.generateGlobalSummary(); });
+
+    expect(m.globalRun).toHaveBeenCalledTimes(1);
+    expect(m.saveSummary).toHaveBeenCalledTimes(1);
+    expect(m.saveSummary.mock.calls[0][0]).toMatchObject({
+      novelId: NOVEL,
+      chapterId: "__global__",
+      chapterTitle: "全书总结（精简版）",
+      content: "全书主线",
+      tokensUsed: 7,
+      type: "global",
+      usedFallback: true,
+    });
+  });
+
+  it("全局总结失败 ⇒ 不落库，错误写进那本书的台账", async () => {
+    m.globalRun.mockResolvedValue({ success: false, error: "厂商拒绝" });
+
+    const hook = setup();
+    await act(async () => { await hook.result.current.generateGlobalSummary(); });
+
+    expect(m.saveSummary).not.toHaveBeenCalled();
+    expect(useAiTaskStore.getState().errorByNovel[NOVEL]).toBe("厂商拒绝");
+  });
+
+  it("人物分析与时间线各落各的 type/chapterId（不许互相覆盖）", async () => {
+    const hook = setup();
+    await act(async () => { await hook.result.current.generateCharacterAnalysis(); });
+    await act(async () => { await hook.result.current.generateTimeline(); });
+
+    const rows = m.saveSummary.mock.calls.map((c) => c[0]);
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "characters", chapterId: "__characters__", content: "人物关系" }),
+      expect.objectContaining({ type: "timeline", chapterId: "__timeline__", content: "时间线" }),
+    ]));
+  });
+});
+
+describe("图谱与地图（任务里自落库）", () => {
+  it("图谱成功 ⇒ saveGraph 落库并挂上云推，返回图数据", async () => {
+    const hook = setup();
+    let out: unknown;
+    await act(async () => { out = await hook.result.current.generateCharacterGraph(); });
+
+    expect(out).toBe(GRAPH_DATA);
+    expect(m.saveGraph).toHaveBeenCalledWith(NOVEL, GRAPH_DATA);
+    expect(m.scheduleStack).toHaveBeenCalledWith(NOVEL, "graphs");
+  });
+
+  it("图谱任务成功但没带回 graphData ⇒ 不落库、不推云，并留下可读的错误", async () => {
+    m.graphRun.mockResolvedValue({ success: true, data: {} });
+
+    const hook = setup();
+    await act(async () => { await hook.result.current.generateCharacterGraph(); });
+
+    expect(m.saveGraph).not.toHaveBeenCalled();
+    expect(m.scheduleStack).not.toHaveBeenCalled();
+    expect(useAiTaskStore.getState().errorByNovel[NOVEL]).toContain("图谱生成成功但数据解析失败");
+  });
+
+  it("地图成功 ⇒ saveMap 落库并挂 maps 云推，返回地图数据", async () => {
+    const hook = setup();
+    let out: unknown;
+    await act(async () => { out = await hook.result.current.generateMap(); });
+
+    expect(out).toBe(MAP_DATA);
+    expect(m.saveMap).toHaveBeenCalledWith(NOVEL, MAP_DATA);
+    expect(m.scheduleStack).toHaveBeenCalledWith(NOVEL, "maps");
+  });
+
+  it("重生成地图 ⇒ 先删旧图再生成，删完立刻挂一次云推（中途失败对面也得知道旧图没了）", async () => {
+    const hook = setup();
+    await act(async () => { await hook.result.current.regenerateMap(); });
+
+    expect(m.deleteMap).toHaveBeenCalledWith(NOVEL);
+    expect(m.scheduleStack.mock.calls.slice(0, 1)).toEqual([[NOVEL, "maps"]]);
+    expect(m.saveMap).toHaveBeenCalledWith(NOVEL, MAP_DATA);
+  });
+});
