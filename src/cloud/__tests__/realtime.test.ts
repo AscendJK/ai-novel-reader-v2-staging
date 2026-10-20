@@ -235,12 +235,15 @@ describe("连接与状态机（socket 半）", () => {
 
     await rt.syncRealtimeWithGate();
     await vi.waitFor(() => expect(deliverBag.fn).toBeTruthy());
+    // **相对计数**：`merges` 是模块级状态，同一文件前面的用例已经把它推到 2。
+    // 原地断言 `toBe(2)` 会被残值瞬间满足＝假绿（变异抽检抓到：摘掉 mergePending 补跑它照样绿）。
+    const before = rt.realtimeStatus().merges;
     const frame = { topic: "realtime:public:cloud_data", event: "postgres_changes", payload: { data: { table: "cloud_data", type: "UPDATE" } } };
     // 两帧连发：第二帧必然落在第一趟在飞窗口内（mergeAll 里有多个 await）
     deliverBag.fn?.(frame);
     deliverBag.fn?.(frame);
-    // 旧代码在 mergeInFlight 时直接 return 丢门铃 ⇒ merges 停在 1；现在补跑 ⇒ 到 2
-    await vi.waitFor(() => expect(rt.realtimeStatus().merges).toBe(2));
+    // 旧代码在 mergeInFlight 时直接 return 丢门铃 ⇒ 只走一趟；现在补跑 ⇒ 本用例净增 2
+    await vi.waitFor(() => expect(rt.realtimeStatus().merges).toBe(before + 2));
     vi.unstubAllGlobals();
     rt.stopRealtime();
   });
