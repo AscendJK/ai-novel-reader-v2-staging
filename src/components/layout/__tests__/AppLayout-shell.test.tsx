@@ -33,6 +33,9 @@ const m = vi.hoisted(() => ({
   mismatch: [] as Array<{ frontend: string; backend: string }>,
   mismatchClose: [] as Array<() => void>,
   syncReadyCbs: [] as Array<() => void>,
+  syncHandlers: [] as Array<() => void>,
+  userHandlers: [] as Array<(u: string) => void>,
+  logoutHandlers: [] as Array<() => void>,
 })) as unknown as {
   mounts: string[];
   header: HeaderProps[];
@@ -43,7 +46,9 @@ const m = vi.hoisted(() => ({
   helpClose: Array<() => void>;
   mismatch: Array<{ frontend: string; backend: string }>;
   mismatchClose: Array<() => void>;
-  syncReadyCbs: Array<() => void>;
+  syncHandlers: Array<() => void>;
+  userHandlers: Array<(u: string) => void>;
+  logoutHandlers: Array<() => void>;
 };
 
 /**
@@ -137,13 +142,13 @@ vi.mock("@/rag/rag-cache-utils", () => ({
 }));
 vi.mock("@/lib/broadcast", () => ({
   broadcast: {
-    onSyncComplete: () => () => {},
-    onUserSwitched: () => () => {},
-    onLogout: () => () => {},
+    onSyncComplete: (h: () => void) => { m.syncHandlers.push(h); return () => { m.syncHandlers.splice(m.syncHandlers.indexOf(h), 1); }; },
+    onUserSwitched: (h: (u: string) => void) => { m.userHandlers.push(h); return () => { m.userHandlers.splice(m.userHandlers.indexOf(h), 1); }; },
+    onLogout: (h: () => void) => { m.logoutHandlers.push(h); return () => { m.logoutHandlers.splice(m.logoutHandlers.indexOf(h), 1); }; },
     onDataChanged: () => () => {},
   },
 }));
-vi.mock("@/sync/sync-client", () => ({ syncClient: { isLoggedIn: false, user: "甲" } }));
+vi.mock("@/sync/sync-client", () => ({ syncClient: { isLoggedIn: false, user: "甲", pushNow: vi.fn(async () => {}) } }));
 vi.mock("@/lib/api-client", () => ({ getServerUrl: () => "https://backend.invalid" }));
 vi.mock("@/lib/check-version", () => ({ checkVersion: vi.fn() }));
 vi.mock("@/db/repositories", () => ({
@@ -158,6 +163,7 @@ vi.mock("@/db/database", () => ({
 }));
 
 const { AppLayout } = await import("@/components/layout/AppLayout");
+const { syncClient } = await import("@/sync/sync-client");
 const { checkVersion } = await import("@/lib/check-version");
 const check = vi.mocked(checkVersion);
 
@@ -414,5 +420,96 @@ describe("版本不一致那枚弹窗", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+/**
+ * 跨标签页三条接线（广播通道本身在 `src/lib/__tests__/broadcast-multitab.test.ts` 判）。
+ * 这里判**外壳对三条广播做了什么**——它是这些事件唯一的消费者，接错了界面就静默不动：
+ * ① 别页同步完成 ⇒ 本页补推一发（否则两页数据在各自时间窗里漂）
+ * ② 别页换了用户 ⇒ 本页身份对不上必须 reload（否则继续拿旧用户的库配新身份同步，R-18）
+ * ③ 别页登出 ⇒ 本页 reload（否则顶栏还挂着已登出的用户名）
+ */
+describe("跨标签页三条接线", () => {
+  const pushNow = vi.mocked(syncClient.pushNow);
+
+  beforeEach(() => {
+    m.syncHandlers.length = 0;
+    m.userHandlers.length = 0;
+    m.logoutHandlers.length = 0;
+    pushNow.mockClear();
+    syncClient.isLoggedIn = false;
+    syncClient.user = "甲";
+  });
+
+  it("① 别页同步完成且本页已登录、非离线 ⇒ 本页补一发 pushNow", () => {
+    syncClient.isLoggedIn = true;
+    render(<AppLayout />);
+    expect(m.syncHandlers, "外壳必须挂上 onSyncComplete").toHaveLength(1);
+    act(() => {
+      m.syncHandlers.forEach((h) => h());
+    });
+    expect(pushNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("① 对照臂：离线模式 / 未登录 ⇒ 收到事件也不推（这条腿不该出网）", () => {
+    // 离线
+    useUIStore.setState({ offlineMode: true });
+    syncClient.isLoggedIn = true;
+    const first = render(<AppLayout />);
+    act(() => {
+      m.syncHandlers.forEach((h) => h());
+    });
+    expect(pushNow).not.toHaveBeenCalled();
+    first.unmount();
+    // 未登录
+    useUIStore.setState({ offlineMode: false });
+    syncClient.isLoggedIn = false;
+    render(<AppLayout />);
+    act(() => {
+      m.syncHandlers.forEach((h) => h());
+    });
+    expect(pushNow).not.toHaveBeenCalled();
+  });
+
+  it("② 别页换了用户且与本页身份不同 ⇒ reload；同名事件不刷（防无谓重载）", () => {
+    const reload = vi.fn();
+    const original = window.location;
+    Object.defineProperty(window, "location", { value: { ...original, reload }, configurable: true, writable: true });
+    try {
+      render(<AppLayout />);
+      act(() => {
+        m.userHandlers.forEach((h) => h("甲")); // 与 syncClient.user 相同
+      });
+      expect(reload, "同一个名字不该触发刷新").not.toHaveBeenCalled();
+      act(() => {
+        m.userHandlers.forEach((h) => h("乙"));
+      });
+      expect(reload, "身份对不上必须刷新，否则拿旧用户的库配新身份同步").toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, "location", { value: original, configurable: true, writable: true });
+    }
+  });
+
+  it("③ 别页登出 ⇒ reload", () => {
+    const reload = vi.fn();
+    const original = window.location;
+    Object.defineProperty(window, "location", { value: { ...original, reload }, configurable: true, writable: true });
+    try {
+      render(<AppLayout />);
+      act(() => {
+        m.logoutHandlers.forEach((h) => h());
+      });
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, "location", { value: original, configurable: true, writable: true });
+    }
+  });
+
+  it("卸载后三条订阅全退（不留监听，否则组件重挂会叠加出多份 reload）", () => {
+    const { unmount } = render(<AppLayout />);
+    expect(m.syncHandlers.length + m.userHandlers.length + m.logoutHandlers.length).toBe(3);
+    unmount();
+    expect(m.syncHandlers.length + m.userHandlers.length + m.logoutHandlers.length).toBe(0);
   });
 });

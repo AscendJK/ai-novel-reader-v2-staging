@@ -95,6 +95,22 @@ const MUTATIONS = [
     replace: "    if (this.utterance) {\n      /* 变异：不摘回调 */\n    }",
     tests: ["src/tts/__tests__/web-speech-engine.test.ts"],
   },
+  {
+    id: "M11 SVG 转义",
+    file: "src/components/map/renderMap.ts",
+    desc: "escapeXml 退化成 String（模型输出的地名直接插进 SVG）",
+    find: "  return String(value).replace(/[&<>\"']/g, (ch) => XML_ESCAPES[ch]);",
+    replace: "  return String(value);",
+    tests: ["src/components/map/__tests__/render-map-svg.test.ts"],
+  },
+  {
+    id: "M12 跨页同步补推闸",
+    file: "src/components/layout/AppLayout.tsx",
+    desc: "onSyncComplete 不再判「已登录且非离线」——离线时也往外推",
+    find: "      broadcast.onSyncComplete(() => {\n        if (syncClient.isLoggedIn && !offlineMode) {\n          syncClient.pushNow();\n        }\n      }),",
+    replace: "      broadcast.onSyncComplete(() => {\n        syncClient.pushNow();\n      }),",
+    tests: ["src/components/layout/__tests__/AppLayout-shell.test.tsx"],
+  },
   // M10（broadcast 的 `source === tabId` 自我回声闸）已试过并撤下：BroadcastChannel
   // 规范本就不把消息投回发送频道，那行是防御性的、**不可观测**——摘掉后所有判据照绿，
   // 属"等价变异"，不是判据缺口。别为不可观测的守卫硬凑判据。
