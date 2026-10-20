@@ -159,6 +159,13 @@ export default defineConfig({
         lines: 78,
         functions: 70,
         branches: 58,
+        /**
+         * 逐文件下限（只看前端业务代码）：全局均值会把一个整块没判据的文件平均掉。
+         * 取当前 src 最低档再下浮一截（实测最低：语句 42.9、函数 45、分支 40），
+         * 守的是“某个文件整体掉队”，不是逼每一笔都涨。类型/纯 barrel 文件没有语句，
+         * Vitest 按无覆盖率数据处理，不会被这条误伤。
+         */
+        "src/**": { statements: 40, lines: 40, functions: 40, branches: 25 },
       },
     },
   },
