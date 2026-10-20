@@ -22,7 +22,7 @@ const syncClient = vi.hoisted(() => ({
   // 忠实桩：真 logout 会清掉 sync-username。不清的话"wasCurrentUser 要在 logout 之前
   // 拍快照"那一刀变异根本演不出来（handleDeleteUser 的判断依据就永远是对的）
   logout: vi.fn(() => { localStorage.removeItem("sync-username"); }),
-  syncOnce: vi.fn(async () => undefined),
+  syncOnce: vi.fn(async (opts?: { force?: boolean }) => { void opts; return undefined; }),
   pushNow: vi.fn(async () => undefined),
   start: vi.fn(),
   setTimerSyncGate: vi.fn(),
@@ -41,6 +41,8 @@ const deleteUserDB = vi.hoisted(() => vi.fn(async () => undefined));
  * 改名那条腿（`migrateUserData`）要把整本搬进新库，桩不给这些它压根走不到迁移那一步。
  */
 const dbStub = vi.hoisted(() => {
+  /** 每本小说 count 的读数（登录冲突那一组要把它调成 >0，让「两边都有数据」的提示出现） */
+  const state = { novelCount: 0 };
   /**
    * 迁移那条腿**碰过哪几张表**（R3-2）：漏一枚的后果不是报错，是"账搬到了新名字下、原文却被
    * `deleteUserDB` 物理删掉"——待上传的原文字节住在按用户分的 `cloudPendingBlobs` 里，
@@ -49,7 +51,7 @@ const dbStub = vi.hoisted(() => {
   const touched = { reads: [] as string[], writes: [] as string[] };
   const getUserDB = vi.fn(() => {
     const table = (name: string) => ({
-      count: async () => 0,
+      count: async () => state.novelCount,
       // 只有"待传原文"那张表摆一行真数据：写入侧是 `if (rows.length) bulkPut(...)`，
       // 空数组会让那一步被跳过，判据就成了"写没写"永远为假（第一版就是这么假绿的）。
       toArray: async () => {
@@ -67,11 +69,11 @@ const dbStub = vi.hoisted(() => {
       transaction: async (_mode: string, _stores: unknown[], fn: () => Promise<unknown>) => fn(),
     };
   });
-  return { touched, getUserDB };
+  return { touched, getUserDB, state };
 });
 vi.mock("@/db/database", () => ({ getUserDB: dbStub.getUserDB, setCurrentUser, deleteUserDB }));
 
-const apiFetch = vi.hoisted(() => vi.fn(async () => ({ ok: false, status: 599, json: async () => [] })));
+const apiFetch = vi.hoisted(() => vi.fn(async (url: string) => { void url; return { ok: false, status: 599, json: async () => [] }; }));
 const getEffectiveServerUrl = vi.hoisted(() => vi.fn(() => ""));
 vi.mock("@/lib/api-client", () => ({ apiFetch, getEffectiveServerUrl }));
 
@@ -137,6 +139,11 @@ let reloads: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
+  // 实现不随 clearAllMocks 复位：上一组用例的 apiFetch 会漏进下一组（表现为 list.map 不是函数）
+  apiFetch.mockReset();
+  apiFetch.mockImplementation(async () => ({ ok: false, status: 599, json: async () => [] }) as never);
+  syncClient.login.mockReset();
+  dbStub.state.novelCount = 0;
   syncClient.user = "";
   alerts = [];
   vi.stubGlobal("alert", (msg: unknown) => { alerts.push(String(msg)); });
@@ -290,6 +297,65 @@ describe("登录换用户", () => {
   });
 });
 
+describe("登录冲突：服务器和本地都有数据", () => {
+  const USER_NEW_LOCAL = "orch-renamed";
+
+  function bothSidesHaveData(answers: string[]) {
+    dbStub.state.novelCount = 2;
+    vi.stubGlobal("confirm", () => true); // 旧用户那本地的「保留还是清掉」：保留
+    let i = 0;
+    vi.stubGlobal("prompt", () => answers[Math.min(i++, answers.length - 1)]);
+    apiFetch.mockImplementation(async () => ({
+      ok: true, status: 200,
+      json: async () => [{
+        id: "srv-1", title: "服务器那本", fileName: "s.txt", fileFormat: "txt",
+        totalChars: 10, chapterCount: 1, createdAt: 1, updatedAt: 1, joined: true,
+      }],
+    }) as never);
+    syncClient.login.mockResolvedValue({ success: true });
+  }
+
+  it("选「覆盖」⇒ 先清本地库再强同步；不许把本地那份和服务器合并", async () => {
+    localStorage.setItem("sync-username", USER_OLD);
+    bothSidesHaveData(["2"]);
+
+    const { result } = hook();
+    await act(async () => { await result.current.handleLogin(USER_NEW); });
+
+    expect(deleteUserData, "覆盖的第一步必须真清库").toHaveBeenCalledWith(USER_NEW);
+    const forceSyncAt = syncClient.syncOnce.mock.calls.findIndex((c) => (c[0] as { force?: boolean } | undefined)?.force === true);
+    expect(forceSyncAt, "覆盖之后必须用 force 全量同步").toBeGreaterThanOrEqual(0);
+    expect(syncClient.login, "走的是覆盖，不许再改名").toHaveBeenCalledTimes(1);
+    expect(syncClient.setTimerSyncGate.mock.calls.at(-1)?.[0]).toBe(false);
+  });
+
+  it("选「改名」⇒ 整库迁到新名字、用新名字注册并强同步；本机一个字都不许清", async () => {
+    localStorage.setItem("sync-username", USER_OLD);
+    bothSidesHaveData(["3", USER_NEW_LOCAL]);
+
+    const { result } = hook();
+    await act(async () => { await result.current.handleLogin(USER_NEW); });
+
+    expect(syncClient.setUsername).toHaveBeenCalledWith(USER_NEW_LOCAL);
+    expect(setCurrentUser).toHaveBeenLastCalledWith(USER_NEW_LOCAL);
+    expect(syncClient.login).toHaveBeenCalledWith(USER_NEW_LOCAL, "create");
+    expect(deleteUserData, "改名是搬走，不是清掉").not.toHaveBeenCalled();
+    expect(syncClient.syncOnce.mock.calls.some((c) => (c[0] as { force?: boolean } | undefined)?.force === true)).toBe(true);
+  });
+
+  it("直接回车（空答案）⇒ 按合并走：不清库、不改名、照常强同步", async () => {
+    localStorage.setItem("sync-username", USER_OLD);
+    bothSidesHaveData([""]);
+
+    const { result } = hook();
+    await act(async () => { await result.current.handleLogin(USER_NEW); });
+
+    expect(deleteUserData, "空答案不是'覆盖'，清库就是替用户做了没点过的决定").not.toHaveBeenCalled();
+    expect(syncClient.setUsername).not.toHaveBeenCalled();
+    expect(syncClient.syncOnce.mock.calls.some((c) => (c[0] as { force?: boolean } | undefined)?.force === true)).toBe(true);
+  });
+});
+
 describe("登录失败的两种待遇", () => {
   it("服务器明确拒绝（404/409）且之前有身份：整体回滚到旧名字，并把原因说给用户听", async () => {
     localStorage.setItem("sync-username", USER_OLD);
@@ -322,7 +388,9 @@ describe("登录失败的两种待遇", () => {
   });
 
   it("重试成功之后要把上一次的原因收回去（挂着旧话＝告诉用户还在失败）", async () => {
-    syncClient.login.mockResolvedValueOnce({ success: false, error: "用户名需 2-30 个字符" });
+    // join 失败后 handleLogin 还会再试一次 create；两次都要有明确的失败答案，
+    // 不能只给 Once（第二发拿到 undefined 会在 loginResult.success 处炸）
+    syncClient.login.mockResolvedValue({ success: false, error: "用户名需 2-30 个字符" });
     const { result } = hook();
     await act(async () => { await result.current.handleLogin(USER_NEW); });
     expect(result.current.loginError).toBe("用户名需 2-30 个字符");

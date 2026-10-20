@@ -10,6 +10,8 @@ import { apiFetch } from "@/lib/api-client";
 import { ensureModelReady } from "@/rag/model-loader";
 import { buildAndPollRAGIndex, downloadAndCacheIndex } from "@/rag/build-index";
 import { enqueuePendingLeave, clearPendingLeave } from "@/sync/pending-leave";
+import { markRetired, isRetired } from "@/sync/retired-books";
+import { setMissingOnServer, loadMissingOnServer } from "@/sync/server-missing";
 import type { NovelMeta } from "@/parsers/types";
 
 /**
@@ -47,6 +49,11 @@ const { dataChangedCb, evictionCb } = vi.hoisted(() => ({
   dataChangedCb: { current: null as null | (() => void) },
   evictionCb: { current: null as null | ((e: { id: string }[]) => void) },
 }));
+const dbSpies = vi.hoisted(() => ({
+  novelPut: vi.fn(),
+  chapterPut: vi.fn(),
+}));
+const reupload = vi.hoisted(() => vi.fn());
 
 vi.mock("@/db/repositories", () => ({
   loadAllNovelMeta: vi.fn().mockResolvedValue([]),
@@ -57,11 +64,12 @@ vi.mock("@/db/repositories", () => ({
 vi.mock("@/db/database", () => ({
   sharedDB: { ragCache: { toArray: vi.fn().mockResolvedValue([]) } },
   getUserDB: () => ({
-    novels: { put: vi.fn().mockResolvedValue(undefined) },
-    chapters: { put: vi.fn().mockResolvedValue(undefined) },
+    novels: { put: dbSpies.novelPut },
+    chapters: { put: dbSpies.chapterPut },
     transaction: (_m: string, _t1: unknown, _t2: unknown, fn: () => Promise<void>) => fn(),
   }),
 }));
+vi.mock("@/sync/reupload-novel", () => ({ reuploadNovelToServer: reupload }));
 
 vi.mock("@/lib/api-client", () => ({ apiFetch: vi.fn() }));
 
@@ -147,6 +155,9 @@ beforeEach(() => {
   vi.mocked(buildAndPollRAGIndex).mockReset().mockResolvedValue(dlResult);
   vi.mocked(downloadAndCacheIndex).mockReset().mockResolvedValue(dlResult);
   vi.mocked(apiFetch).mockReset();
+  dbSpies.novelPut.mockReset().mockResolvedValue(undefined);
+  dbSpies.chapterPut.mockReset().mockResolvedValue(undefined);
+  reupload.mockReset().mockResolvedValue({ ok: true, hashDropped: false });
   stubStatuses({});
 });
 
@@ -403,6 +414,56 @@ describe("BookSelect：删除与 join 那两步", () => {
     expect(screen.getByText("书架上还没有书，上传第一本小说吧")).toBeInTheDocument();
     expect(useNovelStore.getState().novels).toEqual([]);
   });
+
+  it("加入书架成功 ⇒ 书与章节落库、发 join、上屏", async () => {
+    const chapters = [
+      { id: "srv-1-ch0", novelId: "srv-1", index: 0, title: "第一章", content: "正文一", startOffset: 0, endOffset: 3 },
+      { id: "srv-1-ch1", novelId: "srv-1", index: 1, title: "第二章", content: "正文二", startOffset: 0, endOffset: 3 },
+    ];
+    vi.mocked(apiFetch).mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes("/api/novels?")) {
+        return {
+          ok: true, status: 200,
+          json: async () => [{
+            id: "srv-1", title: "云端旧事", fileName: "s.txt", fileFormat: "txt",
+            totalChars: 10, chapterCount: 2, createdAt: 1, updatedAt: 1, joined: false,
+          }],
+        } as unknown as Response;
+      }
+      if (u.includes("/chapters")) return { ok: true, status: 200, json: async () => chapters } as unknown as Response;
+      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+    });
+
+    render(<BookSelect />);
+    await screen.findByRole("button", { name: "从文件夹导入" });
+    fireEvent.click(screen.getByRole("button", { name: "扫描书库" }));
+    await screen.findByText("《云端旧事》");
+    fireEvent.click(screen.getByRole("button", { name: "加入书架" }));
+
+    await waitFor(() => expect(dbSpies.chapterPut).toHaveBeenCalledTimes(2));
+    expect(dbSpies.novelPut).toHaveBeenCalledWith(expect.objectContaining({ id: "srv-1", title: "云端旧事" }));
+    await waitFor(() => expect(
+      vi.mocked(apiFetch).mock.calls.some(([u]) => String(u).includes("/api/novels/srv-1/join")),
+    ).toBe(true));
+    expect(useNovelStore.getState().novels.some((n) => n.id === "srv-1"), "成功之后要上屏").toBe(true);
+  }, 20000);
+
+  it("H7「补上传」⇒ 清掉退役记号并重传；按完读数为空、回执报本数", async () => {
+    markRetired("book-x");
+    setMissingOnServer(["book-x"]);
+    reupload.mockResolvedValue({ ok: true, hashDropped: false });
+
+    render(<BookSelect />);
+    const btn = await screen.findByRole("button", { name: "补上传" });
+    fireEvent.click(btn);
+
+    await waitFor(() => expect(reupload).toHaveBeenCalledWith("book-x"));
+    await waitFor(() => expect(loadMissingOnServer()).toEqual([]));
+    expect(isRetired("book-x"), "点了补上传＝这台改主意了，退役记号必须作废").toBe(false);
+    const notice = document.querySelector("[data-notice]")?.textContent ?? "";
+    expect(notice).toContain("已将 1 本重新上传到服务器");
+  }, 20000);
 });
 
 /**

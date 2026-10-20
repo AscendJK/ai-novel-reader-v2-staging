@@ -64,6 +64,33 @@ beforeEach(() => {
   respondWithOrphans(undefined);
 });
 
+describe("积压分批的自动续跑", () => {
+  it("hasMore ⇒ 1 秒后自动推第二批；两批都推完才落水位", async () => {
+    const gather = vi.fn()
+      .mockResolvedValueOnce({
+        data: { summaries: [{ id: "s1", novelId: "n1", updatedAt: 5_000 }] } as Partial<SyncData>,
+        hasMore: true, maxUpdatedAt: 5_000,
+      })
+      .mockResolvedValueOnce({
+        data: { summaries: [{ id: "s2", novelId: "n1", updatedAt: 6_000 }] } as Partial<SyncData>,
+        hasMore: false, maxUpdatedAt: 6_000,
+      });
+    const client = newClient(gather);
+
+    expect(await client.syncOnce({ force: true })).toBe(true);
+    expect(gather, "第二批只能由那 1 秒定时器发起").toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(SYNC_TIME_KEY), "积压没推完不许提交持久水位").toBe("0");
+
+    await vi.waitFor(() => expect(gather).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await vi.waitFor(() => expect(localStorage.getItem(SYNC_TIME_KEY)).not.toBe("0"), { timeout: 3000 });
+
+    expect(mockFetch.mock.calls.filter(([p]) => String(p).includes("/push")), "两批各推一发").toHaveLength(2);
+    expect(localStorage.getItem(LAST_PUSH_KEY)).not.toBeNull();
+
+    client.stop();
+  }, 20000);
+});
+
 describe("R-13 孤儿水位", () => {
   it("孤儿最多让 3 轮不提交水位，第 4 轮强制推进并留日志", async () => {
     const gather = vi.fn(async () => makeGather());

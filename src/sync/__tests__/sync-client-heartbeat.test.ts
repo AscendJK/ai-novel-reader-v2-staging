@@ -24,7 +24,8 @@ const USER = "hb-user";
 /** 捕获 setInterval 回调：start() 之后手动拨心跳 */
 function captureTimers() {
   const intervals = new Map<ReturnType<typeof setInterval>, () => void>();
-  vi.stubGlobal("setInterval", ((fn: () => void, _ms?: number) => {
+  vi.stubGlobal("setInterval", ((fn: () => void, ms?: number) => {
+    void ms;
     const h = Symbol() as unknown as ReturnType<typeof setInterval>;
     intervals.set(h, fn);
     return h;
@@ -134,6 +135,127 @@ describe("心跳 → 自动离线 → 恢复", () => {
     expect(useUIStore.getState().offlineMode).toBe(false);
     expect(reconnectedEvents.length).toBe(1);
     expect(localStorage.getItem("sync-auto-offline")).toBeNull();
+    client.stop();
+  });
+});
+
+/**
+ * 心跳的三条恢复路（此前只测了自动离线/恢复）：
+ *  - 离线登录时压根没 clientId ⇒ 心跳负责注册并恢复；
+ *  - 401/403 要分「被另一台顶掉」和「会话过期」：前者登出，后者重注册、不踢人；
+ *  - 心跳回 activeCount=0（服务器重启丢了会话）⇒ 重注册。
+ * 这三格坏了都不报错，只是人一直挂着 401 或被莫名登出。
+ */
+describe("心跳的三条恢复路", () => {
+  type Wire = {
+    heartbeat?: () => Response | Promise<Response>;
+    register?: () => Response | Promise<Response>;
+  };
+  function wire(opts: Wire) {
+    mockFetch.mockImplementation(async (path: string) => {
+      const p = String(path);
+      if (p.includes("/register")) {
+        return opts.register
+          ? await opts.register()
+          : ({ ok: true, status: 200, json: async () => ({ clientId: "device-2", token: "tok-2", activeCount: 1 }) } as unknown as Response);
+      }
+      if (p.includes("/heartbeat")) {
+        return opts.heartbeat
+          ? await opts.heartbeat()
+          : ({ ok: true, status: 200, json: async () => ({ activeCount: 1 }) } as unknown as Response);
+      }
+      return { ok: true, status: 200, json: async () => ({ data: {} }) } as unknown as Response;
+    });
+  }
+  const okJson = (body: unknown): Response => ({ ok: true, status: 200, json: async () => body } as unknown as Response);
+  const startClient = (client: SyncClient, onKicked = () => {}) =>
+    client.start({ gatherChanges: async () => ({ data: {}, hasMore: false, maxUpdatedAt: 0 }), applyData: async () => {}, isAiRunning: () => false, onKicked });
+
+  it("离线登录（没有 clientId）⇒ 心跳自己注册、清离线并立刻同步", async () => {
+    localStorage.removeItem("sync-clientId");
+    localStorage.setItem("sync-auto-offline", "true");
+    useUIStore.setState({ offlineMode: true });
+    wire({});
+    const events: unknown[] = [];
+    window.addEventListener("sync-reconnected", (e) => events.push(e), { once: true });
+
+    const timers = captureTimers();
+    const client = new SyncClient();
+    startClient(client);
+    expect(client.cid).toBeNull();
+    await timers()[0]();
+
+    expect(client.cid).toBe("device-2");
+    expect(client.isLoggedIn).toBe(true);
+    expect(useUIStore.getState().offlineMode).toBe(false);
+    expect(localStorage.getItem("sync-auto-offline")).toBeNull();
+    expect(events.length, "服务器回来这一下要通知界面").toBe(1);
+    expect(mockFetch.mock.calls.some(([p]) => String(p).includes("/push")), "注册完要立刻补一趟同步").toBe(true);
+    client.stop();
+  });
+
+  it("心跳被另一台顶掉（kicked:true）⇒ 走被踢清账，一发重注册都不打", async () => {
+    wire({ heartbeat: () => ({ ok: false, status: 403, json: async () => ({ kicked: true }) } as unknown as Response) });
+    const onKicked = vi.fn();
+
+    const timers = captureTimers();
+    const client = new SyncClient();
+    startClient(client, onKicked);
+    await timers()[0]();
+
+    expect(onKicked).toHaveBeenCalledWith(USER);
+    expect(localStorage.getItem("sync-username")).toBeNull();
+    expect(localStorage.getItem("sync-clientId"), "已知设备标识要留着，重登别变成新设备").toBe("device-1");
+    expect(mockFetch.mock.calls.some(([p]) => String(p).includes("/register")), "被踢不是过期，不许自动重注册").toBe(false);
+    client.stop();
+  });
+
+  it("心跳 401（会话过期、不是被踢）⇒ 自动重注册并立刻同步，不登出", async () => {
+    wire({ heartbeat: () => ({ ok: false, status: 401, json: async () => ({}) } as unknown as Response) });
+    const onKicked = vi.fn();
+
+    const timers = captureTimers();
+    const client = new SyncClient();
+    startClient(client, onKicked);
+    await timers()[0]();
+
+    expect(onKicked, "过期不是被踢，不许把用户登出").not.toHaveBeenCalled();
+    expect(localStorage.getItem("sync-username")).toBe(USER);
+    expect(client.cid).toBe("device-2");
+    expect(mockFetch.mock.calls.filter(([p]) => String(p).includes("/register"))).toHaveLength(1);
+    expect(mockFetch.mock.calls.some(([p]) => String(p).includes("/push")), "重注册后要补同步").toBe(true);
+    client.stop();
+  });
+
+  it("心跳 401 但重注册失败 ⇒ 保留本地会话，不登出、不踢人", async () => {
+    wire({
+      heartbeat: () => ({ ok: false, status: 401, json: async () => ({}) } as unknown as Response),
+      register: () => ({ ok: false, status: 503, json: async () => ({}) } as unknown as Response),
+    });
+    const onKicked = vi.fn();
+
+    const timers = captureTimers();
+    const client = new SyncClient();
+    startClient(client, onKicked);
+    await timers()[0]();
+
+    expect(onKicked).not.toHaveBeenCalled();
+    expect(localStorage.getItem("sync-username"), "服务器只是抖了一下，不许把人登出").toBe(USER);
+    expect(localStorage.getItem("sync-token")).toBe("tok-1");
+    client.stop();
+  });
+
+  it("心跳成功但 activeCount=0（服务器重启丢了会话）⇒ 重注册并补同步", async () => {
+    wire({ heartbeat: () => okJson({ activeCount: 0 }) });
+
+    const timers = captureTimers();
+    const client = new SyncClient();
+    startClient(client);
+    await timers()[0]();
+
+    expect(mockFetch.mock.calls.filter(([p]) => String(p).includes("/register"))).toHaveLength(1);
+    expect(client.connectionCount, "重注册成功后的在线设备数要收下").toBe(1);
+    expect(mockFetch.mock.calls.some(([p]) => String(p).includes("/push"))).toBe(true);
     client.stop();
   });
 });

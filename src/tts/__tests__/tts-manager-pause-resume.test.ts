@@ -19,6 +19,10 @@ const ctxState = {
   resumeBehavior: "running" as ResumeBehavior,
   createSourceCalls: 0,
   resolveDeferredResume: null as (() => void) | null,
+  /** 段落追踪靠 currentTime 推进；这里让测试自己拨表 */
+  currentTime: 0,
+  /** 一段音频自然播完要多久（默认 200ms 保持既有用例时序） */
+  naturalEndMs: 200,
 };
 
 class MockSource {
@@ -37,7 +41,7 @@ class MockSource {
     // 真实浏览器：context 处于 suspended 时 start() 不发声，也不会在
     // resume 之前触发 onended。此处如实建模，才能复现"链永久挂起"。
     if (ctxState.state !== "running") return;
-    this.naturalEnd = setTimeout(() => this.fireEnded(), 200);
+    this.naturalEnd = setTimeout(() => this.fireEnded(), ctxState.naturalEndMs);
   }
   stop() {
     if (this.naturalEnd) clearTimeout(this.naturalEnd);
@@ -57,9 +61,10 @@ class MockAudioBuffer {
 const globalAny = globalThis as Record<string, unknown>;
 
 globalAny.AudioContext = class {
-  currentTime = 0;
   destination = {};
   get state() { return ctxState.state; }
+  get currentTime() { return ctxState.currentTime; }
+  set currentTime(v: number) { ctxState.currentTime = v; }
   createBuffer() { return new MockAudioBuffer(); }
   createBufferSource() { ctxState.createSourceCalls++; return new MockSource(); }
   createGain() { return { connect: () => {}, gain: { value: 1 } }; }
@@ -152,6 +157,8 @@ beforeEach(() => {
   ctxState.resumeBehavior = "running";
   ctxState.createSourceCalls = 0;
   ctxState.resolveDeferredResume = null;
+  ctxState.currentTime = 0;
+  ctxState.naturalEndMs = 200;
   speechState.spoken = [];
   speechState.current = null;
   speechState.cancelFiresOnEnd = true;
@@ -364,6 +371,62 @@ describe("R-42 Web Speech 暂停：cancel 触发的 onend 不得被当成播完"
     expect(ok).toBe(true);
     await flush(120);
     expect(speechState.spoken).toHaveLength(2);
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+});
+
+describe("段落追踪与块级错误", () => {
+  it("一个 chunk 内多段：按音频进度逐段上报，同一段不重复；暂停期间不推进", async () => {
+    ctxState.naturalEndMs = 5000;
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    const chunk: TTSChunk = {
+      text: "x".repeat(20), index: 0, paragraphIndex: 0,
+      paragraphIndices: [0, 1], paragraphBreaks: [0, 10],
+    };
+    const chain = manager.speak([chunk], cb).catch(() => {});
+    await flush(40);
+
+    // 20 字 / 1 秒音频：0.2 秒≈第 4 字（第 1 段），0.8 秒≈第 16 字（第 2 段）
+    ctxState.currentTime = 0.2;
+    await flush(230);
+    expect(cb.onParagraphChange).toHaveBeenLastCalledWith(0);
+    ctxState.currentTime = 0.8;
+    await flush(230);
+    expect(cb.onParagraphChange).toHaveBeenLastCalledWith(1);
+
+    const calls = cb.onParagraphChange.mock.calls.length;
+    ctxState.currentTime = 1.2;
+    await flush(230);
+    expect(cb.onParagraphChange, "同一段反复上报＝每 200ms 刷一次 store").toHaveBeenCalledTimes(calls);
+
+    manager.pause();
+    ctxState.currentTime = 3.0;
+    await flush(230);
+    expect(cb.onParagraphChange, "暂停期间高亮不许继续走").toHaveBeenCalledTimes(calls);
+
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+
+  it("Web Speech 报错 ⇒ 交给 onError 一次，不推进 chunk", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("webspeech");
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(90); // speak 有 60ms 的取消竞态延迟
+
+    const utterance = speechState.spoken.at(-1)!;
+    utterance.onerror?.({ error: "network" });
+
+    expect(cb.onError).toHaveBeenCalledWith("network");
+    expect(cb.onChunkEnd, "出错不是播完，不许推进下一段").not.toHaveBeenCalled();
+
     manager.stop();
     await chain;
     manager.destroy();
