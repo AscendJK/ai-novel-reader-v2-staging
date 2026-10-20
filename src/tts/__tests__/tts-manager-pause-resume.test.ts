@@ -158,6 +158,7 @@ function makeCallbacks() {
     onModelProgress: vi.fn(),
     onModelLoaded: vi.fn(),
     onPrepareProgress: vi.fn(),
+    onBufferChange: vi.fn(),
   };
 }
 
@@ -447,6 +448,51 @@ describe("B4 Kokoro 失败路径", () => {
 
     expect(vi.mocked(cancelServerInference), "停止后服务器队列里的旧段必须作废").toHaveBeenCalled();
     expect(vi.mocked(resetWorker), "服务端推理不涉及浏览器 worker，不许顺手 terminate").not.toHaveBeenCalled();
+    await chain;
+    manager.destroy();
+  }, 15000);
+
+  it("播放中切音色：当前段不重启，旧预生成作废，下一段用新音色", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(2);
+    vi.mocked(generateAudio).mockClear();
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(60);
+
+    const before = vi.mocked(generateAudio).mock.calls.length;
+    manager.setVoice("50");
+
+    expect(vi.mocked(generateAudio).mock.calls.length, "切音色不许立刻重生成当前段").toBe(before);
+    expect(cb.onBufferChange, "旧音色的预生成缓冲必须清空").toHaveBeenLastCalledWith(0);
+
+    await flush(260); // 当前段 200ms 播完 → 下一段按新音色生成
+    const fresh = vi.mocked(generateAudio).mock.calls.slice(before);
+    expect(fresh.length, "下一段应当重新生成").toBeGreaterThan(0);
+    expect(
+      fresh.every((c) => (c[1] as { voice?: string }).voice === "50"),
+      "下一段仍混进旧音色",
+    ).toBe(true);
+
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+
+  it("server 切音色 ⇒ 取消服务端旧音色的排队请求", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("server");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(40);
+    vi.mocked(cancelServerInference).mockClear();
+
+    manager.setVoice("50");
+
+    expect(vi.mocked(cancelServerInference)).toHaveBeenCalledTimes(1);
+    manager.stop();
     await chain;
     manager.destroy();
   }, 15000);

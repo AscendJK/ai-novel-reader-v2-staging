@@ -220,6 +220,21 @@ function toItem(rec: Record<string, unknown>, idx: Map<string, number>): CellIte
   return out;
 }
 
+/**
+ * 写前合并：本机这一叠与云上当前那一格按条目 id 做 LWW。
+ * 两设备各自读改写不同条目时，整叠后写不会再吞掉对面刚加的条目；
+ * 同一条冲突仍按 updatedAt 定胜负（同戳保留云上那条，与 pull 的 `remoteMs <= local` 同向）。
+ */
+function mergeCellItems(local: CellItem[], remote: CellItem[]): CellItem[] {
+  const merged = new Map<string, CellItem>();
+  for (const r of remote) merged.set(r.id, r);
+  for (const l of local) {
+    const r = merged.get(l.id);
+    if (!r || (l.updatedAt || 0) > (r.updatedAt || 0)) merged.set(l.id, l);
+  }
+  return [...merged.values()].sort((a, b) => a.updatedAt - b.updatedAt || a.id.localeCompare(b.id));
+}
+
 /** 整叠的指纹：内容没变就不发第二发。排序后再拼，别让"数组顺序变了"冒充"内容变了" */
 function stackSig(items: CellItem[]): string {
   return items
@@ -261,7 +276,32 @@ export async function pushNovelCell(novelId: string, kind: CloudCellKind, deps: 
   if (rows.length === 0) return { status: "skipped", why: "empty" };
 
   const idx = await indexOfChapter(novelId);
-  const items = rows.map((r) => toItem(r, idx));
+  const localItems = rows.map((r) => toItem(r, idx));
+  /**
+   * 写前读一次云上当前那一格再合并。旧实现直接整叠后写：B 没拉过就推时，
+   * A 刚写进云的那条会被整格覆盖掉（C7 的保护性判据原先把这件事当"口径的价格"钉着）。
+   * 读失败就**不写**——盲写会覆盖对面，宁可挂账等下一趟；这一格本身有 8 秒防抖，不会白刷。
+   */
+  let items = localItems;
+  try {
+    const cloudRows = await listCloudData(gate.cfg, gate.session, kind, {
+      cloudFetch: deps.cloudFetch,
+      includeDeleted: true,
+    });
+    const current = cloudRows.find((r) => r.key === key);
+    if (current) {
+      const parsed = itemsOf(current);
+      if (!parsed) {
+        // 形状不认识：不知道云上那叠是什么，整叠写回去就是赌博
+        noteUnsent(kind, key);
+        return { status: "failed", reason: "server" };
+      }
+      items = mergeCellItems(localItems, parsed.items);
+    }
+  } catch (e) {
+    noteUnsent(kind, key);
+    return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
+  }
   const deviceMs = items.reduce((m, i) => Math.max(m, i.updatedAt), 0) || deps.now || Date.now();
   const sig = stackSig(items);
   // `unchanged` 也算"云上已经是这一叠"（`lastSent` 只在成功那一发或取回之后才写）⇒ 账要销掉

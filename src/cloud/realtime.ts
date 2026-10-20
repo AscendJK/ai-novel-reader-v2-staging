@@ -43,6 +43,8 @@ const HEARTBEAT_MS = 30_000;
 const HEARTBEAT_TIMEOUT_MS = 60_000;
 /** 重连间隔——固定慢节奏：断了说明要么网络坏了要么超限，快重试只会烧额度 */
 const RECONNECT_MS = 5 * 60_000;
+/** 建连超时：onopen 一直不来（代理黑洞/强制门户）时不许永远停在 connecting */
+const CONNECT_TIMEOUT_MS = 15_000;
 
 export interface RealtimeStatus {
   state: "off" | "connecting" | "live" | "down";
@@ -59,6 +61,7 @@ const listeners = new Set<StateListener>();
 let socket: WebSocket | null = null;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let heartbeatWatchdog: ReturnType<typeof setTimeout> | null = null;
+let connectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 /** 每次连接的递增号：回调回来时对不上号就丢（防旧连接的迟到事件写进新连接的状态） */
 let epoch = 0;
@@ -145,9 +148,25 @@ function stopHeartbeat(): void {
   }
 }
 
+function clearConnectTimer(): void {
+  if (connectTimer) {
+    clearTimeout(connectTimer);
+    connectTimer = null;
+  }
+}
+
+function scheduleReconnect(myEpoch: number, cfg: CloudConfig): void {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connect(myEpoch, cfg);
+  }, RECONNECT_MS);
+}
+
 function teardown(reason: string): void {
   epoch += 1;
   stopHeartbeat();
+  clearConnectTimer();
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -180,6 +199,21 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
     return;
   }
   socket = ws;
+  // onopen 不来＝连不上（代理黑洞/强制门户），不能永远停在 connecting。
+  // 主动 close 让正常实现走 onclose 的统一收尾；下面的兜底是给"close 不回调 onclose"的 WebView。
+  connectTimer = setTimeout(() => {
+    connectTimer = null;
+    if (myEpoch !== epoch || socket !== ws) return;
+    console.info("[realtime] 建连超时（静默停用）");
+    try {
+      ws.close();
+    } catch { /* 已经断了的 socket close 再抛没有信息量 */ }
+    if (myEpoch !== epoch || socket !== ws) return;
+    socket = null;
+    stopHeartbeat();
+    setState({ state: "down" });
+    scheduleReconnect(myEpoch, cfg);
+  }, CONNECT_TIMEOUT_MS);
   const topic = `realtime:public:cloud_data`;
   // presence 通道（软互踢，甲方案）：同一账号第二台设备活跃时先到的让位。
   // 房间名**固定**（不含 deviceId）：软互踢要的是同账号设备互见——各进各的房间就永远
@@ -187,7 +221,8 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
   const presenceTopic = "realtime:anr-presence";
 
   ws.onopen = () => {
-    if (myEpoch !== epoch) return;
+    if (myEpoch !== epoch || socket !== ws) return;
+    clearConnectTimer();
     // ⚠ **不发 filter**（真云实测 2026-10-17）：云商 Realtime 在他项目上对任何列的
     // filter 都回 `invalid column for filter`（realtime#2086：服务端 filter 类型被一次
     // 不完整的迁移改坏，官方未修）——无 filter 实测延迟 0.6–1.1 秒。
@@ -320,14 +355,12 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
   };
   ws.onclose = () => {
     if (myEpoch !== epoch) return;
+    clearConnectTimer();
     stopHeartbeat();
     socket = null;
     // 断线退回「手动按钮兜底」：不自旋重连，慢节奏再试一次（额度超限的第一格表现就是这里）
     setState({ state: "down" });
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      connect(epoch, cfg);
-    }, RECONNECT_MS);
+    scheduleReconnect(epoch, cfg);
   };
 }
 

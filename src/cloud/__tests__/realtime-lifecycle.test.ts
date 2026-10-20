@@ -150,6 +150,35 @@ describe("心跳与断线", () => {
     expect(realtimeStatus().state).toBe("down");
   });
 
+  it("onopen 15 秒不来 ⇒ 落 down 并关 socket；5 分钟后只重连一次", async () => {
+    vi.useFakeTimers();
+    await syncRealtimeWithGate();
+    const ws = FakeWS.instances[0];
+
+    vi.advanceTimersByTime(14_999);
+    expect(realtimeStatus().state, "14.999 秒还不许判死").toBe("connecting");
+    vi.advanceTimersByTime(1);
+    expect(ws.closed, "建连超时要主动关掉挂着的 socket").toBe(true);
+    expect(realtimeStatus().state).toBe("down");
+
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(FakeWS.instances, "建连超时后走同一条 5 分钟慢重连").toHaveLength(2);
+    expect(realtimeStatus().state).toBe("connecting");
+    stopRealtime();
+  });
+
+  it("正常 open ⇒ 建连超时被清掉，不会在 15 秒后误杀活连接", async () => {
+    vi.useFakeTimers();
+    await syncRealtimeWithGate();
+    const ws = FakeWS.instances[0];
+    ws.open();
+
+    vi.advanceTimersByTime(15_000);
+    expect(ws.closed).toBe(false);
+    expect(realtimeStatus().state).toBe("live");
+    stopRealtime();
+  });
+
   it("断线 ⇒ 先落 down，5 分钟后慢节奏重连一次（不是原地自旋）", async () => {
     vi.useFakeTimers();
     await syncRealtimeWithGate();

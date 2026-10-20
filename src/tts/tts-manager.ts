@@ -1106,6 +1106,12 @@ export class TTSManager {
     } else {
       // 用 getKokoroEngine 统一入口：引擎切换后实例类型已校验重建，参数设置到正确实例
       this.getKokoroEngine()?.setVoice(voiceId);
+      // 旧音色的已入池/在飞预生成全部作废（否则下一段还会念旧音色）；
+      // 当前段不打断——zipvoice 重生成一段要几十秒，下一段生效的代价最小。
+      this.generationEpoch++;
+      this.clearPrefetch();
+      this.clearWarm();
+      if (this.engine === "server") this.cancelServerInference();
     }
   }
 

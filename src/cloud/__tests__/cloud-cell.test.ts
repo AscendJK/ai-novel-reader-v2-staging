@@ -675,24 +675,45 @@ describe("判据 C7｜两设备往返：A 推 → B 拉 → B 加自己那条再
   });
 
   /**
-   * 保护性判据（**现在就是绿的**）：把"没拉就推"的固有代价钉成可执行的一句。
-   *
-   * `pushNovelCell` 送的是**本机那一整叠**，推之前不读云（已拍口径：LWW＋整叠后写覆盖）。
-   * 所以 B 若没先拉、本机只有自己那条，它这一推会把云上那一格整叠换掉——A 那条从**云上**没了。
-   * A 本机那份还在（下一次 A 推就把 n1 带回来），但"第三台此刻去拉"只会看到 B 那条。
-   * **这一条不是要修的 bug**，是那条口径的价格；谁将来把推之前改成先读云再合，这一条会翻红——
-   * 那时该来改的是这段注释与判据本身，而不是把它当回归。
+   * 写前读云再合并（2026-10-21 拍定）：B 没先拉、本机只有自己那条时，
+   * push 会先读云上那一格，按 id＋updatedAt 合并再写，A 刚推上去的 n1 不会被吞。
+   * 旧行为（整叠后写覆盖）的代价原先钉在这条里；这次改成新口径后，这条也改成新判据。
    */
-  it("保护性：B 没拉就推 ⇒ 云上那一格被整叠换掉（LWW 的固有代价，不是缺陷）", async () => {
+  it("B 没拉就推 ⇒ 写前读云并合并，云上两条都在", async () => {
     await seedNovel("N1", "一本", 5, HASH);
     await saveNote(note("N1", "n1", 1, NOW - 3000, "A 写的那条") as never);
     await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
 
     await getUserDB().notes.clear(); // B 那台：没拉过，本机只有自己那条
     await saveNote(note("N1", "n2", 2, NOW - 1000, "B 写的那条") as never);
-    await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect((await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW })).status).toBe("pushed");
 
     const cell = rowsOf("notes")[0].json as { items: { id: string }[] };
-    expect(cell.items.map((i) => i.id), "推之前不读云 ⇒ 云上只剩 B 那一条（A 本机那份还在）").toEqual(["n2"]);
+    expect(cell.items.map((i) => i.id).sort(), "写前读云＋按 id 合并 ⇒ 两条都在").toEqual(["n1", "n2"]);
+  });
+
+  it("同 id 冲突仍按 updatedAt：本机新者赢，云上新者不被旧本机盖掉", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    // 云上同 id 更新 ⇒ 本机旧的那条不许盖回去
+    fake.putData({
+      kind: "notes", key: HASH,
+      json: { v: 1, items: [{ id: "n1", chapterIndex: 1, chapterTitle: "第2章", content: "云上新", createdAt: NOW - 10000, updatedAt: NOW }] },
+      updated_at: new Date(NOW).toISOString(),
+    });
+    await saveNote(note("N1", "n1", 1, NOW - 5000, "本机旧") as never);
+    await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW + 1000 });
+    let cell = rowsOf("notes")[0].json as { items: Array<{ id: string; content: string }> };
+    expect(cell.items.find((i) => i.id === "n1")?.content, "云上新版本被本机旧版本盖掉了").toBe("云上新");
+
+    // 本机同 id 更新 ⇒ 应该盖过云上旧的
+    fake.putData({
+      kind: "notes", key: HASH,
+      json: { v: 1, items: [{ id: "n1", chapterIndex: 1, chapterTitle: "第2章", content: "云上旧", createdAt: NOW - 10000, updatedAt: NOW }] },
+      updated_at: new Date(NOW).toISOString(),
+    });
+    await saveNote(note("N1", "n1", 1, NOW + 5000, "本机新") as never);
+    await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW + 6000 });
+    cell = rowsOf("notes")[0].json as { items: Array<{ id: string; content: string }> };
+    expect(cell.items.find((i) => i.id === "n1")?.content).toBe("本机新");
   });
 });

@@ -688,6 +688,7 @@ export function TTSSettings() {
               </Button>
             )}
           </div>
+          <p className="text-[10px] text-muted-foreground">播放中切换音色：从下一段开始生效</p>
           {engine === "server" && serverPreviewError && (
             <p className="text-[10px] text-red-500">试听失败：{serverPreviewError}</p>
           )}
