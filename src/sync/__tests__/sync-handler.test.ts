@@ -120,6 +120,40 @@ describe("sync-handler 会话语义", () => {
   });
 });
 
+describe("登出与会话撤销", () => {
+  it("removeSession 只让那一枚 token 失效，其他会话不受影响", () => {
+    const username = `lo-${Date.now()}`;
+    const other = `lo2-${Date.now()}`;
+    const token = handler.createSession(username);
+    const tokenOther = handler.createSession(other);
+    handler.register(username, "device-lo", token);
+    handler.register(other, "device-lo2", tokenOther);
+
+    handler.removeSession(token);
+
+    expect(handler.validateSession(token), "登出后旧 token 必须立刻失效").toBeNull();
+    expect(handler.validateSession(tokenOther), "撤销一个会话不许把别的用户一起端掉").toBe(other);
+  });
+
+  it("removeSession 对不存在的 token 是幂等的（重复登出不炸）", () => {
+    expect(() => {
+      handler.removeSession("never-existed");
+      handler.removeSession("never-existed");
+    }).not.toThrow();
+  });
+
+  it("disconnect 只做连接账，不撤会话——登出路由必须自己配 removeSession", () => {
+    const username = `dc-${Date.now()}`;
+    const token = handler.createSession(username);
+    handler.register(username, "device-dc", token);
+
+    handler.disconnect(username, "device-dc");
+
+    expect(handler.validateSession(token), "把撤销寄托在 disconnect 上＝登出后 token 还能用").toBe(username);
+    expect(() => handler.disconnect(username, "another-device")).not.toThrow();
+  });
+});
+
 /**
  * mergeAndSave 的坏载荷计数（R-53）
  * 旧实现逐条 catch 吞错后照样返回成功、lastSyncAt 照常推进 → 客户端提交水位、

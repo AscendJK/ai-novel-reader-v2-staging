@@ -198,6 +198,52 @@ describe("出错自动重试", () => {
   });
 });
 
+describe("管理器回调同步到 store", () => {
+  it("引擎回退 ⇒ store 跟着换到新引擎，下载态收掉", async () => {
+    const hook = setup();
+    await act(async () => { await hook.result.current.play(); });
+    act(() => { useTTSStore.setState({ engine: "server", modelDownloading: true }); });
+
+    act(() => {
+      (h.callbacks().onFallback as (from: string, to: string) => void)("server", "webspeech");
+    });
+
+    expect(useTTSStore.getState().engine).toBe("webspeech");
+    expect(useTTSStore.getState().modelDownloading).toBe(false);
+  });
+
+  it("模型下载进度上屏；加载完成把 downloaded 置真、下载态归零", async () => {
+    const hook = setup();
+    await act(async () => { await hook.result.current.play(); });
+
+    act(() => {
+      (h.callbacks().onModelProgress as (p: number) => void)(42);
+    });
+    expect(useTTSStore.getState().modelDownloading).toBe(true);
+    expect(useTTSStore.getState().modelDownloadProgress).toBe(42);
+
+    act(() => { (h.callbacks().onModelLoaded as () => void)(); });
+    expect(useTTSStore.getState().modelDownloaded).toBe(true);
+    expect(useTTSStore.getState().modelDownloading).toBe(false);
+  });
+
+  it("onStop ⇒ 播放/生成状态归零，错误条清掉", async () => {
+    const hook = setup();
+    await act(async () => { await hook.result.current.play(); });
+    act(() => {
+      (h.callbacks().onError as (e: string, i: unknown) => void)("服务端超时", { retryable: false });
+      useTTSStore.setState({ playing: true, generating: true });
+    });
+    expect(hook.result.current.error).toBe("服务端超时");
+
+    act(() => { (h.callbacks().onStop as () => void)(); });
+
+    expect(useTTSStore.getState().playing).toBe(false);
+    expect(useTTSStore.getState().generating).toBe(false);
+    expect(hook.result.current.error).toBeNull();
+  });
+});
+
 describe("跳到指定段落", () => {
   it("正在播/已暂停 ⇒ 把原始段落号换算成 chunk，seek 到对应位置并立刻上报高亮", async () => {
     h.state.playing = true;

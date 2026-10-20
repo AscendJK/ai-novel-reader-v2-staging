@@ -7,21 +7,39 @@
  * 它坏起来的形状是不报错、也不弹任何东西：应用一挂几小时，后端发了新版也查不到。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { COI_RELOAD_KEY, MAX_COI_RELOADS } from "@/lib/sw-update";
 
 /** 每 30 分钟那一格究竟查了几次 */
 const updateCalls = vi.fn();
+const swCallbacks = vi.hoisted(() => ({
+  needRefresh: null as null | (() => void),
+  offlineReady: null as null | (() => void),
+}));
 
 vi.mock("virtual:pwa-register", () => ({
-  registerSW: () => async () => {},
+  registerSW: (opts: { onNeedRefresh: () => void; onOfflineReady: () => void }) => {
+    swCallbacks.needRefresh = opts.onNeedRefresh;
+    swCallbacks.offlineReady = opts.onOfflineReady;
+    return async () => {};
+  },
 }));
 vi.mock("@/lib/logger", () => ({ installConsoleCapture: () => () => {} }));
 vi.mock("../App", () => ({ default: () => null }));
 
 const originalSW = navigator.serviceWorker;
+const reloads = vi.fn();
 
 beforeEach(() => {
   vi.useFakeTimers();
   updateCalls.mockClear();
+  reloads.mockClear();
+  sessionStorage.clear();
+  // 让 COI 那一路默认不动作，专测 SW 复查；COI 自己的用例再覆盖成 false
+  Object.defineProperty(window, "crossOriginIsolated", { configurable: true, value: true });
+  Object.defineProperty(window, "location", {
+    configurable: true, writable: true,
+    value: { reload: reloads, href: "http://localhost/" },
+  });
   document.body.innerHTML = '<div id="root"></div>';
   // jsdom 没有 serviceWorker，`"serviceWorker" in navigator` 恒假 → 要判的那一段整块被跳过
   Object.defineProperty(navigator, "serviceWorker", {
@@ -52,5 +70,55 @@ describe("挂着不动时的 SW 复查", () => {
 
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(updateCalls, "查过一轮就不排下一轮的写法，两格之后才看得见").toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("SW 事件桥（registerSW → 界面横幅）", () => {
+  it("onNeedRefresh / onOfflineReady 各发一次对应窗口事件", async () => {
+    const seen: string[] = [];
+    window.addEventListener("sw-need-refresh", () => seen.push("need"));
+    window.addEventListener("sw-offline-ready", () => seen.push("offline"));
+
+    await import("../main");
+
+    expect(swCallbacks.needRefresh).toBeTypeOf("function");
+    expect(swCallbacks.offlineReady).toBeTypeOf("function");
+    swCallbacks.needRefresh!();
+    swCallbacks.offlineReady!();
+    expect(seen, "事件桥断了，UpdateBanner 自己再怎么测都永远不出现").toEqual(["need", "offline"]);
+  });
+});
+
+describe("COI 刷新闸（SharedArrayBuffer 的入口）", () => {
+  it("页面未隔离 ⇒ 计数 +1，1.2 秒后刷新一次", async () => {
+    Object.defineProperty(window, "crossOriginIsolated", { configurable: true, value: false });
+
+    await import("../main");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reloads, "SW 接管前的那一帧不刷，等 ready 之后才判").not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(reloads).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(COI_RELOAD_KEY)).toBe("1");
+  });
+
+  it("已经到刷新上限 ⇒ 不再刷，计数也不再涨（刷多少次都没用）", async () => {
+    Object.defineProperty(window, "crossOriginIsolated", { configurable: true, value: false });
+    sessionStorage.setItem(COI_RELOAD_KEY, String(MAX_COI_RELOADS));
+
+    await import("../main");
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(reloads).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(COI_RELOAD_KEY)).toBe(String(MAX_COI_RELOADS));
+  });
+
+  it("已经隔离 ⇒ 一次都不刷，计数保持干净", async () => {
+    // beforeEach 默认 crossOriginIsolated=true
+    await import("../main");
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(reloads).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(COI_RELOAD_KEY)).toBeNull();
   });
 });

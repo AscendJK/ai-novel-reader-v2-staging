@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 
 /**
  * 导入这一关的守卫（`useFileParser.parseFile`）。
@@ -21,6 +21,16 @@ vi.mock("@/lib/api-client", () => ({ apiFetch: vi.fn() }));
 vi.mock("@/lib/toast-store", () => ({ showToast: vi.fn() }));
 vi.mock("@/lib/broadcast", () => ({ broadcast: { send: vi.fn(), on: vi.fn(), close: vi.fn() } }));
 vi.mock("@/rag/index", () => ({ clearCache: vi.fn() }));
+
+const cloud = vi.hoisted(() => ({
+  loadCloudConfig: vi.fn(),
+  pushBookToCloud: vi.fn(),
+}));
+vi.mock("@/cloud/auth", () => ({ loadCloudConfig: cloud.loadCloudConfig }));
+vi.mock("@/cloud/write", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/cloud/write")>();
+  return { ...actual, pushBookToCloud: cloud.pushBookToCloud };
+});
 
 const addNovel = vi.fn();
 vi.mock("@/stores/novel-store", () => ({
@@ -73,6 +83,8 @@ beforeEach(() => {
   vi.mocked(findShelfNovelByHash).mockResolvedValue(null as never);
   vi.mocked(isQuotaError).mockReturnValue(false);
   vi.mocked(apiFetch).mockResolvedValue({ ok: true, status: 200, json: async () => ({ novelId: "srv-1" }) } as never);
+  cloud.loadCloudConfig.mockReset().mockResolvedValue({ enabled: false });
+  cloud.pushBookToCloud.mockReset();
 });
 
 const MB = 1024 * 1024;
@@ -583,5 +595,113 @@ describe("R4-5：自己把书导回来 ⇒ 那笔「这台退过它」当场作�
 
     expect(addNovel.mock.calls[0][0].id).toBe("a".repeat(64));
     expect(isRetired(OTHER), "清错对象＝刚退过的那几本又会被同步搬回来（正是 R4-5 要挡的事）").toBe(true);
+  });
+});
+
+/**
+ * 上传腿剩下的三种回执（此前只钉了"两次 500"那一形）：
+ *  - 服务器 200 却没给 novelId ⇒ 必须当失败重试，不是"上传成功但没 id"；
+ *  - hashDropped ⇒ 书上传成功，但指纹没落住必须说出来（正常导入唯一的提示路径）；
+ *  - join 失败只是 join 失败，不许把已经传上去的书说成没传。
+ * 以及云上那一跑的两种回执（成功上传 / 排队等补发）。
+ */
+describe("上传腿：没 novelId / hashDropped / join 失败 / 云端回执", () => {
+  const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body } as never);
+  const posts = () => vi.mocked(apiFetch).mock.calls.filter(
+    ([u, i]) => u === "/api/novels" && (i as { method?: string } | undefined)?.method === "POST",
+  );
+
+  it("第一次 200 但没 novelId ⇒ 重试；第二次拿到 id ⇒ 正常成功", async () => {
+    let n = 0;
+    vi.mocked(apiFetch).mockImplementation(async (url, init) => {
+      if (url === "/api/novels" && (init as { method?: string } | undefined)?.method === "POST") {
+        n += 1;
+        return n === 1 ? ok({}) : ok({ novelId: "srv-1" });
+      }
+      return ok({});
+    });
+
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => { await result.current.parseFile(fileOf("重试.txt", MB)); });
+
+    expect(n, "没 id 那一发不能算数").toBe(2);
+    expect(posts()).toHaveLength(2);
+    expect(vi.mocked(showToast).mock.calls.map((c) => String(c[0])).some((s) => s.includes("上传到服务器失败"))).toBe(false);
+    expect(vi.mocked(apiFetch).mock.calls.some(([u]) => String(u).includes("/api/novels/srv-1/join"))).toBe(true);
+  }, 20000);
+
+  it("两次都 200 却没 novelId ⇒ 当上传失败，书仍留在本地并给承诺那半句", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(ok({}));
+
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => { await result.current.parseFile(fileOf("无id.txt", MB)); });
+
+    expect(posts()).toHaveLength(2);
+    expect(addNovel).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith(
+      "小说已保存到本地，上传到服务器失败，将在有网络时自动同步",
+      "warn",
+    );
+  }, 20000);
+
+  it("hashDropped ⇒ 上传算成功，但必须点名「指纹没被收下」", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (url) => {
+      if (url === "/api/novels") return ok({ novelId: "srv-1", hashDropped: true });
+      return ok({});
+    });
+
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => { await result.current.parseFile(fileOf("掉指纹.txt", MB)); });
+
+    expect(showToast).toHaveBeenCalledWith(
+      expect.stringContaining("内容指纹没被收下"),
+      "warn",
+    );
+    expect(vi.mocked(showToast).mock.calls.map((c) => String(c[0])).some((s) => s.includes("上传到服务器失败"))).toBe(false);
+  });
+
+  it("join 那一发失败 ⇒ 书已经传上去了，不许说成上传失败", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (url) => {
+      if (url === "/api/novels") return ok({ novelId: "srv-1" });
+      if (String(url).endsWith("/join")) return { ok: false, status: 500, json: async () => ({}) } as never;
+      return ok({});
+    });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => { await result.current.parseFile(fileOf("join红.txt", MB)); });
+
+    expect(addNovel).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(showToast).mock.calls.map((c) => String(c[0])).some((s) => s.includes("上传到服务器失败"))).toBe(false);
+    expect(errSpy.mock.calls.flat().join(" ")).toContain("join failed");
+    errSpy.mockRestore();
+  });
+
+  it("云端上传成功 ⇒ 回执报书名与体积；排队 ⇒ 说清没传上去、可去补发", async () => {
+    cloud.loadCloudConfig.mockResolvedValue({ enabled: true });
+    cloud.pushBookToCloud.mockResolvedValue({
+      status: "uploaded", contentHash: "a".repeat(64), sizeBytes: 1024, alreadyThere: false,
+    });
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => { await result.current.parseFile(fileOf("上云.txt", MB)); });
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith(
+      expect.stringContaining("已把《测试书》传到云端"), "success",
+    ));
+
+    vi.mocked(showToast).mockClear();
+    cloud.pushBookToCloud.mockResolvedValue({ status: "queued", contentHash: "a".repeat(64), reason: "quota", usedBytes: 1 });
+    const second = renderHook(() => useFileParser());
+    await act(async () => { await second.result.current.parseFile(fileOf("排队.txt", MB)); });
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith(
+      expect.stringContaining("暂时不上传"), "warn",
+    ));
+  });
+
+  it("云开关关着 ⇒ 云端那一跑一发都不发", async () => {
+    cloud.loadCloudConfig.mockResolvedValue({ enabled: false });
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => { await result.current.parseFile(fileOf("不传云.txt", MB)); });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(cloud.pushBookToCloud).not.toHaveBeenCalled();
   });
 });
