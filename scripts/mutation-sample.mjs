@@ -87,6 +87,17 @@ const MUTATIONS = [
     replace: "  const inRange = (_ci?: number) => true;",
     tests: ["src/rag/__tests__/index-main.test.ts"],
   },
+  {
+    id: "M9 TTS 停止摘回调",
+    file: "src/tts/tts-manager.ts",
+    desc: "stop() 不再摘 utterance 回调（Firefox cancel 补发 onend 会被当成自然播完）",
+    find: "    if (this.utterance) {\n      this.utterance.onstart = null;\n      this.utterance.onend = null;\n      this.utterance.onerror = null;\n      this.utterance.onboundary = null;\n    }",
+    replace: "    if (this.utterance) {\n      /* 变异：不摘回调 */\n    }",
+    tests: ["src/tts/__tests__/web-speech-engine.test.ts"],
+  },
+  // M10（broadcast 的 `source === tabId` 自我回声闸）已试过并撤下：BroadcastChannel
+  // 规范本就不把消息投回发送频道，那行是防御性的、**不可观测**——摘掉后所有判据照绿，
+  // 属"等价变异"，不是判据缺口。别为不可观测的守卫硬凑判据。
 ];
 
 const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");

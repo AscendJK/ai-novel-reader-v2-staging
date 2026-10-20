@@ -94,7 +94,7 @@ export function mapProgressToParagraph(
  * Web Speech API TTS 引擎
  * 段落追踪：优先使用 onboundary 字符位置映射，检测到不可用时降级为校准语速估算
  */
-class WebSpeechTTSEngine {
+export class WebSpeechTTSEngine {
   private utterance: SpeechSynthesisUtterance | null = null;
   private voice: SpeechSynthesisVoice | null = null;
   private pendingVoiceId: string | null = null;
