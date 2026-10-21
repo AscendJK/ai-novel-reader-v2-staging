@@ -11,7 +11,7 @@
  * 关着云／没登录都不发（那是"这一格该显示成关着/没登录"，不是"通不通"），只把 gate 写好。
  */
 import { useEffect } from "react";
-import { loadCloudConfig, loadCloudSession } from "./auth";
+import { loadCloudConfig, getLiveSession } from "./auth";
 import { pingCloud } from "./client";
 import { loadUnsent } from "./unsent";
 import {
@@ -30,10 +30,10 @@ export async function probeCloudOnce(): Promise<void> {
   if (typeof document !== "undefined" && document.hidden) return;
   const cfg = await loadCloudConfig();
   if (cfg?.enabled !== true) { resetCloudStatus(); setCloudGate("off", 0); return; }
-  const session = await loadCloudSession();
+  const live = await getLiveSession(cfg);
   const pending = loadUnsent().length;
-  if (!session) { resetCloudLeg(); setCloudGate("signed_out", pending); return; }
-  const r = await pingCloud(cfg, session);
+  if (!live.ok) { resetCloudLeg(); setCloudGate("signed_out", pending); return; }
+  const r = await pingCloud(cfg, live.session);
   if (r.ok) noteCloudOk(); else noteCloudFail(r.kind);
   setCloudGate("ready", pending);
 }

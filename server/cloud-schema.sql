@@ -1,5 +1,7 @@
 -- ============================================================================
--- 云端书库（Supabase 那一朵云）的建库脚本：七张表 + 一只私有桶 + 三十二条行级安全策略。
+-- 云端书库（Supabase 那一朵云）的建库脚本：七张表 + 一只私有桶 + 三十二条行级安全策略
+-- + 两只合并函数（merge_cell_json / merge_cloud_cell，见 §5b）
+-- + 一只 CAS 函数（put_cloud_cell_if_newer，见 §5c）。
 --
 -- 这份文件是照着制作人那朵**真云现状**写的，并在真云与本机的空库上各跑过一遍（读数在
 -- docs/云端书库方案.md 与 README 的「云端书库」那一节）。跑两遍不会建重、也不会删掉
@@ -189,6 +191,258 @@ alter table public.cloud_data replica identity full;
 --       这不是脚本能修的，记录在此免得后人再去试 filter。
 grant select on public.cloud_data to supabase_realtime_admin;
 
+-- ── 5b. 原子合并 RPC（笔记／摘要的整叠写，2026-10-21）──────────────────────────
+-- 客户端把“本机这一叠”整叠送上来；服务端在**同一条 INSERT ... ON CONFLICT DO UPDATE**
+-- 里与云上当前那叠按 id＋updatedAt 合并，再返回合并后的整叠。两发并发写同一格时，
+-- 后到的那发在拿到行锁后会看到前一发已提交的 `json`，所以不会出现“各读旧值、
+-- 后写者吞掉对面”的窗口（这正是客户端读-合并-写剩下来的那一段）。
+--
+-- 口径与前端 `src/cloud/cell.ts` 的取回/推出口逐条对齐（改一边必须改另一边）：
+--   · 只认 {v:1, items:[...]}；不是这个形状就 22023，整句回滚；
+--   · items 每项必须是对象且 id 是**非空字符串**；非法条目丢掉（与前端 itemOf 同向）；
+--   · updatedAt 缺失/非数字按 0；同 id 同戳时保留云上那条（前端也是 remote 先入）；
+--   · **条目那把 >24h 的未来戳不可信 ⇒ 比戳与存下的字节都钳成到达时刻**（2026-10-21 制作人拍「甲」）。
+--     与 §5c 的 CAS 用同一把尺（㉛）：不钳的话那一格被一枚走到未来的设备钟毒死——
+--     之后任何一台的真实编辑都比不过它（推不上云），而取回那趟又按到达时刻判定"云上更新"，
+--     把本机这条盖掉＝静默丢数据。钳完之后下一次写就把那格恢复成健康行；
+--   · 结果按 updatedAt 升序、再按 id 升序；
+--   · 行 updated_at 取 greatest(云上旧值, 这次设备戳)，不把时间往回拨；同样钳掉 >24h 的未来值；
+--   · deleted 列保持原值（整格墓碑语义不在这只函数里改）。
+--
+-- **必须 security invoker**：函数体里的 SELECT/INSERT/UPDATE 走调用者的 RLS，
+-- 不给“函数绕开策略”的路。匿名调用会在第一句被 auth.jwt() 拦下（42501），
+-- 下面又 revoke 了 public/anon 的 execute，双保险。
+--
+-- 波动性＝`stable`（不是 `immutable`）：钳未来戳要读本次事务的 `now()`。
+create or replace function public.merge_cell_json(cur jsonb, inc jsonb)
+returns jsonb
+language plpgsql
+stable
+set search_path = public
+as $$
+declare
+  out jsonb;
+  v_now_ms bigint := floor(extract(epoch from now()) * 1000)::bigint;
+  v_ceiling bigint := floor(extract(epoch from now()) * 1000)::bigint + 86400000; -- 24 小时，与 §5c 同一条
+begin
+  if inc is null or inc->>'v' <> '1' or jsonb_typeof(inc->'items') <> 'array' then
+    raise exception 'incoming cell shape unsupported' using errcode = '22023';
+  end if;
+
+  if cur is null then
+    select jsonb_build_object(
+      'v', 1,
+      'items', coalesce(
+        jsonb_agg(item order by updated_at, id),
+        '[]'::jsonb)
+    )
+    into out
+    from (
+      select
+        case
+          when (item->>'updatedAt') ~ '^[0-9]+$' and (item->>'updatedAt')::bigint > v_ceiling
+          then jsonb_set(item, '{updatedAt}', to_jsonb(v_now_ms))
+          else item
+        end as item,
+        case
+          when (item->>'updatedAt') !~ '^[0-9]+$' then 0
+          when (item->>'updatedAt')::bigint > v_ceiling then v_now_ms
+          else (item->>'updatedAt')::bigint
+        end as updated_at,
+        item->>'id' as id
+      from jsonb_array_elements(inc->'items') item
+      where jsonb_typeof(item) = 'object'
+        and jsonb_typeof(item->'id') = 'string'
+        and (item->>'id') <> ''
+    ) c;
+    return out;
+  end if;
+
+  if cur->>'v' <> '1' or jsonb_typeof(cur->'items') <> 'array' then
+    raise exception 'existing cell shape unsupported' using errcode = '22023';
+  end if;
+
+  select jsonb_build_object(
+    'v', 1,
+    'items', coalesce(jsonb_agg(item order by updated_at, id), '[]'::jsonb)
+  )
+  into out
+  from (
+    select distinct on (id)
+      item,
+      updated_at,
+      id
+    from (
+      select
+        case
+          when (item->>'updatedAt') ~ '^[0-9]+$' and (item->>'updatedAt')::bigint > v_ceiling
+          then jsonb_set(item, '{updatedAt}', to_jsonb(v_now_ms))
+          else item
+        end as item,
+        case
+          when (item->>'updatedAt') !~ '^[0-9]+$' then 0
+          when (item->>'updatedAt')::bigint > v_ceiling then v_now_ms
+          else (item->>'updatedAt')::bigint
+        end as updated_at,
+        item->>'id' as id,
+        src
+      from (
+        select item, 0 as src from jsonb_array_elements(cur->'items') item
+        union all
+        select item, 1 as src from jsonb_array_elements(inc->'items') item
+      ) u
+      where jsonb_typeof(item) = 'object'
+        and jsonb_typeof(item->'id') = 'string'
+        and (item->>'id') <> ''
+    ) k
+    order by id, updated_at desc, src asc
+  ) d;
+  return out;
+end $$;
+
+create or replace function public.merge_cloud_cell(
+  p_kind text,
+  p_key text,
+  p_json jsonb,
+  p_updated_at timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  merged jsonb;
+  -- 行上那把戳也不许留着 >24h 的未来值（与 §5c CAS 同一把尺）：
+  -- 云上已有那行可能是旧版脚本时期被毒死的，这一发把它一并钳回"本次到达时刻"
+  --
+  -- 这把"24 小时"的尺与客户 `src/cloud/progress.ts` 的 `CLOUD_CLOCK_ABSURD_MS`、假云
+  -- `CELL_FUTURE_CEILING_MS` 是同一枚（2026-10-21 制作人拍甲：**窗保持 24 小时，不收窄**）。
+  -- 窗之内是既定口径不是漏洞：对面设备钟快不到一天时，它那一条就算新、会盖掉这台更晚写的那条。
+  -- 要收窄＝重新拍，并且三处一起改＋跟着改那 4 条表征判据（`cloud-progress.test.ts` P4、`cloud-cell.test.ts` C3）；
+  -- 静态判据 `src/cloud/__tests__/cloud-progress.test.ts` 里那条"数字有人钉"会当场红。
+  v_stamp timestamptz := case
+    when coalesce(p_updated_at, now()) > now() + interval '24 hours' then now()
+    else coalesce(p_updated_at, now()) end;
+begin
+  if (auth.jwt() ->> 'sub') is null then
+    raise exception 'not authenticated' using errcode = '42501';
+  end if;
+
+  insert into public.cloud_data as c (kind, key, json, updated_at)
+  values (
+    p_kind,
+    p_key,
+    public.merge_cell_json(null, p_json),
+    v_stamp
+  )
+  on conflict (owner_id, kind, key) do update
+    set json = public.merge_cell_json(c.json, excluded.json),
+        updated_at = case
+          when greatest(c.updated_at, excluded.updated_at) > now() + interval '24 hours' then now()
+          else greatest(c.updated_at, excluded.updated_at) end
+  returning c.json into merged;
+
+  return merged;
+end $$;
+
+revoke all on function public.merge_cell_json(jsonb, jsonb) from public, anon;
+grant execute on function public.merge_cell_json(jsonb, jsonb) to authenticated;
+
+revoke all on function public.merge_cloud_cell(text, text, jsonb, timestamptz) from public, anon;
+grant execute on function public.merge_cloud_cell(text, text, jsonb, timestamptz) to authenticated;
+
+-- ── 5c. 进度／地图／图谱：服务端原子“比较后写” ─────────────────────────────
+-- 这三类不是按条目合并：进度是单值，地图/图谱是整叠（结构互相咬着，整叠换是产品口径）。
+-- 迟到旧写必须被服务端拒掉——客户端串行只能管住自己这一台，管不住另一台晚到的请求。
+-- 规则：
+--   * 只在 incoming.updated_at > 当前行.updated_at 时覆盖；平局保留已有行；
+--   * 设备戳跑到未来 24 小时以上＝不可信，按到达时刻（now）钳一次；
+--   * p_deleted 显式落库（普通更新写 false，删叠写 true），复活不会被旧墓碑粘住；
+--   * 返回最终行与 won（false 时客户端不能假装自己写成功了）。
+create or replace function public.put_cloud_cell_if_newer(
+  p_kind text,
+  p_key text,
+  p_json jsonb,
+  p_updated_at timestamptz,
+  p_deleted boolean default null
+)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  final_row public.cloud_data;
+  incoming timestamptz;
+begin
+  if (auth.jwt() ->> 'sub') is null then
+    raise exception 'not authenticated' using errcode = '42501';
+  end if;
+  if p_kind not in ('progress', 'maps', 'graphs') then
+    raise exception 'kind does not support compare-and-set' using errcode = '22023';
+  end if;
+  if p_kind = 'progress' then
+    if jsonb_typeof(p_json) <> 'object'
+       or jsonb_typeof(p_json->'chapterIndex') <> 'number'
+       or (p_json->>'chapterIndex') !~ '^[0-9]+$' then
+      raise exception 'progress shape unsupported' using errcode = '22023';
+    end if;
+  else
+    if jsonb_typeof(p_json) <> 'object'
+       or (p_json->>'v') <> '1'
+       or jsonb_typeof(p_json->'data') <> 'object'
+       or (p_json->>'updatedAt') !~ '^[0-9]+$' then
+      raise exception 'stack shape unsupported' using errcode = '22023';
+    end if;
+  end if;
+
+  incoming := coalesce(p_updated_at, now());
+  if incoming > now() + interval '24 hours' then
+    incoming := now();
+  end if;
+
+  with upsert as (
+    insert into public.cloud_data as c (kind, key, json, updated_at, deleted)
+    values (p_kind, p_key, p_json, incoming, coalesce(p_deleted, false))
+    on conflict (owner_id, kind, key) do update
+      set json = excluded.json,
+          updated_at = excluded.updated_at,
+          deleted = excluded.deleted
+      where excluded.updated_at > c.updated_at
+    returning c.*
+  )
+  select * into final_row from upsert;
+
+  if not found then
+    select * into final_row
+      from public.cloud_data
+     where owner_id = (auth.jwt() ->> 'sub') and kind = p_kind and key = p_key;
+    return jsonb_build_object(
+      'won', false,
+      'json', final_row.json,
+      'updated_at', final_row.updated_at,
+      'arrived_at', final_row.arrived_at,
+      'deleted', final_row.deleted
+    );
+  end if;
+
+  return jsonb_build_object(
+    'won', true,
+    'json', final_row.json,
+    'updated_at', final_row.updated_at,
+    'arrived_at', final_row.arrived_at,
+    'deleted', final_row.deleted
+  );
+end $$;
+
+revoke all on function public.put_cloud_cell_if_newer(text, text, jsonb, timestamptz, boolean) from public, anon;
+grant execute on function public.put_cloud_cell_if_newer(text, text, jsonb, timestamptz, boolean) to authenticated;
+
+-- PostgREST 的 schema cache 是进程内缓存：新建/替换函数后让它重读一次。
+-- 这句本身幂等，重跑整份脚本无害。
+notify pgrst, 'reload schema';
+
 -- ── 6. 向量底座（件三）：**每引擎一张表** + 一只检索路由函数 ──────────────────
 --    口径（制作人拍）：**书共享 ⇒ 向量共享**——登录者读得到同一朵云里任何一本书的向量；
 --    写只认自己（往别人名下塞格会被策略挡回 403）；删给本人与 admin。
@@ -274,6 +528,9 @@ begin
     execute format('revoke all on public.cloud_rag_vectors_%1$s from anon', t);
     execute format('revoke all on public.cloud_rag_vectors_%1$s from public', t);
     execute format('drop policy if exists "anr_vectors_%1$s_select" on public.cloud_rag_vectors_%1$s', t);
+    execute format('drop policy if exists "anr_vectors_%1$s_insert" on public.cloud_rag_vectors_%1$s', t);
+    execute format('drop policy if exists "anr_vectors_%1$s_update" on public.cloud_rag_vectors_%1$s', t);
+    execute format('drop policy if exists "anr_vectors_%1$s_delete" on public.cloud_rag_vectors_%1$s', t);
     execute format($p$create policy "anr_vectors_%1$s_select" on public.cloud_rag_vectors_%1$s as PERMISSIVE for SELECT to authenticated using (true)$p$, t);
     execute format($p$create policy "anr_vectors_%1$s_insert" on public.cloud_rag_vectors_%1$s as PERMISSIVE for INSERT to authenticated with check (owner_id = (auth.jwt() ->> 'sub'))$p$, t);
     execute format($p$create policy "anr_vectors_%1$s_update" on public.cloud_rag_vectors_%1$s as PERMISSIVE for UPDATE to authenticated using (owner_id = (auth.jwt() ->> 'sub')) with check (owner_id = (auth.jwt() ->> 'sub'))$p$, t);
@@ -326,10 +583,11 @@ grant execute on function public.match_rag_chunks(vector, text, text, int) to au
 -- 七张表的列数，判据＝books 12／data 7／向量五张各 7：
 --   select table_name, count(*) from information_schema.columns
 --     where table_schema='public' and (table_name in ('cloud_books','cloud_data') or table_name like 'cloud_rag_vectors_%') group by table_name;
--- 五张向量表的列宽（bge=512、其余=384）：
---   select c.relname, a.atttypmod - 4 as dim from pg_attribute a
+-- 五张向量表的列宽（bge=512、其余=384）。**别减 4**：pgvector 的 `atttypmod` 存的就是维度本身
+-- （按 Postgres 内置 varlena 的习惯减 4 会把 512 读成 508＝假红）；`relkind='r'` 排掉 HNSW 索引那几行：
+--   select c.relname, a.atttypmod as dim from pg_attribute a
 --     join pg_class c on a.attrelid = c.oid
---    where c.relname like 'cloud_rag_vectors_%' and a.attname = 'embedding'
+--    where c.relkind='r' and c.relname like 'cloud_rag_vectors_%' and a.attname = 'embedding'
 --    order by 1;
 -- 向量检索函数在、且是 security invoker（prosecdef=f＝走调用者的 RLS，不给绕行的路）：
 --   select proname, prosecdef from pg_proc where proname='match_rag_chunks';   -- 判 1 行、prosecdef=f
@@ -337,6 +595,13 @@ grant execute on function public.match_rag_chunks(vector, text, text, int) to au
 --   select id, public, file_size_limit from storage.buckets where id='library';
 -- 触发器与函数各一只：
 --   select tgname from pg_trigger where tgrelid='public.cloud_data'::regclass and not tgisinternal;
+-- 合并／CAS 函数在、且都是 security invoker（prosecdef=f），匿名没有 execute：
+--   select proname, prosecdef from pg_proc
+--    where proname in ('merge_cell_json','merge_cloud_cell','put_cloud_cell_if_newer');  -- 3 行、都 f
+--   select has_function_privilege('authenticated','public.merge_cloud_cell(text,text,jsonb,timestamptz)','execute'); -- t
+--   select has_function_privilege('anon','public.merge_cloud_cell(text,text,jsonb,timestamptz)','execute');          -- f
+--   select has_function_privilege('authenticated','public.put_cloud_cell_if_newer(text,text,jsonb,timestamptz,boolean)','execute'); -- t
+--   select has_function_privilege('anon','public.put_cloud_cell_if_newer(text,text,jsonb,timestamptz,boolean)','execute');          -- f
 -- ⑤ 桶策略认的是哪一列（上面四条桶侧策略用的是 `owner`）。**只在第一次上传被拒、回话说 not allowed 时才需要**：
 --   跑下面这两发看这个项目上该认哪一列，再回来改那四条策略里的 `owner`（两列并存的项目上，可能只有一列有值）：
 --   select column_name from information_schema.columns
@@ -347,6 +612,9 @@ grant execute on function public.match_rag_chunks(vector, text, text, int) to au
 --   唯一例外是第 6 步那句 `drop table if exists public.cloud_rag_vectors`＝老 1024 单表收摊）：
 --   alter publication supabase_realtime drop table public.cloud_data;
 --   drop trigger if exists cloud_data_arrived on public.cloud_data;
+--   drop function if exists public.put_cloud_cell_if_newer(text, text, jsonb, timestamptz, boolean);
+--   drop function if exists public.merge_cloud_cell(text, text, jsonb, timestamptz);
+--   drop function if exists public.merge_cell_json(jsonb, jsonb);
 --   drop function if exists public.cloud_data_stamp();
 --   drop table if exists public.cloud_data;
 --   drop function if exists public.match_rag_chunks(vector, text, text, int);

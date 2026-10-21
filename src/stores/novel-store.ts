@@ -24,16 +24,19 @@ interface NovelState {
   novels: Novel[];
   selectedChapterId: string | null;
   readingPositions: Record<string, ReadPosition>;
+  /** 用户刚点过目录/翻页跳章：短时间内进度优先记这一章，别被还在旧位置的测量覆盖 */
+  explicitSelection: { chapterId: string; at: number } | null;
   lastOpenedVersion: number; // 每次打开小说时递增，用于书架排序响应
   setCurrentNovel: (novel: Novel | null) => void;
-  setSelectedChapter: (chapterId: string | null, scrollTop?: number) => void;
+  setSelectedChapter: (chapterId: string | null, scrollTop?: number, explicit?: boolean) => void;
   addNovel: (novel: Novel) => void;
   removeNovel: (novelId: string) => void;
   getReadingPosition: (novelId: string) => ReadPosition | null;
   saveReadingPosition: (novelId: string, chapterId: string, chapterIndex: number, scrollTop?: number, chapterOffset?: number) => void;
-  saveScrollTop: (scrollTop: number, chapterOffset?: number) => void;
-  /** 给指定那本书更新滚动字段（切书时上一本的收尾落盘要用，不能靠 currentNovel） */
-  saveScrollTopFor: (novelId: string, scrollTop: number, chapterOffset: number) => void;
+  saveScrollTop: (scrollTop: number, chapterOffset?: number, chapterId?: string, chapterIndex?: number) => void;
+  /** 给指定那本书更新滚动字段（切书时上一本的收尾落盘要用，不能靠 currentNovel）。
+   * 传了 chapterId／chapterIndex 时一并更新：偏移是量着那一章算出来的，章节必须同源。 */
+  saveScrollTopFor: (novelId: string, scrollTop: number, chapterOffset: number, chapterId?: string, chapterIndex?: number) => void;
   /**
    * 云端那条进度落成"本机这一条"。**唯一不许照 `saveReadingPosition` 抄的一格是 `updatedAt`**：
    * 那一只手现造 `Date.now()`，用它落云端下来的旧位置会把旧值盖成"这台最新"，
@@ -71,6 +74,9 @@ export interface CapturedPosition {
   novelId: string;
   scrollTop: number;
   chapterOffset: number;
+  /** 量到这份偏移时那一章的 id／序号：必须和 offset 同源，不能沿用“检测到的当前章” */
+  chapterId?: string;
+  chapterIndex?: number;
 }
 
 /**
@@ -82,9 +88,14 @@ export interface CapturedPosition {
 export function pickFlushPosition(
   prevId: string,
   captured: CapturedPosition | null,
-): { scrollTop: number; chapterOffset: number } | null {
+): { scrollTop: number; chapterOffset: number; chapterId?: string; chapterIndex?: number } | null {
   return captured && captured.novelId === prevId
-    ? { scrollTop: captured.scrollTop, chapterOffset: captured.chapterOffset }
+    ? {
+        scrollTop: captured.scrollTop,
+        chapterOffset: captured.chapterOffset,
+        chapterId: captured.chapterId,
+        chapterIndex: captured.chapterIndex,
+      }
     : null;
 }
 
@@ -99,6 +110,7 @@ export const useNovelStore = create<NovelState>((set, get) => ({
   novels: [],
   selectedChapterId: null,
   readingPositions: loadPositions(),
+  explicitSelection: null,
   lastOpenedVersion: 0,
 
   setCurrentNovel: (novel) => {
@@ -136,16 +148,21 @@ export const useNovelStore = create<NovelState>((set, get) => ({
         currentNovel: novel,
         selectedChapterId: selectedId,
         readingPositions: positions,
+        explicitSelection: null,
         lastOpenedVersion: get().lastOpenedVersion + 1,
       });
     } else {
-      set({ currentNovel: null, selectedChapterId: null });
+      set({ currentNovel: null, selectedChapterId: null, explicitSelection: null });
     }
   },
 
-  setSelectedChapter: (chapterId, scrollTop) => {
+  setSelectedChapter: (chapterId, scrollTop, explicit = true) => {
     const { currentNovel } = get();
     if (currentNovel && chapterId) {
+      const prevExplicit = get().explicitSelection;
+      // 用户刚点过目录：跳章落点还在纠正时，IO 检测会先报旧章。3 秒内不许检测把目标覆盖回去
+      //（显式跳章本身可以随时改目标）。窗过之后检测恢复接管。
+      if (!explicit && prevExplicit && Date.now() - prevExplicit.at < 3000 && prevExplicit.chapterId !== chapterId) return;
       const idx = currentNovel.chapters.findIndex((c) => c.id === chapterId);
       const existingPos = get().readingPositions[currentNovel.id];
       const positions = {
@@ -159,10 +176,14 @@ export const useNovelStore = create<NovelState>((set, get) => ({
         },
       };
       savePositions(positions);
-      set({ selectedChapterId: chapterId, readingPositions: positions });
+      // 用户显式跳章 ⇒ 记下目标；检测（非显式）报来另一章 ⇒ 说明读者已经滚过去了，清掉旧目标
+      const nextExplicit = explicit
+        ? { chapterId, at: Date.now() }
+        : prevExplicit?.chapterId === chapterId ? prevExplicit : null;
+      set({ selectedChapterId: chapterId, readingPositions: positions, explicitSelection: nextExplicit });
       // 不在这里调用 pushNow()，位置数据由 saveScrollTop 每 3 秒自动同步
     } else {
-      set({ selectedChapterId: chapterId });
+      set({ selectedChapterId: chapterId, explicitSelection: null });
     }
   },
 
@@ -206,32 +227,58 @@ export const useNovelStore = create<NovelState>((set, get) => ({
     set({ readingPositions: positions });
   },
 
-  saveScrollTop: (scrollTop, chapterOffset) => {
+  saveScrollTop: (scrollTop, chapterOffset, chapterId, chapterIndex) => {
     const { currentNovel, readingPositions } = get();
     if (!currentNovel) return;
     const existingPos = readingPositions[currentNovel.id];
     if (!existingPos) return;
     const newChapterOffset = chapterOffset ?? existingPos.chapterOffset;
+    const nextChapterId = chapterId ?? existingPos.chapterId;
+    const nextChapterIndex = chapterIndex ?? existingPos.chapterIndex;
     // Skip update if nothing changed
-    if (existingPos.scrollTop === scrollTop && existingPos.chapterOffset === newChapterOffset) return;
+    if (
+      existingPos.scrollTop === scrollTop &&
+      existingPos.chapterOffset === newChapterOffset &&
+      existingPos.chapterId === nextChapterId &&
+      existingPos.chapterIndex === nextChapterIndex
+    ) return;
     const positions = {
       ...readingPositions,
-      [currentNovel.id]: { ...existingPos, scrollTop, chapterOffset: newChapterOffset },
+      [currentNovel.id]: {
+        ...existingPos,
+        scrollTop,
+        chapterOffset: newChapterOffset,
+        chapterId: nextChapterId,
+        chapterIndex: nextChapterIndex,
+      },
     };
     savePositions(positions);
     set({ readingPositions: positions });
   },
 
-  saveScrollTopFor: (novelId, scrollTop, chapterOffset) => {
+  saveScrollTopFor: (novelId, scrollTop, chapterOffset, chapterId, chapterIndex) => {
     const { readingPositions } = get();
     const existingPos = readingPositions[novelId];
     // 没有这本书的进度记录就不凭空造一条：章节信息我们并不知道，造出来是假数据
     if (!existingPos) return;
-    if (existingPos.scrollTop === scrollTop && existingPos.chapterOffset === chapterOffset) return;
+    const nextChapterId = chapterId ?? existingPos.chapterId;
+    const nextChapterIndex = chapterIndex ?? existingPos.chapterIndex;
+    if (
+      existingPos.scrollTop === scrollTop &&
+      existingPos.chapterOffset === chapterOffset &&
+      existingPos.chapterId === nextChapterId &&
+      existingPos.chapterIndex === nextChapterIndex
+    ) return;
     // 与 saveScrollTop 一样不刷新 updatedAt：滚动不该被当成一次进度变更推给同步
     const positions = {
       ...readingPositions,
-      [novelId]: { ...existingPos, scrollTop, chapterOffset },
+      [novelId]: {
+        ...existingPos,
+        scrollTop,
+        chapterOffset,
+        chapterId: nextChapterId,
+        chapterIndex: nextChapterIndex,
+      },
     };
     savePositions(positions);
     set({ readingPositions: positions });

@@ -95,6 +95,10 @@ export interface FakeCloudOptions {
    * 挡道时"2xx 但 0 行"是同一副面孔。没有这一枚旋钮，`asked > dropped` 那一句就只靠自觉（坑 175）。
    */
   dataDeleteEmpty?: boolean;
+  /** 模拟老库还没跑 §5b：`merge_cloud_cell` 回 404 `PGRST202`（B 口径下调用方必须明确失败） */
+  mergeRpcMissing?: boolean;
+  /** 模拟老库还没跑 §5c：`put_cloud_cell_if_newer` 回 404 `PGRST202` */
+  casRpcMissing?: boolean;
 }
 
 export interface FakeCloudCall {
@@ -170,6 +174,52 @@ function json(status: number, payload: unknown): Response {
   });
 }
 
+type FakeCellItem = Record<string, unknown> & { id: string };
+
+function fakeCellItems(raw: unknown): FakeCellItem[] | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as { v?: unknown; items?: unknown };
+  if (rec.v !== 1 || !Array.isArray(rec.items)) return null;
+  return rec.items.filter((i): i is FakeCellItem => {
+    if (!i || typeof i !== "object") return false;
+    const id = (i as { id?: unknown }).id;
+    return typeof id === "string" && id !== "";
+  });
+}
+
+function fakeUpdatedAt(item: FakeCellItem): number {
+  const v = item.updatedAt;
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+/** ㉛ 的服务端那一半：条目上 >24h 的未来戳不可信 ⇒ 钳成到达时刻（建库脚本 §5b 与 §5c 同一把尺） */
+const CELL_FUTURE_CEILING_MS = 24 * 60 * 60 * 1000;
+
+/** 与建库脚本 §5b 的 merge_cell_json 同口径；假云用它把“服务端原子合并”演出来 */
+function mergeFakeCellJson(cur: unknown, inc: unknown): { v: 1; items: FakeCellItem[] } {
+  const nowMs = Date.now();
+  const clamp = (items: FakeCellItem[]) =>
+    items.map((it) => (fakeUpdatedAt(it) > nowMs + CELL_FUTURE_CEILING_MS ? { ...it, updatedAt: nowMs } : it));
+  const incomingRaw = fakeCellItems(inc);
+  if (!incomingRaw) throw new Error("incoming cell shape unsupported");
+  const incoming = clamp(incomingRaw);
+  const currentRaw = cur == null ? [] : fakeCellItems(cur);
+  if (!currentRaw) throw new Error("existing cell shape unsupported");
+  const current = clamp(currentRaw);
+  const merged = new Map<string, FakeCellItem>();
+  for (const item of current) merged.set(item.id, item);
+  for (const item of incoming) {
+    const old = merged.get(item.id);
+    if (!old || fakeUpdatedAt(item) > fakeUpdatedAt(old)) merged.set(item.id, item);
+  }
+  return {
+    v: 1,
+    items: [...merged.values()].sort(
+      (a, b) => fakeUpdatedAt(a) - fakeUpdatedAt(b) || a.id.localeCompare(b.id),
+    ),
+  };
+}
+
 function pathnameOf(url: string): string {
   try {
     return new URL(url).pathname;
@@ -221,8 +271,9 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
   /** 每一发真正送出去的正文，按方法留着（判"我们送没送那一列"要看这个，不看返回值） */
   const sentBodies = new Map<string, string>();
   const cloudNow = () => new Date(Date.now() + clockOffset).toISOString();
-  /** 表上那一列的 CHECK：真云只收这六枚（第 5 步 A7 量到坏 kind 回 400 `23514 cloud_data_kind_in`） */
-  const DATA_KINDS = ["progress", "notes", "summaries", "maps", "graphs", "preferences"];
+  /** 表上那一列的 CHECK：真云只收这五枚（第 5 步 A7 量到坏 kind 回 400 `23514 cloud_data_kind_in`；
+   *  口味那一枚 10-15 已下架 ⇒ 假云也不许再放行它，否则客户端哪天复发这一类，台架一声不响） */
+  const DATA_KINDS = ["progress", "notes", "summaries", "maps", "graphs"];
   let seq = 0;
 
   const seedObjects = () => {
@@ -411,6 +462,180 @@ export function createFakeCloud(opts: FakeCloudOptions = {}): FakeCloud {
         return json(200, gone.map(rowOf));
       }
       return json(200, rows);
+    }
+
+    // 建库脚本 §5c 的原子 CAS：进度/地图/图谱只有更新的设备时刻能覆盖，迟到旧写回 won=false。
+    if (path.includes("/rest/v1/rpc/put_cloud_cell_if_newer")) {
+      if (live.casRpcMissing) {
+        return json(404, {
+          code: "PGRST202",
+          details: null,
+          hint: null,
+          message:
+            "Could not find the function public.put_cloud_cell_if_newer(p_json, p_key, p_kind, p_updated_at, p_deleted) in the schema cache",
+        });
+      }
+      if (live.dataTableMissing) {
+        return json(404, { code: "PGRST205", details: null, hint: null, message: "Could not find the table 'public.cloud_data' in the schema cache" });
+      }
+      if (live.dataGrantDenied) {
+        return json(401, { code: "42501", details: null, hint: "Grant the required privileges to the current role", message: "permission denied for table cloud_data" });
+      }
+      const rpcToken = tokens.get(token);
+      if (!rpcToken || rpcToken.expiresAt <= Date.now()) {
+        return json(401, { code: "42501", details: null, hint: null, message: "permission denied for function put_cloud_cell_if_newer" });
+      }
+      if (live.dataWriteForbidden) {
+        return json(403, { code: "42501", details: null, hint: null, message: 'new row violates row-level security policy for table "cloud_data"' });
+      }
+      let sent: { p_kind?: unknown; p_key?: unknown; p_json?: unknown; p_updated_at?: unknown; p_deleted?: unknown };
+      try {
+        sent = JSON.parse((await textOfBody(init?.body)) || "{}");
+      } catch {
+        return json(400, { code: "22023", message: "body must be object" });
+      }
+      const kind = String(sent.p_kind ?? "");
+      const key = String(sent.p_key ?? "");
+      if (!["progress", "maps", "graphs"].includes(kind)) {
+        return json(400, { code: "22023", message: "kind does not support compare-and-set" });
+      }
+      if (!key) return json(400, { code: "23502", message: "null value in column 'key'" });
+      const cell = sent.p_json as Record<string, unknown> | null;
+      if (!cell || typeof cell !== "object" || Array.isArray(cell)) {
+        return json(400, { code: "22023", message: "cell shape unsupported" });
+      }
+      if (kind === "progress") {
+        if (!Number.isInteger(cell.chapterIndex) || (cell.chapterIndex as number) < 0) {
+          return json(400, { code: "22023", message: "progress shape unsupported" });
+        }
+      } else if (cell.v !== 1 || !cell.data || typeof cell.data !== "object" || !Number.isFinite(Number(cell.updatedAt))) {
+        return json(400, { code: "22023", message: "stack shape unsupported" });
+      }
+      if (sent.p_deleted !== undefined && sent.p_deleted !== null && typeof sent.p_deleted !== "boolean") {
+        return json(400, { code: "22023", message: "p_deleted must be boolean" });
+      }
+      const nowMs = Date.parse(cloudNow());
+      const rawMs = typeof sent.p_updated_at === "string" ? Date.parse(sent.p_updated_at) : NaN;
+      let incomingMs = Number.isFinite(rawMs) ? rawMs : nowMs;
+      if (incomingMs > nowMs + 24 * 60 * 60 * 1000) incomingMs = nowMs;
+      const existing = data.find((r) => r.owner_id === rpcToken.sub && r.kind === kind && r.key === key);
+      const oldMs = existing?.updated_at ? Date.parse(existing.updated_at) : NaN;
+      if (existing && Number.isFinite(oldMs) && incomingMs <= oldMs) {
+        return json(200, {
+          won: false,
+          json: existing.json,
+          updated_at: existing.updated_at,
+          arrived_at: existing.arrived_at,
+          deleted: existing.deleted === true,
+        });
+      }
+      const next: FakeDataRow = {
+        owner_id: rpcToken.sub,
+        kind,
+        key,
+        json: sent.p_json,
+        updated_at: new Date(incomingMs).toISOString(),
+        arrived_at: cloudNow(),
+        deleted: sent.p_deleted === true,
+      };
+      data = existing ? data.map((r) => (r === existing ? next : r)) : [...data, next];
+      return json(200, {
+        won: true,
+        json: next.json,
+        updated_at: next.updated_at,
+        arrived_at: next.arrived_at,
+        deleted: next.deleted,
+      });
+    }
+
+    // 建库脚本 §5b 的原子合并 RPC：假云也必须按“服务端返回合并后的整叠”回，
+    // 否则 C7 测到的还是客户端自己合并那一套，RPC 接线断了也不会红。
+    if (path.includes("/rest/v1/rpc/merge_cloud_cell")) {
+      if (live.mergeRpcMissing) {
+        return json(404, {
+          code: "PGRST202",
+          details: null,
+          hint: null,
+          message:
+            "Could not find the function public.merge_cloud_cell(p_json, p_key, p_kind, p_updated_at) in the schema cache",
+        });
+      }
+      if (live.dataTableMissing) {
+        return json(404, {
+          code: "PGRST205",
+          details: null,
+          hint: null,
+          message: "Could not find the table 'public.cloud_data' in the schema cache",
+        });
+      }
+      if (live.dataGrantDenied) {
+        return json(401, {
+          code: "42501",
+          details: null,
+          hint: "Grant the required privileges to the current role",
+          message: "permission denied for table cloud_data",
+        });
+      }
+      const rpcToken = tokens.get(token);
+      if (!rpcToken || rpcToken.expiresAt <= Date.now()) {
+        return json(401, { code: "42501", details: null, hint: null, message: "permission denied for function merge_cloud_cell" });
+      }
+      if (live.dataWriteForbidden) {
+        return json(403, {
+          code: "42501",
+          details: null,
+          hint: null,
+          message: 'new row violates row-level security policy for table "cloud_data"',
+        });
+      }
+      let sent: { p_kind?: unknown; p_key?: unknown; p_json?: unknown; p_updated_at?: unknown };
+      try {
+        sent = JSON.parse((await textOfBody(init?.body)) || "{}");
+      } catch {
+        return json(400, { code: "22023", message: "body must be object" });
+      }
+      const kind = String(sent.p_kind ?? "");
+      const key = String(sent.p_key ?? "");
+      if (!DATA_KINDS.includes(kind)) {
+        return json(400, {
+          code: "23514",
+          details: null,
+          hint: null,
+          message: `new row for relation "cloud_data" violates check constraint "cloud_data_kind_in"`,
+        });
+      }
+      if (!key) {
+        return json(400, {
+          code: "23502",
+          message: "null value in column 'key' of relation 'cloud_data' violates not-null constraint",
+        });
+      }
+      let merged: { v: 1; items: FakeCellItem[] };
+      let existing: FakeDataRow | undefined;
+      try {
+        existing = data.find((r) => r.owner_id === rpcToken.sub && r.kind === kind && r.key === key);
+        merged = mergeFakeCellJson(existing?.json ?? null, sent.p_json);
+      } catch (e) {
+        return json(400, { code: "22023", details: null, hint: null, message: String((e as Error)?.message ?? e) });
+      }
+      const stamp = cloudNow();
+      const inMs = typeof sent.p_updated_at === "string" ? Date.parse(sent.p_updated_at) : NaN;
+      const wantedMs = Number.isFinite(inMs) ? inMs : Date.parse(stamp);
+      const oldMs = existing?.updated_at ? Date.parse(existing.updated_at) : NaN;
+      const rawNext = Number.isFinite(oldMs) && oldMs > wantedMs ? oldMs : wantedMs;
+      // 行上那把 >24h 的未来戳同样钳成到达时刻：云上那行可能是旧脚本时期被毒死的，这一发把它带回健康
+      const nextUpdated = rawNext > Date.now() + CELL_FUTURE_CEILING_MS ? stamp : new Date(rawNext).toISOString();
+      const next: FakeDataRow = {
+        owner_id: rpcToken.sub,
+        kind,
+        key,
+        json: merged,
+        updated_at: nextUpdated,
+        arrived_at: stamp,
+        deleted: existing?.deleted ?? false,
+      };
+      data = existing ? data.map((r) => (r === existing ? next : r)) : [...data, next];
+      return json(200, merged);
     }
 
     if (path.includes("/rest/v1/cloud_data")) {

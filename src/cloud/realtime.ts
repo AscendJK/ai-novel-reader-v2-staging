@@ -22,7 +22,7 @@
  */
 
 import { useEffect } from "react";
-import { loadCloudConfig, loadCloudSession } from "./auth";
+import { loadCloudConfig, getLiveSession } from "./auth";
 import { onCloudGateChanged } from "./status";
 import { pullCloudCells } from "./cell";
 import { pullCloudProgress } from "./progress";
@@ -112,8 +112,9 @@ async function mergeAll(cfg: CloudConfig): Promise<void> {
   try {
     do {
       mergePending = false;
-      const session = await loadCloudSession();
-      if (!session) return;
+      const live = await getLiveSession(cfg);
+      if (!live.ok) return;
+      const session = live.session;
       // 各类红了只记 console：后台合并的失败不许打扰用户正在看的东西（判据钉「不抢回执」）
       const p = await pullCloudProgress({}, { cfg, session });
       if (p.status === "failed")
@@ -371,8 +372,8 @@ export async function syncRealtimeWithGate(): Promise<void> {
     teardown("cloud-off");
     return;
   }
-  const session = await loadCloudSession();
-  if (!session?.userSub) {
+  const live = await getLiveSession(cfg);
+  if (!live.ok || !live.session.userSub) {
     teardown("signed-out");
     return;
   }

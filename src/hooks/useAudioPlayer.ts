@@ -417,8 +417,16 @@ export function useAudioPlayer({
       // 精确定位所在 chunk（组内任意段），找不到时回退到最近的后续 chunk
       const chunkIdx = findChunkIndexByPara(chunks, paraIndex);
       if (chunkIdx >= 0) {
-        // 全量数组的绝对索引 → manager 切片数组的相对索引（未切片时偏移为 0）
-        manager.seekToChunk(Math.max(0, chunkIdx - startChunkOffsetRef.current));
+        const offset = startChunkOffsetRef.current;
+        if (chunkIdx < offset) {
+          // 目标在续播点之前：管理器里只有切片，相对索引会变成负数。
+          // 把全量 chunk 换回去再跳，索引回到绝对坐标（暂停态由管理器自己保持）。
+          startChunkOffsetRef.current = 0;
+          manager.replaceChunksAndSeek(chunks, chunkIdx);
+        } else {
+          // 全量数组的绝对索引 → manager 切片数组的相对索引（未切片时偏移为 0）
+          manager.seekToChunk(chunkIdx - offset);
+        }
         // C: seek 后立即上报目标段落（而非等 chunk 播放到该段），高亮即时到位不经过组内第一段
         setParagraphProgress(paraIndex, useTTSStore.getState().totalParagraphs || 0);
       }
@@ -510,8 +518,17 @@ export function useAudioPlayer({
       artist: "AI 小说精读助手",
     });
 
-    navigator.mediaSession.setActionHandler("play", () => playRef.current());
-    navigator.mediaSession.setActionHandler("pause", () => togglePauseRef.current());
+    // 锁屏/通知栏的 play 是“继续”，不是“从头再播”：暂停时只 resume；正在播时不动。
+    navigator.mediaSession.setActionHandler("play", () => {
+      const s = useTTSStore.getState();
+      if (s.paused) void togglePauseRef.current();
+      else if (!s.playing && !s.generating) void playRef.current();
+    });
+    // pause 只暂停：它不能是 toggle，否则在已暂停时按一下会自己出声。
+    navigator.mediaSession.setActionHandler("pause", () => {
+      const s = useTTSStore.getState();
+      if (!s.paused && (s.playing || s.generating)) void togglePauseRef.current();
+    });
     navigator.mediaSession.setActionHandler("stop", () => stopRef.current());
     navigator.mediaSession.setActionHandler("previoustrack", () => onPrevRef.current?.());
     navigator.mediaSession.setActionHandler("nexttrack", () => onNextRef.current?.());

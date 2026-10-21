@@ -101,6 +101,7 @@ export type CloudErrorKind =
   | "illegal_char"
   | "data_table_missing"
   | "data_grant_missing"
+  | "rpc_missing"
   | "bad_kind"
   | "server"
   | "offline";
@@ -120,6 +121,7 @@ export const CLOUD_ERROR_TEXT: Record<CloudErrorKind, string> = {
   illegal_char: "填写的内容里有无法发送的字符：地址与密钥只能用英文半角字符，不能包含中文或全角空格",
   data_table_missing: "云端存放阅读数据的表还没有建立（云端说找不到 cloud_data）——请按 CLOUD-SETUP.md 指南在云控制台运行初始化脚本",
   data_grant_missing: "云端没有给这个账号授权那张数据表（表存在，但登录的账号读不到它）——请在云控制台运行 CLOUD-SETUP.md 指南里的授权语句（云端自己提示的 anon 授权不要照做，那会把数据对全网打开）",
+  rpc_missing: "云端还没升级云端写入函数（笔记/摘要的合并、进度/地图/图谱的版本比较）——请在云控制台重新运行 CLOUD-SETUP.md 里的建库脚本；升级前这五类改动不会上云",
   bad_kind: "云端不认识这类数据（请把应用更新到最新版本）",
   server: "云端回了一个没认出来的错",
   offline: "连不上云端（网络或地址不通）",
@@ -670,6 +672,142 @@ export async function upsertCloudData(
   // 「回了 200」与「那一行长在那儿」是两件事（坑 81／85：载荷为空也算没成）
   if (!written) throw new CloudError("server", res.status, `云端没把那一行还回来（写了 ${row.kind}/${row.key} 却说没有）：${text.slice(0, 200)}`);
   return written;
+}
+
+/**
+ * 笔记／摘要整叠的**原子合并**：`POST /rest/v1/rpc/merge_cloud_cell`。
+ *
+ * 云端在一条 `INSERT ... ON CONFLICT DO UPDATE ... RETURNING` 里把本机这一叠与云上当前那叠
+ * 按 id＋updatedAt 合并，返回合并后的整叠。这里是 B 口径（制作人 2026-10-21 拍）：
+ * 函数不存在就明确报 `rpc_missing`，**不退回**旧的读-合并-写——那条退路会把丢条目的窗口
+ * 悄悄留下，而界面上看起来一切正常。参数名与建库脚本 §5b 的函数签名逐字对应。
+ */
+export async function mergeCloudCell(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  row: { kind: CloudDataKind; key: string; json: unknown; updated_at?: string | null },
+  deps: WriteDeps = {},
+): Promise<unknown> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  if (!session?.accessToken) throw new CloudError("not_signed_in", 0, "");
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+
+  let res: Response;
+  try {
+    res = await cloudFetch(`${baseUrl}/rest/v1/rpc/merge_cloud_cell`, {
+      method: "POST",
+      headers: cloudHeaders(cfg, session, { "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        p_kind: row.kind,
+        p_key: row.key,
+        p_json: row.json,
+        p_updated_at: row.updated_at ?? new Date().toISOString(),
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    if (isMissingMergeRpc(res.status, text)) {
+      throw new CloudError("rpc_missing", res.status, text);
+    }
+    throw new CloudError(classifyDataResponse(res.status, text, true), res.status, text);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text || "null");
+  } catch {
+    throw new CloudError("server", res.status, text);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new CloudError("server", res.status, `云端合并函数没回那一叠：${text.slice(0, 200)}`);
+  }
+  return parsed;
+}
+
+/** PostgREST 找不到函数时回 404 + `PGRST202`；正文里的函数名再兜一道 */
+function isMissingMergeRpc(status: number, text: string, fnName = "merge_cloud_cell"): boolean {
+  if (status !== 404) return false;
+  const body = (text ?? "").toLowerCase();
+  return body.includes("pgrst202") || body.includes("could not find the function") || body.includes(fnName);
+}
+
+/** `put_cloud_cell_if_newer` 的返回：won=false 时 json/updated_at 是云端当前赢家，客户端不能假装写成功 */
+export interface CasWriteResult {
+  won: boolean;
+  json: unknown;
+  updated_at: string | null;
+  arrived_at: string | null;
+  deleted: boolean;
+}
+
+/**
+ * 进度／地图／图谱的服务端原子“比较后写”（建库脚本 §5c）。
+ * 只有设备时刻更新的那一发能覆盖；迟到旧写在数据库里被拒，返回当前赢家。
+ * 缺函数按 B 口径硬失败（`rpc_missing`），不退回盲 upsert。
+ */
+export async function writeCloudCellIfNewer(
+  cfg: CloudConfig,
+  session: CloudSession | null,
+  row: { kind: CloudDataKind; key: string; json: unknown; updated_at?: string | null; deleted?: boolean | null },
+  deps: WriteDeps = {},
+): Promise<CasWriteResult> {
+  const baseUrl = normalizeCloudUrl(cfg.baseUrl);
+  if (!baseUrl || !cfg.publishableKey) throw new CloudError("no_config", 0, "");
+  assertSendable(cfg);
+  if (!session?.accessToken) throw new CloudError("not_signed_in", 0, "");
+  const { cloudFetch = fetch as unknown as CloudFetch, timeoutMs = 15000 } = deps;
+
+  const body: Record<string, unknown> = {
+    p_kind: row.kind,
+    p_key: row.key,
+    p_json: row.json,
+    p_updated_at: row.updated_at ?? new Date().toISOString(),
+  };
+  if (row.deleted !== undefined) body.p_deleted = row.deleted;
+
+  let res: Response;
+  try {
+    res = await cloudFetch(`${baseUrl}/rest/v1/rpc/put_cloud_cell_if_newer`, {
+      method: "POST",
+      headers: cloudHeaders(cfg, session, { "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    throw new CloudError("offline", 0, String((e as Error)?.message ?? e));
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    if (isMissingMergeRpc(res.status, text, "put_cloud_cell_if_newer")) {
+      throw new CloudError("rpc_missing", res.status, text);
+    }
+    throw new CloudError(classifyDataResponse(res.status, text, true), res.status, text);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text || "null");
+  } catch {
+    throw new CloudError("server", res.status, text);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new CloudError("server", res.status, `云端 CAS 函数没回最终行：${text.slice(0, 200)}`);
+  }
+  const out = parsed as Partial<CasWriteResult>;
+  if (typeof out.won !== "boolean" || !out.json || typeof out.json !== "object") {
+    throw new CloudError("server", res.status, `云端 CAS 函数回的形状不认识：${text.slice(0, 200)}`);
+  }
+  return {
+    won: out.won,
+    json: out.json,
+    updated_at: typeof out.updated_at === "string" ? out.updated_at : null,
+    arrived_at: typeof out.arrived_at === "string" ? out.arrived_at : null,
+    deleted: out.deleted === true,
+  };
 }
 
 /**

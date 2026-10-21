@@ -5,6 +5,7 @@
 
 import { getUserDB } from "@/db/database";
 import { deleteGraph, deleteMap } from "@/db/repositories";
+import { showToast } from "@/lib/toast-store";
 import { scheduleStackPushGated } from "@/hooks/useCloudCellSync";
 import { useSummaryStore } from "@/stores/summary-store";
 import { syncClient } from "@/sync/sync-client";
@@ -60,7 +61,11 @@ export function DataMgr({
   // 删除图谱
   const delGraph = async () => {
     if (!window.confirm("确认删除人物关系图谱？")) return;
-    await deleteGraph(novelId);
+    if (!(await deleteGraph(novelId))) {
+      // 墓碑没落下 ⇒ 那行还在本机：不许收掉这一行，也不许推云（推了另一台会拿旧的当最新搬回来）
+      showToast("图谱没删掉：本机这一条写不进去（存储被占满或被打断），腾出空间后再试一次", "warn");
+      return;
+    }
     // 软删那一枚戳也得让对面知道（㉝③）：不推的话另一台取回时比戳会把自己的旧图谱又发回来
     void scheduleStackPushGated(novelId, "graphs");
     onDeleteGraph();
@@ -70,7 +75,10 @@ export function DataMgr({
   // 删除地图
   const delMap = async () => {
     if (!window.confirm("确认删除小说地图？")) return;
-    await deleteMap(novelId);
+    if (!(await deleteMap(novelId))) {
+      showToast("地图没删掉：本机这一条写不进去（存储被占满或被打断），腾出空间后再试一次", "warn");
+      return;
+    }
     void scheduleStackPushGated(novelId, "maps");
     onDeleteMap();
     syncClient.pushNow();

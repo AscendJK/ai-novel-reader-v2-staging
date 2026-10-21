@@ -16,6 +16,12 @@ export function getActiveTTSManager(): TTSManager | null { return activeManager;
 /** 章界预热最多存几段（一段 24kHz 单声道约 1-4MB；超了就丢最旧的，宁可白扔不占内存） */
 const WARM_BUFFER_MAX = 6;
 
+/** 停摆兜底的宽限：句长之外再多等这么久才认定"这一句的 onended 不会来了"（倍速 1.0，句长就是实际时长） */
+const PLAY_STALL_SLACK_MS = 20_000;
+
+/** 停摆时上屏那句实话（起播与恢复两条出口共用，别各写一份） */
+const PLAY_STALL_MESSAGE = "朗读停住了（系统把音频打断，这一句没能播完）。按播放可以从这一句重新开始。";
+
 export interface TTSChunk {
   text: string;
   index: number;
@@ -342,6 +348,14 @@ export class WebSpeechTTSEngine {
 export class ZipVoiceTTSEngine {
   protected audioContext: AudioContext | null = null;
   protected currentSource: AudioBufferSourceNode | null = null;
+  /**
+   * 停摆兜底的定时器：`onended` 不来（系统抢走音频焦点／上下文被打断／后台被冻结）时，
+   * 播放链会永远等在 `await playOneBuffer` 上——`playing` 恒真、界面显示在播、一点声音没有，
+   * 只能刷新页面。留这一记到点自己收口（见 `armStallWatchdog`）。
+   */
+  private stallTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 起播那一句带进来的错误出口；恢复播放那一腿没有 callbacks，靠它把同一句话说出去 */
+  private stallOnError: ((msg: string) => void) | undefined;
   protected paused = false;
   // 用户在"生成间隙"（上一段播完、下一段生成中，currentSource 为 null）按下的
   // 暂停意图：此时 pause() 无源可停，靠本标志在下一段开播前挂起。
@@ -471,6 +485,51 @@ export class ZipVoiceTTSEngine {
     if (this.paraTimer) { clearInterval(this.paraTimer); this.paraTimer = null; }
   }
 
+  /**
+   * 给这一句挂一记停摆兜底：`bufferSec` 是**还要播的那点长度**（恢复时用剩下的，不是整句）。
+   *
+   * 到期时不看墙钟，看音频线程自己的 `currentTime`：
+   *  - 上下文不在 running（iOS 的 interrupted、被系统挂起）＝真停摆，直接收口；
+   *  - 音频钟走过了这句的一半以上却没等到 `onended` ＝真停摆，收口；
+   *  - 音频钟几乎没动 ⇒ **两把钟不同源**（页面被冻结后定时器成批补投、e2e 的 `page.clock`
+   *    把定时器拨到未来、headless 没有真输出设备）。这一形我们拿不到故障证据，
+   *    于是**撤掉这一记**、退回"只等 onended"的原形状——宁可少兜一次，也不给用户一句假故障。
+   *    （2026-10-21 连撞两次才定下来的形状：F14 睡眠定时那条 e2e 先把倒数拨快 9 分钟，
+   *    任何按定时器到期的兜底都会在它眼里"停摆"。）
+   */
+  private armStallWatchdog(bufferSec: number, onStall: () => void): void {
+    this.clearStallWatchdog();
+    const ctx = this.getAudioContext();
+    const audioAt = ctx.currentTime;
+    this.stallTimer = setTimeout(() => {
+      this.stallTimer = null;
+      const heard = Math.max(0, ctx.currentTime - audioAt);
+      if (ctx.state === "running" && heard < bufferSec * 0.5) {
+        console.warn(`[TTS] 兜底到期但音频钟只走了 ${heard.toFixed(2)}s/${bufferSec.toFixed(2)}s（时钟不同源），这一记撤掉`);
+        return;
+      }
+      onStall();
+    }, Math.max(0, bufferSec) * 1000 + PLAY_STALL_SLACK_MS);
+  }
+
+  private clearStallWatchdog(): void {
+    if (this.stallTimer) { clearTimeout(this.stallTimer); this.stallTimer = null; }
+  }
+
+  /**
+   * 停摆收口（起播与恢复两条出口共用）：把这一句当作"没出声"结掉，并给界面一句实话。
+   * 回 `false` 而不是 `true`——回 true 会让调用方推进下一句，用户就静默少听一句（R4-4 同一条规矩）。
+   */
+  private handleStall(resolve: (played: boolean) => void, onError?: (msg: string) => void): void {
+    console.warn("[TTS] 这一句的 onended 没来（播放停摆），按没出声收口");
+    this.currentSource = null;
+    this.currentBuffer = null;
+    this.pendingPlayResolve = null;
+    this.stopParagraphTracking();
+    onError?.(PLAY_STALL_MESSAGE);
+    resolve(false);
+  }
+
   /** 恢复播放时重启段落追踪（startedAt 已在 resume 中修正） */
   private restartParagraphTracking(buffer: AudioBuffer): void {
     if (this.trackBreaks && this.trackIndices && this.trackOnParagraphChange) {
@@ -509,12 +568,15 @@ export class ZipVoiceTTSEngine {
         this.pausedAt = 0;
         this.paused = false;
         source.onended = () => {
+          this.clearStallWatchdog();
           this.currentSource = null;
           this.stopParagraphTracking();
           if (!this.paused) { this.currentBuffer = null; this.pendingPlayResolve = null; resolve(true); }
         };
         try { source.start(); } catch { resolve(false); } // context 已关闭等异常时不要卡死
         this.pendingPlayResolve = (played?: boolean) => resolve(played ?? false);
+        this.stallOnError = onError;
+        this.armStallWatchdog(buffer.duration, () => this.handleStall(resolve, onError));
       };
       if (ctx.state === "suspended") {
         void this.tryResumeContext(ctx).then((running) => {
@@ -637,6 +699,7 @@ export class ZipVoiceTTSEngine {
       } catch { /* already stopped */ }
       this.currentSource = null;
       this.paused = true;
+      this.clearStallWatchdog(); // 暂停期间不指望声音结束，兜底要等恢复之后重新挂
       this.stopParagraphTracking();
     }
   }
@@ -679,6 +742,7 @@ export class ZipVoiceTTSEngine {
     // 同 playOneBuffer：播放固定 1.0 倍速，倍速由生成 speed 控制（保音高）
     source.connect(ctx.destination);
     source.onended = () => {
+      this.clearStallWatchdog();
       this.currentSource = null;
       this.stopParagraphTracking();
       // 这一句真播完了 ⇒ `playBuffer` 该推进（`true`）。漏传会让恢复后的这一句永远不推进
@@ -698,12 +762,16 @@ export class ZipVoiceTTSEngine {
     }
     // 恢复播放：重启段落追踪（startedAt 已修正，进度从暂停点继续）
     this.restartParagraphTracking(buffer);
+    // 兜底重新挂上，只等**剩下的**那点长度（暂停期间不算，见 pause）
+    this.armStallWatchdog(buffer.duration - this.pausedAt, () => this.handleStall(resolve ?? (() => {}), this.stallOnError));
     return true;
   }
 
   stop(): void {
     this.stopped = true;
     this.stopParagraphTracking();
+    this.clearStallWatchdog();
+    this.stallOnError = undefined;
     this.pauseRequested = false;
     if (this.currentSource) { try { this.currentSource.stop(); } catch { /* 已停止的 source 忽略 */ } this.currentSource = null; }
     if (this.pendingPlayResolve) { this.pendingPlayResolve(); this.pendingPlayResolve = null; }
@@ -1095,6 +1163,9 @@ export class TTSManager {
   }
 
   setVoice(voiceId: string) {
+    // 音色没变就什么都不做：读者页初始化时 useAudioPlayer 会拿当前 store 再调一次同值，
+    // 旧写法会把刚预热好的下一章清掉（F8 实测：同一句被合成两遍）。
+    if (voiceId === this.voiceId) return;
     this.voiceId = voiceId;
     if (this.engine === "webspeech") {
       this.webSpeech.setVoice(voiceId);
@@ -1511,6 +1582,16 @@ export class TTSManager {
       `chunk=${this.currentChunkIndex + 1}/${this.chunks.length} para=${this.currentParagraphIndex} ` +
       `gen=${this.generationId} userPaused=${this.userPaused} stopped=${this.stopped} ` +
       `缓冲池=${this.buffered.length}段 在飞预生成=${this.inFlightPrefetch.size} · 音频侧[${audio}]`;
+  }
+
+  /**
+   * 把整本 chunk 换回管理器后再跳：断点续播时管理器里只有 `slice(startChunkIdx)`，
+   * 目标在续播点之前时相对索引会是负数，`seekToChunk` 收不到。
+   * 换回全量后索引回到绝对坐标；暂停态由 `seekToChunk` 原样保持。
+   */
+  replaceChunksAndSeek(chunks: TTSChunk[], index: number): void {
+    this.chunks = chunks;
+    this.seekToChunk(index);
   }
 
   seekToChunk(index: number): void {

@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { checkpointWAL, createBackup, cleanupDeletedRecords, getBackupConfig, isRestoringBackup } from "./database.js";
 import { novelsRouter, ragRouter, syncRouter, proxyRouter, versionRouter } from "./routes/index.js";
 import { extraAllowedOrigins, isOriginAllowed } from "./lib/cors-policy.mjs";
+import { restoringGate } from "./lib/restoring-gate.mjs";
 import { resolveDataDir } from "./lib/data-paths.mjs";
 
 import { mountAdminRoutes } from "./admin.js";
@@ -62,12 +63,8 @@ app.use((_req, res, next) => {
 });
 
 // ── Reject requests during backup restore ───────────────────
-app.use((req, res, next) => {
-  if (isRestoringBackup()) {
-    return res.status(503).json({ error: "服务器正在恢复备份，请稍后重试" });
-  }
-  next();
-});
+// 必须挂在所有路由**之前**（判据在 server/lib/restoring-gate.mjs 与 server-restore-gate.test.ts）
+app.use(restoringGate(isRestoringBackup));
 
 // ── Mount Admin Routes ──────────────────────────────────────
 mountAdminRoutes(app, { onBackupConfigChanged: scheduleBackup });

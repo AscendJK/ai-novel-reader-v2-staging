@@ -17,7 +17,7 @@ export function AboutPage() {
         <CardContent className="space-y-2">
           <p className="text-xs font-medium text-muted-foreground">滚动模式</p>
           {[
-            ["← / →", "上一章 / 下一章"],
+            ["← / →", "向上 / 向下翻页（每次约 0.8 屏）"],
             ["+ / −", "增大 / 减小字号"],
             ["i", "切换沉浸模式"],
           ].map(([key, desc]) => (

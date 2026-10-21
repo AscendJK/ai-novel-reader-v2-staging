@@ -13,6 +13,7 @@ import { TaskType } from "@/agents/types";
 import { runAgentTask as runAgentTaskPure, formatAPIError, type TaskStatusHooks } from "@/agents/runTask";
 import { getProvider } from "@/api/registry";
 import { saveSummary, saveMap, saveGraph, deleteMap, loadChapters, loadNovel } from "@/db/repositories";
+import { showToast } from "@/lib/toast-store";
 import { scheduleCellPushGated, scheduleStackPushGated } from "@/hooks/useCloudCellSync";
 import { getUserDB } from "@/db/database";
 import { APIError } from "@/api/error-handler";
@@ -470,7 +471,9 @@ export function useSummarizer() {
     // 换过人（见 `ownerStillHere`）就一个字都不写——这一路不走 `onSuccess`，得自己核。
     if (graphData && !ownerStillHere(owner)) return null;
     if (graphData) {
-      await saveGraph(novelId, graphData);
+      if (!(await saveGraph(novelId, graphData))) {
+        showToast("图谱生成好了，但没能存进本机（存储写入失败）。刷新就会丢，请先腾出空间再生成一次", "warn");
+      }
       // 落库在任务里做，上云也挂在这一头：发起的那只面板可能早就折叠了（批次 3 那条规矩）
       void scheduleStackPushGated(novelId, "graphs");
     }
@@ -523,7 +526,10 @@ export function useSummarizer() {
       const mapData = (result as { mapData: MapData }).mapData;
       if (!ownerStillHere(owner)) return null;
       // 落库在任务里做，不等发起的组件还在不在场
-      await saveMap(presetNovelId, mapData);
+      if (!(await saveMap(presetNovelId, mapData))) {
+        // 屏上这一份是内存里的：存不住＝刷新就没，必须当场说一句，不能让它安静地当成"生成好了"
+        showToast("地图生成好了，但没能存进本机（存储写入失败）。刷新就会丢，请先腾出空间再生成一次", "warn");
+      }
       void scheduleStackPushGated(presetNovelId, "maps");
       return mapData;
     }
@@ -539,10 +545,15 @@ export function useSummarizer() {
     if (!novelId || !checkProvider()) return null;
     // 删旧图与重新生成算同一条任务：分成两条的话，中间插进别的任务会让
     // "已删除但还没生成"这本书停在一个空档上
-    await deleteMap(novelId);
-    // 「删掉了」这件事也要出去：重生成那一发万一没成（厂商抖动／用户中途退出），
-    // 不推这一记的话对面那台还留着旧图，而这台已经空了
-    void scheduleStackPushGated(novelId, "maps");
+    const removed = await deleteMap(novelId);
+    if (removed) {
+      // 「删掉了」这件事也要出去：重生成那一发万一没成（厂商抖动／用户中途退出），
+      // 不推这一记的话对面那台还留着旧图，而这台已经空了
+      void scheduleStackPushGated(novelId, "maps");
+    } else {
+      // 没删成就不推"已删除"那一记（对面会跟着把这本清空）；旧图还在本机，下面新生成的那份会直接覆盖它
+      showToast("旧地图没能删掉（本机存储写入失败）。新生成的那一份会直接覆盖它，不影响你这台继续看", "warn");
+    }
     return await runMapTask("重新生成小说地图", novelId);
   }, [novelId, checkProvider, runMapTask]);
 

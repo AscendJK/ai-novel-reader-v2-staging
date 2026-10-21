@@ -76,7 +76,8 @@ export function CloudStackNotice({ novelId, kind, onRestored }: Props) {
             // 重读那一格交给上面那只效应（它读的是同一本书的同一行）：`nothing`＝行上那份刚刚又被对面改没了
             // ⇒ 这一整条自己收掉，不编一句话吓人
             setRereadTick((t) => t + 1);
-            if (!said) onRestored?.();
+            // 本机那一行已经换了就得让父面重画；云上那半成没成只决定要不要另说一句
+            if (out.status === "restored") onRestored?.();
             setNote(said);
           } catch {
             setNote(`${CLOUD_STACK_LABEL[kind]}没换回来：这台机器读不出自己的库`);

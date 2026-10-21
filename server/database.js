@@ -830,10 +830,15 @@ async function restoreBackupInner(filename) {
   //    等于"号称有快照可回退但文件根本不存在"
   const snapshotPath = newBackupPath("snapshot");
   if (snapshotPath === backupPath) throw new Error("快照文件名与待恢复备份同名，已中止恢复");
+  // 恢复期 503 必须覆盖“快照”这一段：快照要复制整个库，期间照常接写请求，
+  // 那些写入会被随后换上的备份覆盖掉——客户端却拿到了成功。旗子从这里挂起；
+  // 快照/暂存失败（数据库未被触碰）时落回，换库失败则保持到进程退出。
+  isRestoring = true;
   try {
     await db.backup(snapshotPath);
     console.log(`[backup] pre-restore snapshot: ${snapshotPath}`);
   } catch (e) {
+    isRestoring = false;
     // 快照失败：数据库未被触碰，直接中止（比覆盖后无快照可回退安全得多）
     throw new Error(`恢复前快照失败，已中止恢复: ${e?.message ?? e}`, { cause: e });
   }
@@ -845,13 +850,13 @@ async function restoreBackupInner(filename) {
     fs.copyFileSync(backupPath, stagingPath);
   } catch (e) {
     try { fs.rmSync(stagingPath, { force: true }); } catch { /* ignore */ }
+    isRestoring = false;
     throw new Error(`备份复制失败，数据库未做任何改动: ${e?.message ?? e}`, { cause: e });
   }
 
   // 3. 换库。不再尝试"重开连接"：better-sqlite3 的 db.open 是布尔属性不是方法，
   //    调用它必抛 TypeError；而真要重开得重建所有模块持有的导出绑定。
   //    这里也不调 cleanOldBackups——恢复是一次性高危操作，绝不应顺手删任何备份
-  isRestoring = true;
   try {
     db.close();
     // close 后残留的 stale WAL/-shm 会在下次启动时被回放进刚恢复的库，

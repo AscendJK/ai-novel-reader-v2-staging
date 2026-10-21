@@ -93,7 +93,9 @@ async function del(path) {
 // Helpers
 function h(s) { return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"); }
 function fmt(ts) { return ts ? new Date(ts).toLocaleDateString("zh-CN") : "-"; }
-function fmtSize(n) { return n >= 1048576 ? (n/1048576).toFixed(1)+"MB" : n >= 1024 ? Math.round(n/1024)+"KB" : String(n)+"B"; }
+// 入参是书库里那一格元数据，**形状由客户端上传时决定**：非数字一律按 0 显示，
+// 绝不让它带着 HTML 进 innerHTML（管理页的 token 就在地址栏里）。
+function fmtSize(n) { const v = Number(n); if (!Number.isFinite(v) || v <= 0) return "0B"; return v >= 1048576 ? (v/1048576).toFixed(1)+"MB" : v >= 1024 ? Math.round(v/1024)+"KB" : v+"B"; }
 function fmtTime(ms) { if (!ms) return "-"; const s = ms/1000; return s >= 60 ? Math.round(s/60)+"min" : Math.round(s)+"s"; }
 function engineShort(engine) {
   if (!engine) return "?";
@@ -111,11 +113,11 @@ function ragBadges(n) {
   return indices.map(ri => {
     const label = engineShort(ri.engine);
     const status = ri.status || "none";
-    if (status === "ready") return `<span class="badge-status ready">${label} ${ri.chunkCount||0}片段 ${fmtSize((ri.chunkCount||0)*(ri.dim||512)*4)} ${fmtTime(ri.buildTime)}</span>`;
-    if (status === "building" || status === "loading" || status === "encoding") return `<span class="badge-status building">${label} 构建中</span>`;
-    if (status === "queued") return `<span class="badge-status building">${label} 排队</span>`;
-    if (status === "error") return `<span class="badge-status error">${label} 失败</span>`;
-    return `<span class="badge-status" style="color:#555">${label} 未构建</span>`;
+    if (status === "ready") return `<span class="badge-status ready">${h(label)} ${h(ri.chunkCount||0)}片段 ${h(fmtSize((ri.chunkCount||0)*(ri.dim||512)*4))} ${h(fmtTime(ri.buildTime))}</span>`;
+    if (status === "building" || status === "loading" || status === "encoding") return `<span class="badge-status building">${h(label)} 构建中</span>`;
+    if (status === "queued") return `<span class="badge-status building">${h(label)} 排队</span>`;
+    if (status === "error") return `<span class="badge-status error">${h(label)} 失败</span>`;
+    return `<span class="badge-status" style="color:#555">${h(label)} 未构建</span>`;
   }).join(" ");
 }
 
@@ -156,7 +158,7 @@ async function loadUsers() {
       ? '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#4a4;margin-right:6px"></span>在线'
       : '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#555;margin-right:6px"></span>离线';
     const devicesHtml = (u.devices || []).map(d => `<code style="font-size:10px;background:#f0f0f0;padding:1px 4px;border-radius:3px">${h(d.slice(0, 8))}...</code>`).join(" ") || "-";
-    tr.innerHTML = `<td>${h(u.username)}</td><td>${statusDot}</td><td>${fmtLastSeen(u.lastSeen)}</td><td>${fmt(u.created_at)}</td><td>${u.novel_count}</td><td>${u.summary_count}</td><td>${u.note_count}</td><td>${u.map_count || 0}</td><td>${u.graph_count || 0}</td><td>${devicesHtml}</td>`;
+    tr.innerHTML = `<td>${h(u.username)}</td><td>${statusDot}</td><td>${h(fmtLastSeen(u.lastSeen))}</td><td>${h(fmt(u.created_at))}</td><td>${h(u.novel_count)}</td><td>${h(u.summary_count)}</td><td>${h(u.note_count)}</td><td>${h(u.map_count || 0)}</td><td>${h(u.graph_count || 0)}</td><td>${devicesHtml}</td>`;
     const td = document.createElement("td");
     const btn = document.createElement("button");
     btn.className = "danger"; btn.textContent = "删除";
@@ -181,7 +183,7 @@ async function loadNovels() {
   const tbody = document.createElement("tbody");
   for (const n of novels) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td>《${h(n.title)}》</td><td>${h(n.author||"-")}</td><td><span class="badge">${h((n.fileFormat||"?").toUpperCase())}</span></td><td>${n.chapterCount}</td><td>${fmtSize(n.totalChars)}</td><td>${n.contentHash ? h(n.contentHash.slice(0, 12)) + "…" : "（没指纹）"}</td><td>${n.joinCount||0}</td><td>${ragBadges(n)}</td><td>${fmt(n.createdAt)}</td>`;
+    tr.innerHTML = `<td>《${h(n.title)}》</td><td>${h(n.author||"-")}</td><td><span class="badge">${h((n.fileFormat||"?").toUpperCase())}</span></td><td>${h(n.chapterCount)}</td><td>${h(fmtSize(n.totalChars))}</td><td>${n.contentHash ? h(n.contentHash.slice(0, 12)) + "…" : "（没指纹）"}</td><td>${h(n.joinCount||0)}</td><td>${ragBadges(n)}</td><td>${fmt(n.createdAt)}</td>`;
     const td = document.createElement("td");
     td.style.cssText = "display:flex;gap:4px;align-items:center;flex-wrap:wrap";
 

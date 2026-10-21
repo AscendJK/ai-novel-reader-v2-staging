@@ -44,7 +44,7 @@ export function useFileParser() {
    *   （`BookSelect.handleCloudImport`）——从云上下来的字节再传回去，等于白上一次天，
    *   而且会把"云端已有这一本"的幂等问话变成每本都问一次。默认（本机文件导入）＝推。
    */
-  const parseFile = useCallback(async (file: File, options?: { encoding?: string; skipCloud?: boolean }): Promise<Novel | null> => {
+  const parseFile = useCallback(async (file: File, options?: { encoding?: string; skipCloud?: boolean; expectedHash?: string }): Promise<Novel | null> => {
     setIsParsing(true);
     parseCountRef.current++;
     setProgress(0);
@@ -92,6 +92,13 @@ export function useFileParser() {
       } catch (e) {
         console.error("[useFileParser] 指纹没算出来:", e);
         throw new Error("算不出这份文件的指纹，这本没入库（大文件在内存紧张时会出现，重试一次看看）", { cause: e });
+      }
+
+      // 云端目录行给的指纹必须和真正收到的字节对得上。对不上＝这一份正文不是目录指的那本书
+      // （对象被换过/传坏/目录行与池子不同步）。此时**在入库之前**就中止：先写再删会留一行
+      // id 与 contentHash 分裂的书，之后它名下的五格会永远挂到别人不认识的 key 上。
+      if (options?.expectedHash && contentHash !== options.expectedHash) {
+        throw new Error("云端目录和正文对不上（指纹不一致），这本没有入库；请让上传它的设备重新上传一次");
       }
 
       const novel = createNovel(

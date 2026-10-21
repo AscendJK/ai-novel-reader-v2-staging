@@ -23,6 +23,7 @@ import {
   CLOUD_NOTES_KIND,
   CLOUD_PROGRESS_KIND,
   CLOUD_SUMMARIES_KIND,
+  type CloudErrorKind,
   type CloudFetch,
 } from "./client";
 import { pushNovelProgress } from "./progress";
@@ -45,10 +46,14 @@ export interface UnsentEntry {
   kind: UnsentKind;
   /** 那一本书的 `content_hash`（口味那一类不在这里，所以永远是书的那一枚指纹） */
   key: string;
+  /** 最近一次失败的原因：`rpc_missing`/`signed_out` 时重试没用，界面要直接说清先做什么 */
+  reason?: CloudErrorKind | "signed_out";
 }
 
 /** 存进 localStorage 的基名（按用户加后缀，见 `userKey`）。导出给 `deleteUserData` 那份"要清哪些键"的名单共用 */
 export const UNSENT_KEY = "novel-reader-cloud-unsent";
+/** 账变了就发一声：书架那行「有 N 处没上云」不必等到下次挂载/重载才更新 */
+export const UNSENT_CHANGED_EVENT = "anr-unsent-changed";
 
 /** 界面上要说人话（那条「有 M 处改动没上云」读这一张表，别在组件里另抄一份） */
 export const UNSENT_KIND_LABEL: Record<UnsentKind, string> = {
@@ -61,9 +66,9 @@ export const UNSENT_KIND_LABEL: Record<UnsentKind, string> = {
 
 const KINDS = new Set<string>(Object.keys(UNSENT_KIND_LABEL));
 
-function read(): UnsentEntry[] {
+function entriesAt(storageKey: string): UnsentEntry[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(userKey(UNSENT_KEY)) || "[]");
+    const raw = JSON.parse(localStorage.getItem(storageKey) || "[]");
     if (!Array.isArray(raw)) return [];
     return raw.filter(
       (x): x is UnsentEntry =>
@@ -74,22 +79,38 @@ function read(): UnsentEntry[] {
   }
 }
 
-function write(entries: UnsentEntry[]): void {
+function read(): UnsentEntry[] {
+  return entriesAt(userKey(UNSENT_KEY));
+}
+
+function writeAt(storageKey: string, entries: UnsentEntry[]): void {
   try {
-    if (entries.length === 0) localStorage.removeItem(userKey(UNSENT_KEY));
-    else localStorage.setItem(userKey(UNSENT_KEY), JSON.stringify(entries));
+    if (entries.length === 0) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, JSON.stringify(entries));
   } catch {
     // 配额满／这台机器拒绝写：最坏退化成"这次没记下"（推送那一发该红还是红），不该因此让推送本身失败
     console.warn("[cloud] 记不下「还没上云的那几格」（localStorage 写入失败）");
   }
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(UNSENT_CHANGED_EVENT));
+}
+
+function write(entries: UnsentEntry[]): void {
+  writeAt(userKey(UNSENT_KEY), entries);
 }
 
 /** 推失败记一笔。同一格重复失败只留一条（这本这一类就一格，重复记等于把账撑大） */
-export function noteUnsent(kind: UnsentKind, key: string): void {
+export function noteUnsent(kind: UnsentKind, key: string, reason?: CloudErrorKind | "signed_out"): void {
   if (!key) return;
   const entries = read();
-  if (entries.some((e) => e.kind === kind && e.key === key)) return;
-  entries.push({ kind, key });
+  const at = entries.findIndex((e) => e.kind === kind && e.key === key);
+  if (at >= 0) {
+    if (reason && entries[at].reason !== reason) {
+      entries[at] = { ...entries[at], reason };
+      write(entries);
+    }
+    return;
+  }
+  entries.push({ kind, key, ...(reason ? { reason } : {}) });
   write(entries);
 }
 
@@ -126,7 +147,7 @@ export interface FlushUnsentOutcome {
 type Verdict = "done" | "deferred" | "irrelevant";
 
 function verdict(o: { status: string; why?: string }): Verdict {
-  if (o.status === "pushed" || o.status === "unchanged") return "done";
+  if (o.status === "pushed" || o.status === "unchanged" || o.status === "stale") return "done";
   if (o.status === "failed") return "deferred";
   // `skipped`：开关关着／没会话＝云这会儿不该去打扰它 ⇒ 留着；其余（没指纹／没进度／这一格本来就没东西）
   // 是本机此刻的事实，留着只会让界面上那句"有 M 处改动没上云"永远说不清 ⇒ 销账
@@ -151,7 +172,15 @@ async function pushOne(novelId: string, kind: UnsentKind, deps: UnsentDeps): Pro
  * 目录与正文一起带走（同 `pullCloud*` 那三只手的理由）。
  */
 export async function flushUnsent(deps: UnsentDeps = {}): Promise<FlushUnsentOutcome> {
-  const entries = read();
+  // **整趟只认开头那一把键**（B1，2026-10-21）。这一只手横跨好几个 await：读账 → 读书架 → 逐格推 → 写回。
+  // 以前每步都现算 `userKey(UNSENT_KEY)`，而身份就写在 `localStorage` 的 `sync-username` 上，
+  // 中途会被换掉（登出、被踢 `handleKicked` 清身份后 reload、另一个人登进来）。
+  // 于是这一串 await 跑完时：**读的是上一位的账，写进了新一位那格**（身份清空时更糟——落进不带后缀的裸键，
+  // 而 `deleteUserData` 那份名单只清 `<键>:<用户名>`，裸键没人清，会一直留在这台机器上）。
+  // 后果不是"难看"：新那位一开机看到「有 N 处改动还没上云」说的是别人那几本书，
+  // 而上一位真欠着的那几格被抹掉＝E4 要修的静默丢。
+  const ledgerKey = userKey(UNSENT_KEY);
+  const entries = entriesAt(ledgerKey);
   if (entries.length === 0) return { pushed: 0, still: 0 };
 
   let byHash: Map<string, string>;
@@ -181,26 +210,48 @@ export async function flushUnsent(deps: UnsentDeps = {}): Promise<FlushUnsentOut
       how = "deferred";
     }
     if (how === "done") pushed += 1;
-    else if (how === "deferred") kept.push(entry);
+    else if (how === "deferred") {
+      // 推手失败时已把最新 reason 写回账里；别拿本趟开头的快照把新原因盖回旧值（读也读同一把键）
+      const latest = entriesAt(ledgerKey).find((e) => e.kind === entry.kind && e.key === entry.key);
+      kept.push(latest ?? entry);
+    }
   }
-  write(kept);
+  writeAt(ledgerKey, kept);
   return { pushed, still: kept.length };
 }
 
 /** 补完之后要说的那句实话（界面读这一只，别在组件里另拼一句） */
-export function flushUnsentText(o: FlushUnsentOutcome): string {
+export function flushUnsentText(o: FlushUnsentOutcome, entries: UnsentEntry[] = []): string {
   if (o.pushed === 0 && o.still === 0) return "";
   const parts: string[] = [];
   if (o.pushed > 0) parts.push(`那几格改动补上了 ${o.pushed} 处`);
-  if (o.still > 0) parts.push(`还有 ${o.still} 处没同步（云端暂时连不上，下次打开应用时再试）`);
+  if (o.still > 0) {
+    const upgrade = entries.filter((e) => e.reason === "rpc_missing").length;
+    const signedOut = entries.filter((e) => e.reason === "signed_out").length;
+    if (upgrade > 0) {
+      parts.push(`还有 ${o.still} 处没同步（其中 ${upgrade} 处是因为云端还没升级写入函数：笔记/摘要的合并、进度/地图/图谱的版本比较，请到云控制台重新运行建库脚本；升级前这五类不会上云）`);
+    } else if (signedOut > 0) {
+      parts.push(`还有 ${o.still} 处没同步（其中 ${signedOut} 处是云端未登录期间改的，登录云端后会自动补上）`);
+    } else {
+      parts.push(`还有 ${o.still} 处没同步（云端暂时连不上，下次打开应用时再试）`);
+    }
+  }
   return parts.join("，");
 }
 
 /** 界面上那一行（挂在书架云端那一段里）：有 M 处改动还没上云 */
 export function unsentSummaryText(entries: UnsentEntry[]): string {
   if (entries.length === 0) return "";
+  const upgrade = entries.filter((e) => e.reason === "rpc_missing").length;
+  if (upgrade > 0) {
+    return `有 ${entries.length} 处改动还没同步到云端，其中 ${upgrade} 处是因为云端还没升级写入函数（笔记/摘要的合并、进度/地图/图谱的版本比较）：请到云控制台把建库脚本重新跑一次（只加函数，不动已有数据）；升级前这五类不会上云`;
+  }
+  const signedOut = entries.filter((e) => e.reason === "signed_out").length;
   const byKind = new Map<UnsentKind, number>();
   for (const e of entries) byKind.set(e.kind, (byKind.get(e.kind) ?? 0) + 1);
   const detail = [...byKind.entries()].map(([k, n]) => `${UNSENT_KIND_LABEL[k]} ${n} 处`).join("、");
+  if (signedOut > 0) {
+    return `有 ${entries.length} 处改动还没同步到云端（${detail}）——其中 ${signedOut} 处是云端未登录期间改的，登录云端后会自动补上；本机这份还在`;
+  }
   return `有 ${entries.length} 处改动还没同步到云端（${detail}）——断网期间在这台设备上修改的，云端那份还是旧的；点「补发」再试一次`;
 }

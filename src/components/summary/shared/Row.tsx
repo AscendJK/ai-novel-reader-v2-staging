@@ -22,6 +22,9 @@ export function Row({ label, onDelete }: RowProps) {
         size="icon"
         className="h-5 w-5 hover:text-destructive"
         onClick={onDelete}
+        // 只挂一个图标＝读屏念出来是空的（这行写的是什么、要点掉哪一条都听不出来）
+        aria-label={`删除这一条：${label}`}
+        title={`删除这一条：${label}`}
       >
         <Trash2 className="h-2.5 w-2.5" />
       </Button>

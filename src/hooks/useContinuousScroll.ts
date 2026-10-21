@@ -245,7 +245,9 @@ export function useContinuousScroll({
         // 点第 11 章会停在第 11 章顶部下方 119px 处，检测区里躺着的是第 10 章，
         // 于是目录高亮和阅读进度都记成第 10 章（E2E B10）。
         // 代价是这 500ms 里用户自己滚会被拽回去：刚点完目录，这一跳就是意图本身。
-        const want = chapterOffset ?? 0;
+        // 保存的是“滚进本章多少像素”（正数）；落点要让章顶在容器上方同样距离，
+        // 所以目标 edge 是负数。写成正数会把读者送到保存点之前 2×offset。
+        const want = -(chapterOffset ?? 0);
         const token = ++settleTokenRef.current;
         let startedAt = performance.now();
         let until = startedAt + SUPPRESS_RELEASE_MS;

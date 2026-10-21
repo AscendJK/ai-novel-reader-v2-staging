@@ -51,7 +51,7 @@ import { cloudPendingText, flushCloudPending } from "@/cloud/write";
 import { progressPullText, pullCloudProgress } from "@/cloud/progress";
 import { cellPullText, pullCloudCells } from "@/cloud/cell";
 import { pullCloudStacks, stackPullText } from "@/cloud/stack";
-import { flushUnsent, flushUnsentText, loadUnsent, unsentSummaryText, type UnsentEntry } from "@/cloud/unsent";
+import { UNSENT_CHANGED_EVENT, flushUnsent, flushUnsentText, loadUnsent, unsentSummaryText, type UnsentEntry } from "@/cloud/unsent";
 import { retreatCloudBook, retreatCloudBookText } from "@/cloud/reconcile";
 import { dropCloudPending, loadCloudPending, onCloudPendingChanged, type CloudPendingItem } from "@/cloud/pending";
 import { HashBackfill } from "@/components/settings/HashBackfill";
@@ -96,7 +96,7 @@ interface ServerNovel {
 }
 
 export function BookSelect() {
-  const { parseFile, isParsing, progress, warning: parseWarning } = useFileParser();
+  const { parseFile, isParsing, progress, error: parseError, warning: parseWarning } = useFileParser();
   const setCurrentNovel = useNovelStore((s) => s.setCurrentNovel);
   const readingPositions = useNovelStore((s) => s.readingPositions);
   const addNovel = useNovelStore((s) => s.addNovel);
@@ -176,6 +176,13 @@ export function BookSelect() {
       }
     })();
     return () => { alive = false; };
+  }, []);
+
+  // 待补推账在后台（面板卸载后的防抖推）变化时，书架上那行要当场跟着变，不必等重载
+  useEffect(() => {
+    const onChange = () => setCloudUnsent(loadUnsent());
+    window.addEventListener(UNSENT_CHANGED_EVENT, onChange);
+    return () => window.removeEventListener(UNSENT_CHANGED_EVENT, onChange);
   }, []);
 
   /**
@@ -627,7 +634,7 @@ export function BookSelect() {
       }
       const blob = await fetchCloudObject(cloudCfg, live.session, row.storage_path);
       // `skipCloud`：从云端下来的字节**不再往回传**——那是白上一次天，而且会把幂等问话变成每本都问
-      const novel = await parseFile(cloudFileFromDownload(row, blob), { encoding: txtEncoding, skipCloud: true });
+      const novel = await parseFile(cloudFileFromDownload(row, blob), { encoding: txtEncoding, skipCloud: true, expectedHash: row.content_hash });
       if (!novel) {
         // `parseFile` 没把书交回来有两种原因，判据只有一条：**现在**这本在不在书架上（不猜）。
         // 两种原因各自对应一句实话，**不许合成一句红字**（原来的写法把两件事并成"'没进书架'＋红字"，
@@ -639,7 +646,7 @@ export function BookSelect() {
           setCloudNotice(`本机已经有《${row.title}》这一本（按内容认出来的），这次没再下载`);
           return;
         }
-        setCloudError(`《${row.title}》没有加入书架：文件内容解析失败`);
+        setCloudError(`《${row.title}》没有加入书架：解析没通过（原因见上方红字）`);
         return;
       }
       // 云端那一行的哈希落到本机这一行上：不落，下一次就还是只能按名字认，上面第①道闸在这台机器上永远命中不了
@@ -702,11 +709,12 @@ export function BookSelect() {
       const still = outcomes.filter((o) => o.status === "queued").length;
       setCloudPending(await loadCloudPending());
       const unsent = await flushUnsent();
-      setCloudUnsent(loadUnsent());
+      const remaining = loadUnsent();
+      setCloudUnsent(remaining);
       const 原文那句 = done > 0
         ? `已重新上传 ${done} 本${still > 0 ? `，还有 ${still} 本没有成功，具体原因见下方列表` : ""}`
         : `这一跑一本都没补上（还挂着 ${still} 本），逐条原因在上面`;
-      setCloudNotice([flushUnsentText(unsent), 原文那句].filter(Boolean).join("；"));
+      setCloudNotice([flushUnsentText(unsent, remaining), 原文那句].filter(Boolean).join("；"));
     } finally {
       setCloudFlushing(false);
     }
@@ -930,9 +938,13 @@ export function BookSelect() {
           if (text) setNotice(text);
         } else {
           setCloudSignedIn(false);
+          // 确认框承诺过「云上那五样当场摘掉」；会话不可用时必须把没做到这件事说出来，
+          // 不能只 console（读者关掉控制台就永远不知道云上还留着）
+          setNotice("云上那一份这次没摘掉（这台没登录云端），已留在待办账上，下次同步这台会再说一遍");
           console.warn("[cloud] 退仓云上那半句没送达（会话不可用），已留在待办账:", live.kind);
         }
       } catch (err) {
+        setNotice("云上那一份这次没摘掉（这一发异常），已留在待办账上，下次同步这台会再说一遍");
         console.warn("[cloud] 退仓那一发异常（不影响本机删除）:", err);
       }
     } else if (cloudCfg?.enabled === true) {
@@ -1136,10 +1148,10 @@ export function BookSelect() {
         )}
 
         {/* Error */}
-        {error && (
+        {(error || parseError) && (
           <Card className="border-destructive">
             <CardContent className="py-4">
-              <p className="text-sm text-destructive">{error}</p>
+              <p className="text-sm text-destructive">{error || parseError}</p>
             </CardContent>
           </Card>
         )}

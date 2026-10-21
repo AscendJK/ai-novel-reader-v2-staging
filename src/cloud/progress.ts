@@ -25,7 +25,7 @@ import {
   CLOUD_PROGRESS_KIND,
   CLOUD_ERROR_TEXT,
   listCloudData,
-  upsertCloudData,
+  writeCloudCellIfNewer,
   CloudError,
   type CloudConfig,
   type CloudDataRow,
@@ -56,6 +56,7 @@ export type ProgressPushOutcome =
   | { status: "skipped"; why: ProgressSkipWhy }
   | { status: "pushed"; key: string }
   | { status: "unchanged"; key: string }
+  | { status: "stale"; key: string }
   | { status: "failed"; reason: CloudErrorKind };
 
 export interface ProgressPullSummary {
@@ -133,8 +134,6 @@ export function progressJsonOf(pos: ReadPosition): CloudProgressJson {
  * 红一律回 `failed` 并带着云端那一格——界面上不弹"传成功了"那种空话。
  */
 export async function pushNovelProgress(novelId: string, deps: ProgressDeps = {}): Promise<ProgressPushOutcome> {
-  const gate = await openGate(deps);
-  if (!gate.ok) return { status: "skipped", why: gate.why };
   const target = await readLocalTarget(novelId);
   if ("why" in target) return { status: "skipped", why: target.why };
   const deviceMs = target.pos.updatedAt ?? deps.now ?? Date.now();
@@ -146,20 +145,32 @@ export async function pushNovelProgress(novelId: string, deps: ProgressDeps = {}
     return { status: "unchanged", key: target.key };
   }
 
+  const gate = await openGate(deps);
+  if (!gate.ok) {
+    if (gate.why === "signed_out") {
+      // 云端只是"这会儿没登录"，不是"没有云"：这一格必须留账，登录后补
+      noteUnsent(CLOUD_PROGRESS_KIND, target.key, "signed_out");
+      return { status: "failed", reason: "not_signed_in" };
+    }
+    return { status: "skipped", why: "off" };
+  }
+
   try {
-    await upsertCloudData(gate.cfg, gate.session, {
+    const res = await writeCloudCellIfNewer(gate.cfg, gate.session, {
       kind: CLOUD_PROGRESS_KIND,
       key: target.key,
       json,
       // ②：只送设备那一把；`arrived_at` 压根不出现在这一发正文里
       updated_at: isoOf(deviceMs),
+      deleted: false,
     }, { cloudFetch: deps.cloudFetch });
+    // 无论赢没赢，这一份本机内容都不该反复重发：赢=云上已是它；输=云上有更新的，等下一次真实变更再试。
     lastSent.set(target.key, sig);
     clearUnsent(CLOUD_PROGRESS_KIND, target.key);
-    return { status: "pushed", key: target.key };
+    return res.won ? { status: "pushed", key: target.key } : { status: "stale", key: target.key };
   } catch (e) {
     // E4：这一格没上去要挂账，不然掉线期间改的那一次永远上不去、界面上一个字都不说
-    noteUnsent(CLOUD_PROGRESS_KIND, target.key);
+    noteUnsent(CLOUD_PROGRESS_KIND, target.key, e instanceof CloudError ? e.kind : "server");
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
 }
@@ -286,16 +297,18 @@ export async function pullCloudProgress(deps: ProgressDeps = {}, creds?: { cfg: 
         summary.unreachable += 1;
         continue;
       }
+      const effectiveMs = effectiveProgressTime(row, nowMs).ms;
       useNovelStore.getState().applyCloudPosition(meta.id, {
         chapterId,
         chapterIndex: json.chapterIndex,
         scrollTop: json.scrollTop,
         chapterOffset: json.chapterOffset,
-        updatedAt: Date.parse(String(row.updated_at ?? "")) || nowMs,
+        updatedAt: effectiveMs,
       });
       summary.applied += 1;
-      // 幂等账要跟上：刚从云上拿下来的这一格本机就是最新，不该立刻再推回去
-      lastSent.set(row.key, sentSig(row.key, json, Date.parse(String(row.updated_at ?? "")) || nowMs));
+      // 幂等账要跟上：刚从云上拿下来的这一格本机就是最新，不该立刻再推回去。
+      // 用**有效时刻**（钟离谱时是 arrived）：写回 raw 设备戳会让下一发把 2099 推上云。
+      lastSent.set(row.key, sentSig(row.key, json, effectiveMs));
     }
     // store 里那份是拿之前的快照，合并完让界面重读一遍
     useNovelStore.getState().reloadReadingPositions();
@@ -350,6 +363,8 @@ export function progressPushText(title: string, o: ProgressPushOutcome): string 
       return `《${title}》已重新识别完成，阅读进度已同步到云端`;
     case "unchanged":
       return `《${title}》已重新识别完成（云端已经是最新的）`;
+    case "stale":
+      return `《${title}》已重新识别完成，但云端有一份更新的进度，这台没有覆盖它`;
     case "skipped":
       if (o.why === "off") return `《${title}》已重新识别完成，但云端书库开关是关的，进度没有同步`;
       if (o.why === "signed_out") return `《${title}》已重新识别完成，但云端还没登录，进度没有同步`;

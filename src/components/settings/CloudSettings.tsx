@@ -27,6 +27,7 @@ import {
   signInCloud,
 } from "@/cloud/auth";
 import { CLOUD_ERROR_TEXT, probeCloud, type CloudConfig, type CloudErrorKind, type CloudProbe } from "@/cloud/client";
+import { reconcileCloudAfterSignIn } from "@/cloud/after-signin";
 
 type Phase = "loading" | "off" | "on-signed-out" | "on-signed-in";
 
@@ -153,6 +154,8 @@ export function CloudSettings() {
         return;
       }
       await saveCloudSession(res.session);
+      // 登录前掉线期间改的那几格：先拉后补（没有待补账时这一句零公网）
+      await reconcileCloudAfterSignIn().catch((e) => console.warn("[cloud] 登录后补账异常（不影响登录）:", e));
       setPassword("");
       await refresh();
     } finally {

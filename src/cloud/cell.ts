@@ -34,7 +34,7 @@ import {
   CLOUD_SUMMARIES_KIND,
   CloudError,
   listCloudData,
-  upsertCloudData,
+  mergeCloudCell,
   type CloudConfig,
   type CloudDataRow,
   type CloudErrorKind,
@@ -220,21 +220,6 @@ function toItem(rec: Record<string, unknown>, idx: Map<string, number>): CellIte
   return out;
 }
 
-/**
- * 写前合并：本机这一叠与云上当前那一格按条目 id 做 LWW。
- * 两设备各自读改写不同条目时，整叠后写不会再吞掉对面刚加的条目；
- * 同一条冲突仍按 updatedAt 定胜负（同戳保留云上那条，与 pull 的 `remoteMs <= local` 同向）。
- */
-function mergeCellItems(local: CellItem[], remote: CellItem[]): CellItem[] {
-  const merged = new Map<string, CellItem>();
-  for (const r of remote) merged.set(r.id, r);
-  for (const l of local) {
-    const r = merged.get(l.id);
-    if (!r || (l.updatedAt || 0) > (r.updatedAt || 0)) merged.set(l.id, l);
-  }
-  return [...merged.values()].sort((a, b) => a.updatedAt - b.updatedAt || a.id.localeCompare(b.id));
-}
-
 /** 整叠的指纹：内容没变就不发第二发。排序后再拼，别让"数组顺序变了"冒充"内容变了" */
 function stackSig(items: CellItem[]): string {
   return items
@@ -258,8 +243,6 @@ async function readStack(novelId: string, kind: CloudCellKind): Promise<Record<s
  * 行上那把设备戳取**叠里最新的一条**，不取"现在"（文件头第 3 条）。
  */
 export async function pushNovelCell(novelId: string, kind: CloudCellKind, deps: CellDeps = {}): Promise<CellPushOutcome> {
-  const gate = await openGate(deps);
-  if (!gate.ok) return { status: "skipped", why: gate.why };
   const record = await getUserDB().novels.get(novelId);
   const key = record?.contentHash;
   if (!key) return { status: "skipped", why: "no_hash" };
@@ -269,7 +252,7 @@ export async function pushNovelCell(novelId: string, kind: CloudCellKind, deps: 
     rows = await readStack(novelId, kind);
   } catch (e) {
     // 这一叠没送出去（读本机那一步就断了）⇒ 同"写被拒"一样要挂账（E4）
-    noteUnsent(kind, key);
+    noteUnsent(kind, key, e instanceof CloudError ? e.kind : "server");
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
   // 空叠不占云上那一格：这一本在这一类上压根没写过东西（有墓碑就不算空，见文件头第 2 条）
@@ -277,52 +260,56 @@ export async function pushNovelCell(novelId: string, kind: CloudCellKind, deps: 
 
   const idx = await indexOfChapter(novelId);
   const localItems = rows.map((r) => toItem(r, idx));
-  /**
-   * 写前读一次云上当前那一格再合并。旧实现直接整叠后写：B 没拉过就推时，
-   * A 刚写进云的那条会被整格覆盖掉（C7 的保护性判据原先把这件事当"口径的价格"钉着）。
-   * 读失败就**不写**——盲写会覆盖对面，宁可挂账等下一趟；这一格本身有 8 秒防抖，不会白刷。
-   */
-  let items = localItems;
-  try {
-    const cloudRows = await listCloudData(gate.cfg, gate.session, kind, {
-      cloudFetch: deps.cloudFetch,
-      includeDeleted: true,
-    });
-    const current = cloudRows.find((r) => r.key === key);
-    if (current) {
-      const parsed = itemsOf(current);
-      if (!parsed) {
-        // 形状不认识：不知道云上那叠是什么，整叠写回去就是赌博
-        noteUnsent(kind, key);
-        return { status: "failed", reason: "server" };
-      }
-      items = mergeCellItems(localItems, parsed.items);
-    }
-  } catch (e) {
-    noteUnsent(kind, key);
-    return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
-  }
-  const deviceMs = items.reduce((m, i) => Math.max(m, i.updatedAt), 0) || deps.now || Date.now();
-  const sig = stackSig(items);
-  // `unchanged` 也算"云上已经是这一叠"（`lastSent` 只在成功那一发或取回之后才写）⇒ 账要销掉
-  if (lastSent.get(`${kind}|${key}`) === sig) {
+  const localSig = stackSig(localItems);
+  // 本机这一叠没变就不发第二发。`lastSent` 记的是**本机这一叠**（不是服务端合并后的整叠）：
+  // 云上额外条目由 §5b 的服务端合并负责，不需要本机为了“记住对面”而多发一发。
+  if (lastSent.get(`${kind}|${key}`) === localSig) {
     clearUnsent(kind, key);
-    return { status: "unchanged", key, count: items.length };
+    return { status: "unchanged", key, count: localItems.length };
   }
 
-  const json: CellJson = { v: 1, items };
-  try {
-    await upsertCloudData(gate.cfg, gate.session, { kind, key, json, updated_at: isoOf(deviceMs) }, { cloudFetch: deps.cloudFetch });
-    lastSent.set(`${kind}|${key}`, sig);
-    clearUnsent(kind, key);
-    // 水位往前推一格：这一刻起，云端那一格里已经有了这一叠（含墓碑），GC 才可以物理抹掉更老的墓碑
-    markCellSynced(kind, novelId, deviceMs);
-    return { status: "pushed", key, count: items.length };
-  } catch (e) {
-    // E4：这一叠没上去要挂账（掉线期间改的笔记／摘要，不然永远上不去、界面上一个字都不说）
-    noteUnsent(kind, key);
-    return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
+  const gate = await openGate(deps);
+  if (!gate.ok) {
+    if (gate.why === "signed_out") {
+      noteUnsent(kind, key, "signed_out");
+      return { status: "failed", reason: "not_signed_in" };
+    }
+    return { status: "skipped", why: "off" };
   }
+
+  /**
+   * 整叠交给云端的原子合并 RPC（建库脚本 §5b）。**B 口径**：函数不存在就失败挂账，
+   * 不退回读-合并-写——那条退路会把丢条目的窗口悄悄留下。服务端返回的是合并后的整叠
+   * （可能含对面刚写的条目），水位与回执条数按它算。
+   */
+  const localDeviceMs = localItems.reduce((m, i) => Math.max(m, i.updatedAt), 0) || deps.now || Date.now();
+  let items: CellItem[];
+  try {
+    const merged = await mergeCloudCell(
+      gate.cfg,
+      gate.session,
+      { kind, key, json: { v: 1, items: localItems } satisfies CellJson, updated_at: isoOf(localDeviceMs) },
+      { cloudFetch: deps.cloudFetch },
+    );
+    const parsed = cellJsonOf(merged);
+    if (!parsed) {
+      noteUnsent(kind, key, "server");
+      return { status: "failed", reason: "server" };
+    }
+    items = parsed.items;
+  } catch (e) {
+    // E4：这一叠没上去要挂账；`rpc_missing` 也走这里，账上带原因，界面才能说“先升级云端”而不是“等网络”
+    const reason = e instanceof CloudError ? e.kind : "server";
+    noteUnsent(kind, key, reason);
+    return { status: "failed", reason };
+  }
+
+  const deviceMs = items.reduce((m, i) => Math.max(m, i.updatedAt), 0) || localDeviceMs;
+  lastSent.set(`${kind}|${key}`, localSig);
+  clearUnsent(kind, key);
+  // 水位往前推一格：这一刻起，云端那一格里已经有了这一叠（含墓碑），GC 才可以物理抹掉更老的墓碑
+  markCellSynced(kind, novelId, deviceMs);
+  return { status: "pushed", key, count: items.length };
 }
 
 /** 挂点用的防抖：同一本同一类连着改只出去一发。账按 `kind|novelId` 记，所以笔记与摘要互不顶掉 */
@@ -397,11 +384,15 @@ function itemOf(raw: unknown): CellItem | null {
  * `v` 那一道照 `stack.ts` 的 `stackOf` 办（同一族两只手必须同口径，原先这里只写在文件头上、
  * 代码里压根没判）：不是 `1` 就当"这格不是我们写的"。这一层写的每一格都带 `v: 1`（`pushNovelCell`）。
  */
-function itemsOf(row: CloudDataRow): { items: CellItem[] } | null {
-  const raw = row.json as { v?: unknown; items?: unknown } | null;
-  if (!raw || typeof raw !== "object" || raw.v !== 1 || !Array.isArray(raw.items)) return null;
-  const items = raw.items.map(itemOf).filter((i): i is CellItem => i !== null);
+function cellJsonOf(raw: unknown): { items: CellItem[] } | null {
+  const rec = raw as { v?: unknown; items?: unknown } | null;
+  if (!rec || typeof rec !== "object" || rec.v !== 1 || !Array.isArray(rec.items)) return null;
+  const items = rec.items.map(itemOf).filter((i): i is CellItem => i !== null);
   return { items };
+}
+
+function itemsOf(row: CloudDataRow): { items: CellItem[] } | null {
+  return cellJsonOf(row.json);
 }
 
 /**

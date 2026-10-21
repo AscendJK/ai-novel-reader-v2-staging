@@ -127,7 +127,8 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
 
   const handleChapterChange = useCallback((chapterId: string) => {
     if (chapterId !== selectedChapterRef.current) {
-      setSelectedChapter(chapterId);
+      // IO 检测不是用户意图：它允许被 3 秒内的显式跳章目标挡住
+      setSelectedChapter(chapterId, undefined, false);
     }
   }, [setSelectedChapter]);
 
@@ -184,16 +185,30 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
   // 缓存当前章节元素，避免每次滚动都遍历所有章节
   const cachedChapterElRef = useRef<HTMLElement | null>(null);
   // 最后一次测量到的位置，连同"它是哪本书的"（切书时给上一本收尾用，见 R-77）
-  const capturedPosRef = useRef<{ novelId: string; scrollTop: number; chapterOffset: number } | null>(null);
+  const capturedPosRef = useRef<{ novelId: string; scrollTop: number; chapterOffset: number; chapterId?: string; chapterIndex?: number } | null>(null);
   const novelIdRef = useRef<string | undefined>(currentNovel?.id);
   useEffect(() => { novelIdRef.current = currentNovel?.id; }, [currentNovel?.id]);
 
   // 计算当前章节内偏移量（相对于章节元素顶部的像素偏移）
-  const calcChapterOffset = useCallback((): { scrollTop: number; chapterOffset: number } | null => {
+  const calcChapterOffset = useCallback((): { scrollTop: number; chapterOffset: number; chapterId?: string; chapterIndex?: number } | null => {
     const container = scrollContainerRef.current;
     if (!container) return null;
     const scrollTop = container.scrollTop;
     const containerRect = container.getBoundingClientRect();
+    const chapterIndexOf = (id: string | undefined) =>
+      id ? currentNovel?.chapters.findIndex((c) => c.id === id) ?? -1 : -1;
+
+    // 用户刚点过目录：跳章落点还没纠正完时，进度要记用户点的那一章（偏移 0），
+    // 不能拿此刻还在旧位置的 scrollTop 测出来的“当前章”把目标覆盖回去。
+    // 检测（非显式）一旦报来另一章，store 会清掉这枚标记，后续就按实测章走。
+    const explicit = useNovelStore.getState().explicitSelection;
+    const explicitFresh = !!explicit && Date.now() - explicit.at < 3000;
+    const settle = (measuredId: string | undefined, measuredOffset: number) => {
+      if (explicitFresh && explicit && explicit.chapterId !== measuredId) {
+        return { scrollTop, chapterOffset: 0, chapterId: explicit.chapterId, chapterIndex: chapterIndexOf(explicit.chapterId) };
+      }
+      return { scrollTop, chapterOffset: measuredOffset, chapterId: measuredId, chapterIndex: chapterIndexOf(measuredId) };
+    };
 
     // 先检查缓存的章节元素是否仍然在当前滚动位置
     const cached = cachedChapterElRef.current;
@@ -202,13 +217,14 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
       const cachedTop = cachedRect.top - containerRect.top + scrollTop;
       const cachedBottom = cachedTop + cachedRect.height;
       if (scrollTop >= cachedTop && scrollTop < cachedBottom) {
-        return { scrollTop, chapterOffset: scrollTop - cachedTop };
+        return settle(cached.getAttribute("data-chapter-id") || undefined, scrollTop - cachedTop);
       }
     }
 
     // 缓存未命中，遍历查找
     const sections = container.querySelectorAll(".chapter-section[data-chapter-id]");
     let chapterOffset = 0;
+    let chapterId: string | undefined;
     for (const section of sections) {
       const el = section as HTMLElement;
       const elRect = el.getBoundingClientRect();
@@ -217,11 +233,13 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
       if (relativeBottom > scrollTop) {
         chapterOffset = scrollTop - relativeTop;
         cachedChapterElRef.current = el;
+        chapterId = el.getAttribute("data-chapter-id") || undefined;
         break;
       }
     }
-    return { scrollTop, chapterOffset };
-  }, [scrollContainerRef]);
+    if (!chapterId) chapterId = selectedChapterRef.current ?? undefined;
+    return settle(chapterId, chapterOffset);
+  }, [scrollContainerRef, currentNovel?.chapters]);
 
   const savePositionNow = useCallback(() => {
     const pos = calcChapterOffset();
@@ -229,7 +247,7 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
     // 记下这份测量属于哪本书：切书后的 effect 里容器已是新书的 DOM，届时只能靠
     // 这个标记判断该不该把值落给上一本（R-77）
     if (novelIdRef.current) capturedPosRef.current = { novelId: novelIdRef.current, ...pos };
-    saveScrollTopRef.current(pos.scrollTop, pos.chapterOffset);
+    saveScrollTopRef.current(pos.scrollTop, pos.chapterOffset, pos.chapterId, pos.chapterIndex);
   }, [calcChapterOffset]);
 
   // 退出或切换小说时立即保存滚动位置
@@ -388,7 +406,7 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
     const targetChapter = chapters.find((c) => c.id === chapterId);
     if (targetChapter && targetChapter.content) {
       startTransition(() => {
-        setSelectedChapter(chapterId);
+        setSelectedChapter(chapterId, undefined, true);
         setCurrentPage(0);
       });
     } else {
@@ -400,7 +418,7 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
           const loaded = await loadChapters(currentNovel.id, start, 21);
           addChapters(loaded);
           startTransition(() => {
-            setSelectedChapter(chapterId);
+            setSelectedChapter(chapterId, undefined, true);
             setCurrentPage(0);
           });
         } catch (err) {

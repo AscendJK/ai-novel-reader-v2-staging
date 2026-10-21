@@ -212,8 +212,11 @@ function splitBySentence(text: string, maxLength: number): string[] {
     }
   }
 
-  if (current.trim().length >= 5) {
-    parts.push(current.trim());
+  if (current.trim().length > 0) {
+    const tail = current.trim();
+    // 短尾句不单开一片，但**不能丢掉**（旧写法 `<5` 直接不 push＝那句永不朗读、段落索引少一格）：并进上一片
+    if (tail.length >= 5 || parts.length === 0) parts.push(tail);
+    else parts[parts.length - 1] += tail;
   }
 
   return parts;

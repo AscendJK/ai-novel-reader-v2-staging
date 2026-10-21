@@ -48,7 +48,7 @@ export const ChapterNav = memo(function ChapterNav({ scrollControlRef, immersive
 
     if (chapter && chapter.content) {
       // 已加载：使用 scrollToChapter（抑制 IO 干扰）
-      setSelectedChapter(chapterId);
+      setSelectedChapter(chapterId, undefined, true);
       // 抽屉那份导航必须在"选定了"这一刻让开：390px 上它宽 min(280px,80vw)，
       // 不关掉就永远压着正文的 72%，用户还得再摸一次遮罩
       onPicked?.();
@@ -69,7 +69,7 @@ export const ChapterNav = memo(function ChapterNav({ scrollControlRef, immersive
         // 先抑制 IO，再加载章节和滚动
         const release = scrollControlRef?.current?.suppressIO(chapterId);
         addChapters(loaded);
-        setSelectedChapter(chapterId);
+        setSelectedChapter(chapterId, undefined, true);
         onPicked?.();
         if (scrollControlRef?.current) {
           scrollControlRef.current.scrollToChapter(chapterId);

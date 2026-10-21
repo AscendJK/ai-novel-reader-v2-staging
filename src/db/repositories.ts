@@ -533,7 +533,8 @@ export async function deleteNotesByChapter(novelId: string, chapterId: string): 
 
 import type { MapData } from "@/agents/types";
 
-export async function saveMap(novelId: string, data: MapData): Promise<void> {
+/** 写那一格。返回成败：生成结果落不进本机时，调用方不许把"屏上有"当"存住了" */
+export async function saveMap(novelId: string, data: MapData): Promise<boolean> {
   try {
     const db = getUserDB();
     const now = Date.now();
@@ -545,8 +546,10 @@ export async function saveMap(novelId: string, data: MapData): Promise<void> {
       createdAt: existing?.createdAt || now,
       updatedAt: now,
     });
+    return true;
   } catch (e) {
     console.error("saveMap failed:", e);
+    return false;
   }
 }
 
@@ -594,21 +597,25 @@ export async function loadMap(novelId: string): Promise<{ data: MapData | null; 
   }
 }
 
-export async function deleteMap(novelId: string): Promise<void> {
+/** 软删那一格。返回成败：吞掉异常会让调用方把"没删掉"报成"删掉了"（同 `deleteNovel` 那一刀） */
+export async function deleteMap(novelId: string): Promise<boolean> {
   try {
     const db = getUserDB();
     const record = await db.maps.get(novelId);
     if (record) {
       await db.maps.put({ ...record, deleted: Date.now(), updatedAt: Date.now() });
     }
+    return true;
   } catch (e) {
     console.error("deleteMap failed:", e);
+    return false; // 那一行还在 ⇒ 调用方不许收掉它，也不许推云
   }
 }
 
 // ── Graphs (character graph, per-user) ──
 
-export async function saveGraph(novelId: string, data: GraphData): Promise<void> {
+/** 写那一格。返回成败，理由同 `saveMap` */
+export async function saveGraph(novelId: string, data: GraphData): Promise<boolean> {
   try {
     const db = getUserDB();
     const now = Date.now();
@@ -620,8 +627,10 @@ export async function saveGraph(novelId: string, data: GraphData): Promise<void>
       createdAt: existing?.createdAt || now,
       updatedAt: now,
     });
+    return true;
   } catch (e) {
     console.error("saveGraph failed:", e);
+    return false;
   }
 }
 
@@ -640,15 +649,18 @@ export async function loadGraph(novelId: string): Promise<{ data: GraphData | nu
   }
 }
 
-export async function deleteGraph(novelId: string): Promise<void> {
+/** 软删那一格。返回成败，理由同 `deleteMap` */
+export async function deleteGraph(novelId: string): Promise<boolean> {
   try {
     const db = getUserDB();
     const record = await db.graphs.get(novelId);
     if (record) {
       await db.graphs.put({ ...record, deleted: Date.now(), updatedAt: Date.now() });
     }
+    return true;
   } catch (e) {
     console.error("deleteGraph failed:", e);
+    return false;
   }
 }
 

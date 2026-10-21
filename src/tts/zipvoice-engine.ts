@@ -137,11 +137,14 @@ async function createWorker(index: number): Promise<Worker> {
     };
     const msg = e.message || e.error?.message || `Worker 加载失败 (${e.filename || "?"}:${e.lineno || "?"})`;
     console.error(`[TTS Worker #${index}] error:`, msg, detail);
-    modelLoaded = false;
     // 崩溃槽位失效：busy 释放 + 元素置 undefined，dispatchTask 会跳过它
     //（后续任务派发给其他正常 worker；重建由下方 scheduleRebuild 统一节流处理）
     if (index >= 0 && index < workerBusy.length) workerBusy[index] = false;
     if (index >= 0 && index < ttsWorkers.length) ttsWorkers[index] = undefined as unknown as Worker;
+    // **只有整池都空了才算"模型未加载"**：一个 worker 崩了、其余还活着时，
+    // 把全局旗标写成 false 会让 generateAudio 直接抛"未加载"，明明有可用 worker 也不派任务
+    //（实测：两 worker 池崩一个，TTS 从此整条路死到刷新页面）。
+    if (ttsWorkers.filter(Boolean).length === 0) modelLoaded = false;
     // 回收 blob URL，防止对象泄漏
     const url = workerBlobUrls.get(index);
     if (url) { try { URL.revokeObjectURL(url); } catch { /* 忽略 */ } workerBlobUrls.delete(index); }

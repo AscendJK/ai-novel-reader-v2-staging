@@ -28,7 +28,7 @@ import {
   CLOUD_MAPS_KIND,
   CloudError,
   listCloudData,
-  upsertCloudData,
+  writeCloudCellIfNewer,
   type CloudConfig,
   type CloudDataRow,
   type CloudErrorKind,
@@ -52,6 +52,7 @@ export function stackRestoreText(kind: CloudStackKind, o: StackRestoreOutcome): 
   if (o.status === "nothing") return `没有可换回的${what}了（可能刚刚又被另一台改过）`;
   const p = o.pushed;
   if (p.status === "pushed" || p.status === "unchanged") return "";
+  if (p.status === "stale") return `${what}已经换回本机这一份，但云上有一份更新的，没有覆盖它`;
   if (p.status === "failed") return `${what}已经换回本机这一份，但云上那一格没换回来：${CLOUD_ERROR_TEXT[p.reason] ?? "云端回了一个没认出来的错"}`;
   if (p.why === "off") return `${what}已经换回本机这一份，但云端开关是关的，对面那一格还是另一台那份`;
   if (p.why === "signed_out") return `${what}已经换回本机这一份，但云端还没登录，对面那一格还是另一台那份`;
@@ -76,6 +77,7 @@ export type StackPushOutcome =
   | { status: "skipped"; why: StackSkipWhy }
   | { status: "pushed"; key: string; deleted: boolean }
   | { status: "unchanged"; key: string }
+  | { status: "stale"; key: string }
   | { status: "failed"; reason: CloudErrorKind };
 
 export interface StackPullSummary {
@@ -142,8 +144,6 @@ function stackSig(row: StackRow): string {
 }
 
 export async function pushNovelStack(novelId: string, kind: CloudStackKind, deps: StackDeps = {}): Promise<StackPushOutcome> {
-  const gate = await openGate(deps);
-  if (!gate.ok) return { status: "skipped", why: gate.why };
   const record = await getUserDB().novels.get(novelId);
   const key = record?.contentHash;
   if (!key) return { status: "skipped", why: "no_hash" };
@@ -153,7 +153,7 @@ export async function pushNovelStack(novelId: string, kind: CloudStackKind, deps
     row = (await stackTable(kind).get(novelId)) as StackRow | undefined;
   } catch (e) {
     // 这一叠没送出去（读本机那一步就断了）⇒ 同"写被拒"一样要挂账（E4）
-    noteUnsent(kind, key);
+    noteUnsent(kind, key, e instanceof CloudError ? e.kind : "server");
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
   // 这台从没生成过那一叠（连墓碑都没有）⇒ 云上那一格不该被"没有"这两个字抹掉
@@ -166,24 +166,35 @@ export async function pushNovelStack(novelId: string, kind: CloudStackKind, deps
     return { status: "unchanged", key };
   }
 
+  const gate = await openGate(deps);
+  if (!gate.ok) {
+    if (gate.why === "signed_out") {
+      noteUnsent(kind, key, "signed_out");
+      return { status: "failed", reason: "not_signed_in" };
+    }
+    return { status: "skipped", why: "off" };
+  }
+
   const json: StackJson = { v: 1, data: row.data, updatedAt: row.updatedAt };
   if (typeof row.deleted === "number") json.deleted = row.deleted;
   const tombstone = typeof row.deleted === "number";
   try {
-    await upsertCloudData(
+    const res = await writeCloudCellIfNewer(
       gate.cfg,
       gate.session,
-      { kind, key, json, updated_at: isoOf(row.updatedAt), ...(tombstone ? { deleted: true } : {}) },
+      { kind, key, json, updated_at: isoOf(row.updatedAt), deleted: tombstone },
       { cloudFetch: deps.cloudFetch },
     );
+    // 本机这一叠已处理（赢=云上已是它；输=云上有更新的一份，等下一次真实变更再试）
     lastSent.set(`${kind}|${key}`, sig);
     clearUnsent(kind, key);
+    if (!res.won) return { status: "stale", key };
     // 水位往前推一格：这一刻起云端那一格已经有了这一叠（含它自己的墓碑），GC 才可以物理抹更老的墓碑
     markCellSynced(kind, novelId, row.updatedAt);
     return { status: "pushed", key, deleted: tombstone };
   } catch (e) {
     // E4：这一叠没上去要挂账（掉线期间改的地图／图谱，不然永远上不去、界面上一个字都不说）
-    noteUnsent(kind, key);
+    noteUnsent(kind, key, e instanceof CloudError ? e.kind : "server");
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
 }
@@ -345,7 +356,11 @@ export async function restoreSupersededStack(novelId: string, kind: CloudStackKi
   const row = (await table.get(novelId)) as StackRow | undefined;
   const back = row?.superseded;
   if (!row || !back || !back.data || typeof back.data !== "object") return { status: "nothing" };
-  const nowMs = deps.now ?? Date.now();
+  const wall = deps.now ?? Date.now();
+  // 本机这一行的时刻可能来自云上（对面钟快一分钟也合法）。只刷成“现在”仍会输给 CAS，
+  // 症状是按钮点了、本机换了、云上没换——所以至少要比正在被换下的这一行新。
+  const current = Number(row.updatedAt);
+  const nowMs = Number.isFinite(current) ? Math.max(wall, current + 1) : wall;
   const rec: Record<string, unknown> = {
     ...row,
     data: back.data,

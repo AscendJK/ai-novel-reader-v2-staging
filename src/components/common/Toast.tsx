@@ -38,10 +38,14 @@ export function ToastContainer() {
     };
   }, []);
 
-  if (toasts.length === 0) return null;
-
   return (
-    <div className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-sm">
+    // 这一整块**不许**在没通知时 `return null`：`aria-live` 只对"容器已经在那儿、里面内容后来变了"生效，
+    // 读屏设备在插入的那一刻找不到区域，就等于那句告警从来没说过（批次一 A4 那三句"没删掉"正靠它）。
+    <div
+      className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-sm"
+      role="status"
+      aria-live="polite"
+    >
       {toasts.map((t) => (
         <div
           key={t.id}
