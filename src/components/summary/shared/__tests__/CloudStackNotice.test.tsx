@@ -23,7 +23,13 @@ import { CloudStackNotice } from "../CloudStackNotice";
 /** 与 `stack.ts` 那只出口同形（这里只让替身认得"成／没成"，不必把 `CloudErrorKind` 整套搬进来） */
 type RestoreOut =
   | { status: "nothing" }
-  | { status: "restored"; pushed: { status: "pushed" | "unchanged"; key: string } | { status: "failed"; reason: string } | { status: "skipped"; why: string } };
+  | {
+      status: "restored";
+      pushed:
+        | { status: "pushed" | "unchanged" | "stale"; key: string }
+        | { status: "failed"; reason: string }
+        | { status: "skipped"; why: string };
+    };
 
 const h = vi.hoisted(() => ({
   maps: {} as Record<string, unknown>,
@@ -148,15 +154,29 @@ describe("CloudStackNotice｜那颗「换回那一份」真的要动手", () => 
   });
 
   it("换回那一发没成（云端回错）＝不许静默：本机这行换了而云上那格还是对面那份，界面要说准是哪一半成了", async () => {
+    const onRestored = vi.fn();
     h.restore.mockResolvedValueOnce({ status: "restored", pushed: { status: "failed", reason: "offline" } });
-    await act(async () => { render(<CloudStackNotice novelId="N1" kind="maps" />); });
+    await act(async () => { render(<CloudStackNotice novelId="N1" kind="maps" onRestored={onRestored} />); });
     const btn = screen.getByRole("button", { name: "换回之前的地图" }) as HTMLButtonElement;
     await act(async () => { fireEvent.click(btn); });
     const note = await screen.findByTestId("cloud-stack-restore-note");
     expect(note.textContent).toContain("地图没换回来");
+    // 本机那一行已经换回来了 ⇒ 画的那一叠也得跟着换；只说云上那半没成，不许让读者对着旧图猜
+    expect(onRestored).toHaveBeenCalledTimes(1);
     // 那句"被换掉了"要还在场：换回没成＝这一记还没落地，把提示一起收掉＝读者以为已经好了
     expect(screen.getByTestId("cloud-stack-notice").textContent).toContain("被另一台那份换掉了");
     await waitFor(() => expect(btn.disabled).toBe(false));
+  });
+
+  it("换回被云端判成迟到旧写（CAS stale）＝同样要重画，那句话要说「云上有一份更新的」", async () => {
+    const onRestored = vi.fn();
+    h.restore.mockResolvedValueOnce({ status: "restored", pushed: { status: "stale", key: "hash-A" } });
+    await act(async () => { render(<CloudStackNotice novelId="N1" kind="maps" onRestored={onRestored} />); });
+    const btn = screen.getByRole("button", { name: "换回之前的地图" }) as HTMLButtonElement;
+    await act(async () => { fireEvent.click(btn); });
+    expect(onRestored, "本机那行换了就得重画，不能因为云上没收下就不动").toHaveBeenCalledTimes(1);
+    const note = await screen.findByTestId("cloud-stack-restore-note");
+    expect(note.textContent).toContain("地图没换回来");
   });
 
   it("按下去抛了（本机库读不出）＝按钮活回来，错误不吞也不甩给云端", async () => {

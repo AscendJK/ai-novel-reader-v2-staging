@@ -70,6 +70,16 @@ describe("prepareTextForTTS", () => {
     expect(result[0].text).toBe(longSentence);
   });
 
+  it("尾句短于 5 字不许丢：并进上一片，拼回仍与原文一致", () => {
+    // 上一片已满（49 字 ≤ 上限 50），剩「走。」2 字：旧写法在 splitBySentence 末尾把 <5 字的残余直接丢掉
+    // ⇒ 那句不朗读、paragraphIndices 少一格，而界面仍报"读完"。
+    const text = `${"一".repeat(48)}。走。`;
+    const result = prepareTextForTTS(text, 50);
+    const joined = result.map((c) => c.text).join("");
+    expect(joined, `尾句被吞掉：拼回少了 ${text.length - joined.length} 字`).toBe(text);
+    expect(result.some((c) => c.text.includes("走。")), "尾句没进任何一片").toBe(true);
+  });
+
   it("句子完整性：无句号的长段落按逗号切分，逗号片段不拆", () => {
     // 无句号段落（逗号分隔），chunk 上限 25 → 逗号片段聚合，不拆半句
     const text = "他站在那里，静静地看着熟睡中的女儿，心里涌起一阵说不清的温柔与愧疚，眼泪悄悄滑落";

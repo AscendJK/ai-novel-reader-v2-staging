@@ -665,8 +665,8 @@ describe("阅读进度落盘", () => {
       vi.advanceTimersByTime(60);
     });
     expect(scrollRequests.length, "回前台要重发一次回位请求").toBeGreaterThan(0);
-    // 第二章盒顶在 2000、章内偏移 200 → 该请求落到 1800
-    expect(scrollRequests[0].top).toBe(1800);
+    // 第二章盒顶在 2000、章内偏移 200 → 该请求落到 2200（章顶在容器上方 200px）
+    expect(scrollRequests[0].top).toBe(2200);
   });
 
   it("切书：上一本用「上次量自它」的那份收尾；攒着没落的那一发不许写到新书头上", async () => {

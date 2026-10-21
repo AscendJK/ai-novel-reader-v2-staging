@@ -115,14 +115,39 @@ describe("进门前的三道守卫", () => {
     expect(addNovel).toHaveBeenCalledTimes(1);
   });
 
-  it(".pdf 要说清支持什么，而不是默默按 TXT 解", async () => {
-    const { result } = renderHook(() => useFileParser());
+  it(".pdf 要说清支持什么，而不是默默按 TXT 解", async () => {    const { result } = renderHook(() => useFileParser());
     await act(async () => {
       await result.current.parseFile(fileOf("说明.pdf", MB));
     });
     expect(result.current.error).toContain("当前支持 .txt 和 .epub 格式");
     expect(parseTxt).not.toHaveBeenCalled();
     expect(parseEpub).not.toHaveBeenCalled();
+  });
+});
+
+describe("云端取回的指纹闸", () => {
+  it("目录行说 a、字节其实是 b ⇒ 入库前中止，不写书架", async () => {
+    hashImpl.mockResolvedValue("b".repeat(64));
+    const { result } = renderHook(() => useFileParser());
+    let returned: unknown;
+    await act(async () => {
+      returned = await result.current.parseFile(fileOf("云端.txt", MB), { expectedHash: "a".repeat(64) });
+    });
+    expect(returned).toBeNull();
+    expect(result.current.error).toContain("指纹不一致");
+    expect(result.current.error).toContain("没有入库");
+    expect(saveNovel, "对不上时一行都不许落").not.toHaveBeenCalled();
+    expect(addNovel).not.toHaveBeenCalled();
+  });
+
+  it("目录行与字节一致 ⇒ 照常入库（闸不是一刀切）", async () => {
+    hashImpl.mockResolvedValue("a".repeat(64));
+    const { result } = renderHook(() => useFileParser());
+    await act(async () => {
+      await result.current.parseFile(fileOf("云端.txt", MB), { expectedHash: "a".repeat(64) });
+    });
+    expect(result.current.error).toBeNull();
+    expect(addNovel).toHaveBeenCalledTimes(1);
   });
 });
 

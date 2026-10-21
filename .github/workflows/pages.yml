@@ -85,11 +85,27 @@ jobs:
 
       # 浏览器门：单测/探针都过了也不等于用户点得通。build 产物那一档也在这条里
       # （playwright.config 的三个 project：dev / build / admin）。
+      # 并发数不再写在这里：钉在 `e2e/playwright.config.ts` 的 `workers: 2`（2026-10-21），
+      # 三处（这一档、`release-backend.yml`、本机 `npm run e2e`）从此跑同一个并发，
+      # 不会出现"同一套代码在三个地方跑出三种结论"。GitHub 的 ubuntu-latest 是 4 核，
+      # 默认取一半＝本来就是这个数；被钉死之后换 runner 也不会漂。
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
       - name: E2E (dev + build + admin)
         run: npm run e2e
+
+      # 没有 trace 与截图的红当场没法定性（本机 2026-10-21 那次并发红就是靠单跑复现才敢判成时序），
+      # 所以失败时把报告留在 artifact 里；成功时不留，免得每次发版攒一堆没用的包。
+      - name: Upload browser report (只在失败时留证据)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-e2e-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

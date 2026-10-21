@@ -11,12 +11,16 @@
  * - 无论成败，finally 里把原字节写回；最后统一核 sha 与开跑前一致。
  *
  * 用法：node scripts/mutation-sample.mjs   （结果打印；不改仓库里的其他东西）
- * 退出码：0＝全部 KILLED；1＝有 SURVIVED/NOT_APPLIED（有判据守不住或刀没落）。
+ * 退出码：0＝全部 KILLED；1＝有 SURVIVED／NOT_APPLIED／INCONCLUSIVE。
+ * `INCONCLUSIVE`＝那一跑没跑出结构化结果（超时、起不来、一条用例都没匹配上），**不算杀掉**，
+ * 也不许在台账里被念成"KILLED"。
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { readVerdict } from "./lib/mutation-verdict.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const VITEST = path.join(root, "node_modules", "vitest", "vitest.mjs");
@@ -138,31 +142,28 @@ for (const m of MUTATIONS) {
     continue;
   }
   const before = sha(original);
-  let exitCode;
-  let tail;
+  const jsonFile = path.join(os.tmpdir(), `anr-mutation-${process.pid}-${Date.now()}.json`);
+  let verdict;
   try {
     fs.writeFileSync(abs, mutated, "utf8");
-    const r = spawnSync(process.execPath, [VITEST, "run", ...m.tests, "--reporter=dot"], {
+    const r = spawnSync(process.execPath, [VITEST, "run", "--reporter=json", `--outputFile=${jsonFile}`, ...m.tests], {
       cwd: root,
       encoding: "utf8",
       timeout: 600_000,
+      maxBuffer: 64 * 1024 * 1024,
       env: { ...process.env, CI: "1" },
     });
-    exitCode = r.status;
-    tail = `${r.stdout ?? ""}\n${r.stderr ?? ""}`.trim().split("\n").slice(-2).join(" / ");
+    verdict = readVerdict(r, jsonFile);
   } finally {
     fs.writeFileSync(abs, original);
+    fs.rmSync(jsonFile, { force: true });
   }
   const after = sha(fs.readFileSync(abs));
   if (before !== after) {
     results.push({ ...m, outcome: "RESTORE_FAILED", detail: "还原后 sha 不一致——立刻停止并人工核对" });
     break;
   }
-  results.push({
-    ...m,
-    outcome: exitCode === 0 ? "SURVIVED" : "KILLED",
-    detail: exitCode === 0 ? `测试全绿（判据没守住）${tail ? " / " + tail : ""}` : `测试红（exit=${exitCode}）`,
-  });
+  results.push({ ...m, ...verdict });
 }
 
 console.log("\n== 变异抽检结果 ==");

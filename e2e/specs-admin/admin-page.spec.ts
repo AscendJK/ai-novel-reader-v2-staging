@@ -48,6 +48,16 @@ test("AD2 切到「小说」：表头十列逐字，行数＝端点给的书数"
   await expect(rows(page).first()).toContainText("《萧十一郎》");
 });
 
+test("AD2b 小说元数据里的 HTML 只当字面量：不生成元素、不执行脚本", async ({ page }) => {
+  await tab(page, "小说").click();
+  await expect(rows(page)).toHaveCount(3);
+  // 两格都带 payload（chapterCount 直插、totalChars 经 fmtSize），任何一格漏转义都会在这里长出元素
+  await expect(page.locator('#content img[src="x"], #content img[src="y"]')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __adminXss?: number }).__adminXss)).toBeUndefined();
+  // 转义之后原文仍读得出来（不是把整格抹掉）
+  await expect(rows(page).nth(2)).toContainText('<img src=x onerror="window.__adminXss=1">');
+});
+
 test("AD9 小说那一页有一行只读盘点：共几本、其中几本没有指纹（第五轮块 4）", async ({ page }) => {
   await tab(page, "小说").click();
   // 现场是"一本带指纹、两本不带"（`serve-admin.mjs` 的 seed），所以这一句能分开"数对了"与"恒报 0"

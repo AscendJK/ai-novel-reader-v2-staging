@@ -43,9 +43,9 @@ vi.mock("@/db/repositories", () => ({
   loadNovel: vi.fn(async () => null),
   loadChapters: vi.fn(async (_id: string, start: number, count: number) => CHAPTERS.slice(start, start + count)),
   saveSummary: vi.fn(async () => undefined),
-  saveMap: vi.fn(async () => undefined),
-  saveGraph: vi.fn(async () => undefined),
-  deleteMap: vi.fn(async () => undefined),
+  saveMap: vi.fn(async () => true),
+  saveGraph: vi.fn(async () => true),
+  deleteMap: vi.fn(async () => true),
 }));
 
 /** 无窗口配置、模型名也不在预算表里 ⇒ 这一发的预算只可能来自发现缓存 */

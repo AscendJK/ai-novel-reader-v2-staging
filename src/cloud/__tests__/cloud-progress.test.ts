@@ -10,12 +10,15 @@
  * 3. **合并之后不许刷新设备戳**。刷新了会把云端刚拿下来的旧值当成本机最新，再推回去盖掉另一台的新值。
  */
 import "fake-indexeddb/auto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { sharedDB, getUserDB, setCurrentUser } from "@/db/database";
 import { saveNovel, setNovelContentHash } from "@/db/repositories";
 import { createFakeCloud } from "../fake-cloud";
 import { CLOUD_PROGRESS_KIND, type CloudConfig, type CloudSession } from "../client";
 import { saveCloudConfig, signInCloud, saveCloudSession } from "../auth";
+import { loadUnsent } from "../unsent";
 import { useNovelStore } from "@/stores/novel-store";
 import {
   CLOUD_CLOCK_ABSURD_MS,
@@ -36,7 +39,7 @@ let cfg: CloudConfig;
 let session: CloudSession;
 
 const cloudRows = () => fake.dataRows();
-const posts = () => fake.calls.filter((c) => c.method === "POST" && c.path.includes("/rest/v1/cloud_data"));
+const posts = () => fake.calls.filter((c) => c.method === "POST" && (c.path.includes("/rest/v1/cloud_data") || c.path.includes("/rest/v1/rpc/put_cloud_cell_if_newer")));
 
 /** 本机有一本：`contentHash` 由写腿那一格落进库（第 3 步） */
 async function seedNovel(novelId: string, title: string, chapterCount: number, contentHash?: string) {
@@ -93,14 +96,15 @@ describe("判据 P1｜两道闸：开关关着／没登录，一发都不许出�
     expect(posts()).toHaveLength(0);
   });
 
-  it("没会话＝零请求，落点说 skipped(signed_out)", async () => {
+  it("没会话＝零网络请求，但这一格要挂账（signed_out），登录后自动补", async () => {
     await seedNovel("N1", "一本", 5, "hash-A");
     localPos("N1", 2, NOW);
     const { clearCloudSession } = await import("../auth");
     await clearCloudSession();
     const outcome = await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl });
-    expect(outcome).toEqual({ status: "skipped", why: "signed_out" });
+    expect(outcome).toEqual({ status: "failed", reason: "not_signed_in" });
     expect(posts()).toHaveLength(0);
+    expect(loadUnsent()).toMatchObject([{ kind: CLOUD_PROGRESS_KIND, key: "hash-A", reason: "signed_out" }]);
   });
 
   it("这一本没算出指纹＝不发（拿本机 UUID 顶上去会把进度挂错地方）", async () => {
@@ -132,20 +136,67 @@ describe("判据 P2｜那一行长什么样：key 认指纹、json 只带索引�
     localPos("N1", 2, NOW);
     await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl, now: NOW });
     expect(fake.lastBody("POST")).not.toContain("arrived_at");
-    expect(fake.lastBody("POST")).toContain("updated_at");
+    expect(fake.lastBody("POST")).toContain("p_updated_at");
   });
 
   it("设备那一把按本机时刻送（不是拿发送那一刻现造）", async () => {
     await seedNovel("N1", "一本", 5, "hash-A");
     localPos("N1", 2, NOW - 5 * 60_000);
     await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl, now: NOW });
-    const body = JSON.parse(fake.lastBody("POST")) as { updated_at: string };
-    expect(Date.parse(body.updated_at)).toBe(NOW - 5 * 60_000);
+    const body = JSON.parse(fake.lastBody("POST")) as { p_updated_at: string };
+    expect(Date.parse(body.p_updated_at)).toBe(NOW - 5 * 60_000);
   });
 });
 
-describe("判据 P3｜幂等：位置没动就不许再发一发", () => {
-  it("同一本连推两次，第二发一个请求都不发（落点 unchanged）", async () => {
+describe("判据 P2b｜服务端 CAS：迟到旧写/平局/未来钟/缺函数", () => {
+  it("旧写晚到：云上留新章，旧章被判 stale，不覆盖", async () => {
+    await seedNovel("N1", "一本", 6, "hash-A");
+    localPos("N1", 2, NOW + 1000);
+    expect((await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl, now: NOW + 1000 })).status).toBe("pushed");
+    localPos("N1", 4, NOW + 3000);
+    expect((await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl, now: NOW + 3000 })).status).toBe("pushed");
+    localPos("N1", 1, NOW + 2000);
+    const late = await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl, now: NOW + 2000 });
+    expect(late.status, "旧写不许假装成功").toBe("stale");
+    const row = cloudRows().find((r) => r.kind === CLOUD_PROGRESS_KIND)!;
+    expect((row.json as { chapterIndex: number }).chapterIndex).toBe(4);
+    expect(Date.parse(row.updated_at!)).toBe(NOW + 3000);
+  });
+
+  it("同戳不同内容：平局保留云端已有那一份", async () => {
+    await seedNovel("N1", "一本", 6, "hash-A");
+    localPos("N1", 2, NOW);
+    expect((await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl, now: NOW })).status).toBe("pushed");
+    localPos("N1", 5, NOW);
+    expect((await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl, now: NOW })).status).toBe("stale");
+    const row = cloudRows().find((r) => r.kind === CLOUD_PROGRESS_KIND)!;
+    expect((row.json as { chapterIndex: number }).chapterIndex).toBe(2);
+  });
+
+  it("2099 的未来钟：服务端钳到到达时刻，之后正常写入还能赢", async () => {
+    await seedNovel("N1", "一本", 6, "hash-A");
+    const farFuture = Date.parse("2099-01-01T00:00:00.000Z");
+    localPos("N1", 2, farFuture);
+    expect((await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl })).status).toBe("pushed");
+    const row = cloudRows().find((r) => r.kind === CLOUD_PROGRESS_KIND)!;
+    expect(Date.parse(row.updated_at!)).toBeLessThan(Date.parse("2099-01-01T00:00:00.000Z"));
+    expect(Date.parse(row.updated_at!)).toBeLessThanOrEqual(Date.now() + 24 * 3600_000);
+
+    localPos("N1", 3, Date.now() + 1000);
+    expect((await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl })).status, "钳过之后正常钟必须能覆盖").toBe("pushed");
+  });
+
+  it("老库缺 put_cloud_cell_if_newer ⇒ failed(rpc_missing) 并挂账", async () => {
+    await seedNovel("N1", "一本", 6, "hash-A");
+    localPos("N1", 2, NOW);
+    fake.setOptions({ casRpcMissing: true });
+    const out = await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(out).toEqual({ status: "failed", reason: "rpc_missing" });
+    expect(loadUnsent()).toMatchObject([{ kind: CLOUD_PROGRESS_KIND, key: "hash-A", reason: "rpc_missing" }]);
+  });
+});
+
+describe("判据 P3｜幂等：位置没动就不许再发一发", () => {  it("同一本连推两次，第二发一个请求都不发（落点 unchanged）", async () => {
     await seedNovel("N1", "一本", 5, "hash-A");
     localPos("N1", 2, NOW);
     const first = await pushNovelProgress("N1", { cloudFetch: fake.fetchImpl, now: NOW });
@@ -210,13 +261,68 @@ describe("判据 P4｜㉛ 那把钟：平时比设备时刻，差得离谱才用
     expect(merged.clock).toBe("arrived");
     expect(merged.winner).toBe("local");
   });
+
+  /**
+   * A10（2026-10-21 批次二）：**可信窗之内**那一档从来没被钉过。
+   * 旧臂只有两边离谱的（2020／2099＝差过 24 小时），而"对面那台快了 1 小时"落在窗内：
+   * ㉛ 说这把钟还算话 ⇒ 它的时间戳就是新的 ⇒ 本机这一刻刚改的那一条判成旧的、被覆盖。
+   * 这一条**按现状钉住它**（表征判据），不是承认它对：要不要把窗收窄（例如只信"到达成交几分钟以内"）
+   * 是口径问题，要制作人拍；拍了改的那一半要连这条一起改。
+   */
+  it("【表征·钉现状】对面钟快 1 小时（窗内）⇒ 它算新，本机这一刻的编辑被判成旧的", () => {
+    const fast = row(new Date(NOW + 3_600_000).toISOString(), new Date(NOW - 60_000).toISOString()) as never;
+    const merged = decideProgressMerge({ chapterIndex: 4, updatedAt: NOW }, fast, NOW);
+    expect(merged.clock, "1 小时在 24 小时的可信窗内，这一行照旧按设备那把钟说事").toBe("device");
+    expect(merged.winner, "现状：钟快那台赢（这一条钉的就是这格形状，改口径要连它一起改）").toBe("remote");
+  });
+
+  it("【表征·窗的边界】未来 23h59m 仍算新；再多一分钟整行作废改用到达时刻", () => {
+    const justInside = new Date(NOW + CLOUD_CLOCK_ABSURD_MS - 60_000).toISOString();
+    expect(effectiveProgressTime(row(justInside, new Date(NOW - 60_000).toISOString()) as never, NOW).clock).toBe("device");
+    const justOutside = new Date(NOW + CLOUD_CLOCK_ABSURD_MS + 60_000).toISOString();
+    const outside = effectiveProgressTime(row(justOutside, new Date(NOW - 60_000).toISOString()) as never, NOW);
+    expect(outside.clock).toBe("arrived");
+    expect(outside.ms, "越窗之后改用云端到达时刻，那把快钟一个字都不许作数").toBe(NOW - 60_000);
+  });
+
+  /**
+   * 「跑到未来」那一条独立判离谱**只在没有到达时刻时才有活干**（两把戳差过一天那条先咬）：
+   * 老库上来的行没有 `arrived_at`，那就只剩"设备戳跑到 24 小时以后"这一条能拦。
+   * 这条同时是给那一半代码上牙的刀靶：摘掉 `deviceMs - nowMs > CLOUD_CLOCK_ABSURD_MS` 之后，只有这里会红。
+   */
+  it("那行没有云端到达时刻（老库上来的）＋设备戳跑到未来一天以上 ⇒ 只靠「未来」那一条拦住，它永远输", () => {
+    const noArrived = {
+      kind: CLOUD_PROGRESS_KIND, key: "hash-A", json: { chapterIndex: 1 },
+      updated_at: new Date(NOW + 30 * CLOUD_CLOCK_ABSURD_MS).toISOString(), arrived_at: "", deleted: false,
+    } as never;
+    const eff = effectiveProgressTime(noArrived, NOW);
+    expect(eff.clock).toBe("arrived");
+    expect(eff.ms, "拿不到云端那把 ⇒ 没有比较的基准，让它永远输（跑到未来又永远赢是㉛ 最坏的那种形状）").toBe(0);
+    expect(decideProgressMerge({ chapterIndex: 4, updatedAt: NOW - 1000 }, noArrived, NOW).winner).toBe("local");
+  });
+
+  /**
+   * 窗口的**字面数字**也得有人钉（坑 329 同族）：上面那些臂都是拿 `CLOUD_CLOCK_ABSURD_MS` 相对取数的，
+   * 把它从 24 小时改成 1 小时、改成 100 天，那些臂一条都不会红——"改了数字没人知道"就是假绿的形状。
+   * 更要紧的是这一把尺现在有**三处**：客户端（这里）、假云（`fake-cloud.ts` 的 `CELL_FUTURE_CEILING_MS`）、
+   * 建库脚本 §5b／§5c 的 `interval '24 hours'`。A1 那批把服务端合并腿拉到同一把尺之后，
+   * 谁单独改自己那一处，两腿就不再同一把尺 ⇒ 数字与出现次数一起钉住。
+   */
+  it("㉛ 那把窗的字面数字有人钉：客户端 24 小时＝假云＝建库脚本，三处对齐", () => {
+    expect(CLOUD_CLOCK_ABSURD_MS, "客户端这枚常数被人改了：㉛ 的窗从此没人守").toBe(24 * 60 * 60 * 1000);
+    const sql = readFileSync(path.resolve(__dirname, "../../../server/cloud-schema.sql"), "utf8");
+    const hits = sql.match(/interval\s+'24 hours'/gi) ?? [];
+    expect(hits.length, "建库脚本里那三处 `interval '24 hours'`（§5b 条目钳位／§5b 行戳／§5c CAS）不见了或改了数字").toBeGreaterThanOrEqual(3);
+    const fakeText = readFileSync(path.resolve(__dirname, "../fake-cloud.ts"), "utf8");
+    expect(fakeText, "假云那把钳位尺不在这台上了：判据会与真云各说各话").toContain("const CELL_FUTURE_CEILING_MS = 24 * 60 * 60 * 1000;");
+  });
 });
 
 describe("判据 P5｜下云：按指纹找本机那一本，按索引换回本机的章节 id", () => {
   it("第 4 章那把落到本机第 4 章的 id 上，并把云上那把设备时刻带回来", async () => {
     await seedNovel("N1", "一本", 6, "hash-A");
     localPos("N1", 0, NOW - 3 * 3600_000);
-    await fake.putData({ kind: CLOUD_PROGRESS_KIND, key: "hash-A", json: { chapterIndex: 4, scrollTop: 777, chapterOffset: 9 }, updated_at: "2026-10-09T09:30:00.000Z" });
+    await fake.putData({ kind: CLOUD_PROGRESS_KIND, key: "hash-A", json: { chapterIndex: 4, scrollTop: 777, chapterOffset: 9 }, updated_at: "2026-10-09T09:30:00.000Z", arrived_at: "2026-10-09T09:30:03.000Z" });
     const summary = await pullCloudProgress({ cloudFetch: fake.fetchImpl, now: NOW });
     expect(summary.status).toBe("done");
     expect(summary.applied).toBe(1);
@@ -225,6 +331,26 @@ describe("判据 P5｜下云：按指纹找本机那一本，按索引换回本�
     expect(pos.chapterIndex).toBe(4);
     expect(pos.scrollTop).toBe(777);
     expect(pos.updatedAt).toBe(Date.parse("2026-10-09T09:30:00.000Z"));
+  });
+
+  it("云上设备戳跑到 2099：本机落有效时刻（arrived），不许把 2099 这颗雷带进来", async () => {
+    await seedNovel("N1", "一本", 6, "hash-A");
+    localPos("N1", 0, NOW - 3 * 3600_000);
+    const arrived = "2026-10-09T09:59:30.000Z";
+    fake.putData({
+      kind: CLOUD_PROGRESS_KIND,
+      key: "hash-A",
+      json: { chapterIndex: 4, scrollTop: 0, chapterOffset: 0 },
+      updated_at: "2099-01-01T00:00:00.000Z",
+      arrived_at: arrived,
+    });
+
+    const summary = await pullCloudProgress({ cloudFetch: fake.fetchImpl, now: NOW });
+    expect(summary.applied).toBe(1);
+    expect(summary.absurd).toBe(1);
+    const pos = useNovelStore.getState().readingPositions["N1"]!;
+    expect(pos.updatedAt, "钟离谱那一臂要用 arrived，不是 raw 设备戳").toBe(Date.parse(arrived));
+    expect(pos.updatedAt).not.toBe(Date.parse("2099-01-01T00:00:00.000Z"));
   });
 
   it("合并之后不许刷新设备戳：再推一次是幂等，不许把云端旧值当本机最新盖回去", async () => {

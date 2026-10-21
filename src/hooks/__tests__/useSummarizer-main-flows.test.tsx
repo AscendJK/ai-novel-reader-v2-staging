@@ -27,9 +27,10 @@ const m = vi.hoisted(() => ({
   graphRun: vi.fn(),
   mapRun: vi.fn(),
   saveSummary: vi.fn(),
-  saveMap: vi.fn(),
-  saveGraph: vi.fn(),
-  deleteMap: vi.fn(),
+  saveMap: vi.fn(async () => true),
+  saveGraph: vi.fn(async () => true),
+  deleteMap: vi.fn(async () => true),
+  showToast: vi.fn(),
   loadNovel: vi.fn(),
   loadChapters: vi.fn(),
   summaryFirst: vi.fn(),
@@ -81,6 +82,7 @@ vi.mock("@/hooks/useCloudCellSync", () => ({
   scheduleStackPushGated: m.scheduleStack,
 }));
 vi.mock("@/sync/sync-client", () => ({ syncClient: { pushNow: m.pushNow } }));
+vi.mock("@/lib/toast-store", () => ({ showToast: m.showToast }));
 vi.mock("@/rag/index", () => ({
   buildIndex: m.buildIndex,
   retrieveRelevantWithDetails: m.retrieve,
@@ -154,9 +156,9 @@ beforeEach(() => {
   m.loadNovel.mockResolvedValue(NOVEL_OBJ);
   m.loadChapters.mockResolvedValue(CHAPTERS);
   m.saveSummary.mockResolvedValue(undefined);
-  m.saveMap.mockResolvedValue(undefined);
-  m.saveGraph.mockResolvedValue(undefined);
-  m.deleteMap.mockResolvedValue(undefined);
+  m.saveMap.mockResolvedValue(true);
+  m.saveGraph.mockResolvedValue(true);
+  m.deleteMap.mockResolvedValue(true);
   m.summaryFirst.mockResolvedValue(null);
   m.summaryToArray.mockResolvedValue([]);
   m.buildIndex.mockResolvedValue(undefined);
@@ -305,5 +307,32 @@ describe("图谱与地图（任务里自落库）", () => {
     expect(m.deleteMap).toHaveBeenCalledWith(NOVEL);
     expect(m.scheduleStack.mock.calls.slice(0, 1)).toEqual([[NOVEL, "maps"]]);
     expect(m.saveMap).toHaveBeenCalledWith(NOVEL, MAP_DATA);
+  });
+
+  it("重生成地图：旧图没删掉就不许推「已删除」那一记，并当场说一句", async () => {
+    // 那记推出去＝对面把这本的地图清空，而这台其实还留着旧图
+    m.deleteMap.mockResolvedValueOnce(false);
+    m.mapRun.mockResolvedValueOnce({ success: false, error: "厂商断了" } as never);
+    const hook = setup();
+    await act(async () => { await hook.result.current.regenerateMap(); });
+
+    expect(m.deleteMap).toHaveBeenCalledWith(NOVEL);
+    expect(m.scheduleStack, '没删成不许推"已删除"').not.toHaveBeenCalled();
+    expect(m.showToast.mock.calls.some((c) => String(c[0]).includes("没能删掉")), "失败没上屏").toBe(true);
+  });
+
+  it("地图/图谱生成好了但存不进本机 ⇒ 屏上那份留着，必须说一句「刷新会丢」", async () => {
+    // 落库只在任务里做，屏上是内存里的那份；不说一句的话用户以为存住了，刷新之后什么都没有了
+    const hook = setup();
+    m.saveMap.mockResolvedValueOnce(false);
+    let out: unknown;
+    await act(async () => { out = await hook.result.current.generateMap(); });
+    expect(out, "存不进去也不该把已生成的那份吞掉").toBe(MAP_DATA);
+    expect(m.showToast.mock.calls.some((c) => String(c[0]).includes("没能存进本机")), "地图：写失败没上屏").toBe(true);
+
+    m.showToast.mockClear();
+    m.saveGraph.mockResolvedValueOnce(false);
+    await act(async () => { await hook.result.current.generateCharacterGraph(); });
+    expect(m.showToast.mock.calls.some((c) => String(c[0]).includes("没能存进本机")), "图谱：写失败没上屏").toBe(true);
   });
 });

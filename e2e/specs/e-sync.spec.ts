@@ -127,6 +127,10 @@ test("E2 心跳遇到 session 过期（不是被踢）：无感重注册，不�
 });
 
 test("E3 同名他端登录把本端踢掉：弹「另一设备」那句，并停在登录遮罩", async ({ page }) => {
+  // 并发下撞过 30 秒用例天花板（2026-10-21 默认并发整套连跑：换成它红在 33.1s；单跑 12.7s 绿）。
+  // 这一条开头同样要做"真 boot + 登录 + 一次 reload"，与 D 组同族 ⇒ 只抬用例天花板（同 d-settings.spec.ts:52），
+  // 全局 `expect.timeout` 仍 5 秒：被踢那句、遮罩那格、"不许自动重注册"三处的判别力一点没减。
+  test.setTimeout(60_000);
   const alerts: string[] = [];
   page.on("dialog", async (d) => {
     if (d.type() === "alert") alerts.push(d.message());
@@ -328,6 +332,10 @@ test("E5 同一浏览器换用户：另一个标签页必须真的重绑到新�
 });
 
 test("E8 两个标签页同一个用户：A 页导入的书必须出现在 B 页的书架上，B 页不重新加载", async ({ page, context }) => {
+  // 这一只要两只页各 boot 一遍，并发下首帧会被压长（2026-10-21 默认并发整套连跑，E8 红在一次
+  // 20 秒的等待上；单跑 17.6s 绿）。抬的只有**用例天花板**与"等 B 页开机完"这一发 setup 的预算；
+  // 下面那句真判据（A 导入后 B 书架自己长出卡片）仍是 20 秒，一个字没抬。
+  test.setTimeout(60_000);
   // 这条原本是 §8.5 ② 挂着红的判据，现在修好了：导入方 `broadcast.send("data-changed")`
   // （`useFileParser.ts` 在 `addNovel` 之后），收端在 `BookSelect.tsx` 的 `onDataChanged`
   // 里重读一次——书架的数据源是 BookSelect 自己的 state，不是 novel-store 那份列表，
@@ -340,7 +348,7 @@ test("E8 两个标签页同一个用户：A 页导入的书必须出现在 B 页
   await stubBackend(second, baseTable());
   await openApp(second);
   // 同一个 context 共享 localStorage，所以 B 页直接就是登录态；它开机时那本书还不存在
-  await expect(sel.loginGate(second)).toHaveCount(0, { timeout: 20_000 });
+  await expect(sel.loginGate(second)).toHaveCount(0, { timeout: 30_000 });
   await expect(sel.emptyShelf(second)).toBeVisible();
 
   await importFiles(page, [txtFile("A 新装的书.txt", miniNovel("A 新装的书"))]);

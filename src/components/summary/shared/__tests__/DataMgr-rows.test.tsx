@@ -26,8 +26,9 @@ const h = vi.hoisted(() => ({
   noteRows: [] as Rec[],
   putSummary: [] as Rec[],
   putNote: [] as Rec[],
-  deleteGraph: vi.fn(async () => {}),
-  deleteMap: vi.fn(async () => {}),
+  deleteGraph: vi.fn(async () => true),
+  deleteMap: vi.fn(async () => true),
+  showToast: vi.fn(),
   pushNow: vi.fn(),
   confirm: vi.fn(() => true as boolean),
 }));
@@ -45,6 +46,7 @@ vi.mock("@/db/database", () => ({
   }),
 }));
 vi.mock("@/db/repositories", () => ({ deleteGraph: h.deleteGraph, deleteMap: h.deleteMap }));
+vi.mock("@/lib/toast-store", () => ({ showToast: h.showToast }));
 vi.mock("@/sync/sync-client", () => ({ syncClient: { pushNow: h.pushNow } }));
 
 
@@ -214,6 +216,31 @@ describe("DataMgr · 删图谱、地图与笔记", () => {
     expect(h.deleteMap).toHaveBeenCalledWith("book-1");
     expect(h.deleteGraph).not.toHaveBeenCalled();
     expect(handlers.onDeleteMap).toHaveBeenCalledTimes(1);
+  });
+
+  // `deleteMap`/`deleteGraph` 以前吞掉异常回 void ⇒ 调用方把"没删掉"报成"删掉了"：
+  // 屏上那行没了，刷新一次幽灵复活；更贵的是这一记"已删除"还推了出去，对面跟着把这本清空。
+  // 两格各一条：同一次 render 叠两遍会让 getByText 撞上上一轮那一屏（RTL 不自动清理）。
+  it("图谱那一行没删掉：界面不许收掉它、不许推云，并且当场说一句", async () => {
+    h.deleteGraph.mockResolvedValueOnce(false);
+    const handlers = setup();
+    await clickDelete("人物关系图谱");
+    expect(h.deleteGraph).toHaveBeenCalledWith("book-1");
+    expect(handlers.onDeleteGraph, "没删成也不许把那一行从界面上收掉").not.toHaveBeenCalled();
+    expect(h.pushNow, '没删成不许推"已删除"').not.toHaveBeenCalled();
+    expect(h.showToast.mock.calls.some((c) => String(c[0]).includes("图谱") && String(c[0]).includes("没删掉")),
+      "失败没上屏").toBe(true);
+  });
+
+  it("地图那一行没删掉：同样不许收行、不许推云、要说一句", async () => {
+    h.deleteMap.mockResolvedValueOnce(false);
+    const handlers = setup();
+    await clickDelete("小说地图");
+    expect(h.deleteMap).toHaveBeenCalledWith("book-1");
+    expect(handlers.onDeleteMap, "没删成也不许收行").not.toHaveBeenCalled();
+    expect(h.pushNow, '没删成不许推"已删除"').not.toHaveBeenCalled();
+    expect(h.showToast.mock.calls.some((c) => String(c[0]).includes("地图") && String(c[0]).includes("没删掉")),
+      "失败没上屏").toBe(true);
   });
 
   it("图谱/地图也吃确认框：说不删就一个库都不碰", async () => {

@@ -59,17 +59,26 @@ let fake: FakeCloud;
 let cfg: CloudConfig;
 let session: CloudSession;
 
-const posts = () => fake.calls.filter((c) => c.method === "POST" && c.path.includes("/rest/v1/cloud_data"));
-const dataCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data"));
+const posts = () => fake.calls.filter((c) => c.method === "POST" && (c.path.includes("/rest/v1/cloud_data") || c.path.includes("/rest/v1/rpc/put_cloud_cell_if_newer")));
+const dataCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data") || c.path.includes("/rest/v1/rpc/put_cloud_cell_if_newer"));
 const getCalls = (kind: CloudStackKind) =>
   fake.calls.filter((c) => c.method === "GET" && c.url.includes("/rest/v1/cloud_data") && c.url.includes(`kind=eq.${kind}`));
-/** 那一格真正送出去的正文（不是假云造出来的返回值，坑 85） */
-const body = () =>
-  JSON.parse(fake.lastBody("POST")) as {
-    kind: string; key: string;
-    json: { v: number; data: unknown; updatedAt: number; deleted?: number };
-    updated_at: string; arrived_at?: string; deleted?: boolean;
+/** 那一格真正送出去的正文（不是假云造出来的返回值，坑 85）；CAS 体名映射回旧读法 */
+const body = () => {
+  const raw = JSON.parse(fake.lastBody("POST")) as {
+    p_kind?: string; p_key?: string;
+    p_json?: { v: number; data: unknown; updatedAt: number; deleted?: number };
+    p_updated_at?: string; p_deleted?: boolean; arrived_at?: string;
   };
+  return {
+    kind: raw.p_kind,
+    key: raw.p_key,
+    json: raw.p_json!,
+    updated_at: raw.p_updated_at!,
+    arrived_at: raw.arrived_at,
+    deleted: raw.p_deleted,
+  };
+};
 const localMap = () => getUserDB().maps.get(NOVEL);
 const localGraph = () => getUserDB().graphs.get(NOVEL);
 const rowOf = (kind: CloudStackKind) => fake.dataRows().find((r) => r.kind === kind);
@@ -128,13 +137,15 @@ describe("判据 S1｜两道闸与没指纹／空叠：一发都不许出去（�
     expect(fake.calls).toHaveLength(0);
   });
 
-  it("没登录＝零请求，落点 skipped(signed_out)", async () => {
+  it("没登录＝零网络请求，但那一叠要挂账（signed_out），登录后自动补", async () => {
     await seedNovel(HASH);
     await seedLocal("maps", NOW);
     await clearCloudSession();
     expect(await pushNovelStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW }))
-      .toEqual({ status: "skipped", why: "signed_out" });
+      .toEqual({ status: "failed", reason: "not_signed_in" });
     expect(fake.calls).toHaveLength(0);
+    const { loadUnsent } = await import("../unsent");
+    expect(loadUnsent()).toMatchObject([{ kind: "maps", key: HASH, reason: "signed_out" }]);
   });
 
   it("这一本没指纹＝不发（拿本机 novelId 顶上去会把地图挂到别本书上）", async () => {
@@ -182,7 +193,7 @@ describe("判据 S2｜那一行长什么样：key 认指纹、整叠一个对象
     await seedLocal("graphs", NOW - 3 * 3600_000);
     await pushNovelStack(NOVEL, "graphs", { cloudFetch: fake.fetchImpl, now: NOW });
     const sent = body();
-    expect("arrived_at" in sent).toBe(false);
+    expect("arrived_at" in JSON.parse(fake.lastBody("POST"))).toBe(false);
     expect(sent.updated_at).toBe(new Date(NOW - 3 * 3600_000).toISOString());
   });
 
@@ -342,6 +353,41 @@ describe("判据 S3｜下云整叠落：甲那一记要看得见、也要留得�
   });
 });
 
+describe("判据 S3b｜服务端 CAS：迟到旧叠/墓碑复活/缺函数", () => {
+  it("旧叠晚到：云上留新的，旧叠被判 stale，不覆盖", async () => {
+    await seedNovel(HASH);
+    await seedLocal("maps", NOW + 3000, MAP_DATA_CLOUD);
+    expect((await pushNovelStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW + 3000 })).status).toBe("pushed");
+    await seedLocal("maps", NOW + 2000, MAP_DATA);
+    const late = await pushNovelStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW + 2000 });
+    expect(late.status).toBe("stale");
+    expect((rowOf("maps")?.json as { data: unknown }).data).toEqual(MAP_DATA_CLOUD);
+    expect(Date.parse(rowOf("maps")!.updated_at!)).toBe(NOW + 3000);
+  });
+
+  it("墓碑之后再用新时刻写回：deleted 必须被显式清掉（复活）", async () => {
+    await seedNovel(HASH);
+    await seedLocal("maps", NOW, MAP_DATA, NOW);
+    expect((await pushNovelStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW })).status).toBe("pushed");
+    expect(rowOf("maps")?.deleted).toBe(true);
+
+    await seedLocal("maps", NOW + 1000, MAP_DATA_CLOUD);
+    expect((await pushNovelStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW + 1000 })).status).toBe("pushed");
+    expect(rowOf("maps")?.deleted, "复活那一发必须写 p_deleted=false").toBe(false);
+    expect((rowOf("maps")?.json as { data: unknown }).data).toEqual(MAP_DATA_CLOUD);
+  });
+
+  it("老库缺 put_cloud_cell_if_newer ⇒ failed(rpc_missing) 并挂账", async () => {
+    await seedNovel(HASH);
+    await seedLocal("maps", NOW);
+    fake.setOptions({ casRpcMissing: true });
+    const out = await pushNovelStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(out).toEqual({ status: "failed", reason: "rpc_missing" });
+    const { loadUnsent } = await import("../unsent");
+    expect(loadUnsent()).toMatchObject([{ kind: "maps", key: HASH, reason: "rpc_missing" }]);
+  });
+});
+
 describe("判据 S4｜一键换回那一份：算这台在这一刻的一个决定（甲第 2 条）", () => {
   it("换回来＝两份对调＋时刻刷成『现在』＋那一发真推上云", async () => {
     await seedNovel(HASH);
@@ -361,20 +407,32 @@ describe("判据 S4｜一键换回那一份：算这台在这一刻的一个决�
     expect(body().json.data).toEqual(MAP_DATA);
   });
 
-  it("换回**自己刚推过的那一叠**时不许被判成 unchanged（`lastSent` 按指纹记，按行 id 记＝那一按白按）", async () => {
+  it("换回那一份按“现在”重新推：比云上那份新 ⇒ 真推上去（CAS 不接受旧时刻）", async () => {
     await seedNovel(HASH);
     await seedLocal("maps", NOW - 9000, MAP_DATA);
-    // 这台先把 A 推上去（`lastSent` 从此记着 A 那一叠的签名）
-    expect((await pushNovelStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW })).status).toBe("pushed");
-    // 对面写了 B 并取回，本机那份换成 B、A 留在 superseded
+    expect((await pushNovelStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW - 9000 })).status).toBe("pushed");
     seedCloud("maps", HASH, NOW - 1000, MAP_DATA_CLOUD);
     await pullCloudStacks("maps", { cloudFetch: fake.fetchImpl, now: NOW });
-    // 这一臂刻意把"现在"钉回 A 原来的时刻：那样换回来的签名与刚推过的那一发**逐字符相同**，
-    // 只有"按指纹抹掉那本账"这一支能救它——按行 id 抹（旧写法）抹不掉，那一按就报"云上已经是最新的"，
-    // 云上还留着 B，下一轮取回又把 A 换掉＝那一记手动决定白按
-    const out = await restoreSupersededStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW - 9000 });
+
+    const out = await restoreSupersededStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW });
     expect(out).toMatchObject({ status: "restored", pushed: { status: "pushed" } });
     expect(body().json.data).toEqual(MAP_DATA);
+    expect(rowOf("maps")?.json).toMatchObject({ data: MAP_DATA, updatedAt: NOW });
+  });
+
+  it("云上那一行的时刻比这台的钟快（对面钟不准）⇒ 换回也要赢：时刻取『正在被换下那行 +1』，不许点完没反应", async () => {
+    await seedNovel(HASH);
+    await seedLocal("maps", NOW - 5000, MAP_DATA);
+    seedCloud("maps", HASH, NOW + 60_000, MAP_DATA_CLOUD);
+    await pullCloudStacks("maps", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect((await localMap())?.updatedAt).toBe(NOW + 60_000);
+    fake.calls.length = 0;
+
+    const out = await restoreSupersededStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(out).toMatchObject({ status: "restored", pushed: { status: "pushed" } });
+    expect((await localMap())?.updatedAt).toBe(NOW + 60_001);
+    expect(body().json.data).toEqual(MAP_DATA);
+    expect(rowOf("maps")?.json).toMatchObject({ data: MAP_DATA });
   });
 
   it("本机没有『被换掉那份』＝什么都不做，也不发一发", async () => {

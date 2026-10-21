@@ -34,9 +34,9 @@ vi.mock("@/db/repositories", () => ({
   loadNovel: vi.fn(async () => null),
   loadChapters: vi.fn(async () => []),
   saveSummary: vi.fn(async () => undefined),
-  saveMap: vi.fn(async () => undefined),
-  saveGraph: vi.fn(async () => undefined),
-  deleteMap: vi.fn(async () => undefined),
+  saveMap: vi.fn(async () => true),
+  saveGraph: vi.fn(async () => true),
+  deleteMap: vi.fn(async () => true),
 }));
 
 function useProvider() {

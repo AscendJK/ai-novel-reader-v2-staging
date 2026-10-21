@@ -36,7 +36,12 @@ const CLOUD_BODY = miniNovel("CLOUD_BODY").replace(
   "船家说从没人见崖上有人下来过",
   "船家说从没人见崖上有人下来过，😀 这一句是码点测试，故意跨代理对。",
 );
-const CLOUD_HASH = "cb1";
+/**
+ * 目录行的 `content_hash` 必须等于正文的真实 sha256：取回那一腿现在会在入库前核对
+ * （`useFileParser.ts` 的 expectedHash 闸）。以前这里写短串 `cb1`，等于让假云发一本
+ * “目录与正文对不上”的书，还把闸的正确拒绝当成失败。
+ */
+const CLOUD_HASH = createHash("sha256").update(Buffer.from(CLOUD_BODY, "utf8")).digest("hex");
 const CLOUD_TITLE = "云端渡口的故事";
 const CLOUD_BOOK = fakeBook({ content_hash: CLOUD_HASH, title: CLOUD_TITLE, body: CLOUD_BODY });
 
@@ -228,8 +233,12 @@ test.describe("登录之后：看见列表、点一本进书架", () => {
 
     await scanBtn(page).click();
     await expect(cloudTitle(page, CLOUD_TITLE)).toBeVisible();
-    // 1 发登录 + 1 发 refresh_token，然后才轮到列目录那一发
-    expect(cloud.authHits()).toHaveLength(2);
+    // 1 发登录 + 至少 1 发 refresh_token，然后才轮到列目录那一发。
+    // 后台探针/Realtime 也会走 getLiveSession：expiresIn=1 的假会话让它们各自也能触发续期，
+    // 所以这里不钉总数，钉“登录发过、续期发过、列目录还是一发”。
+    const authHits = cloud.authHits();
+    expect(authHits.some((h) => h.url.includes("grant_type=password"))).toBe(true);
+    expect(authHits.some((h) => h.url.includes("grant_type=refresh_token"))).toBe(true);
     expect(booksHits(cloud)).toHaveLength(1);
     await expect(page.locator("[data-cloud-error]")).toHaveCount(0);
   });
@@ -724,7 +733,7 @@ const P_BODY = miniNovel("P_BODY");
 /** 独立实现算出来的锚（node 的 crypto）：拿我自己那份纯 TS 去核对，红了分不清是谁错 */
 const P_HASH = createHash("sha256").update(Buffer.from(P_BODY, "utf8")).digest("hex");
 
-const dataHits = (cloud: CloudStub) => cloud.hits().filter((h) => h.path.includes("/rest/v1/cloud_data"));
+const dataHits = (cloud: CloudStub) => cloud.hits().filter((h) => h.path.includes("/rest/v1/cloud_data") || h.path.includes("/rest/v1/rpc/put_cloud_cell_if_newer"));
 const dataWrites = (cloud: CloudStub) => dataHits(cloud).filter((h) => h.method !== "GET");
 const shelfMainText = (page: Page) => page.locator("main");
 
@@ -838,13 +847,13 @@ test.describe("一期：阅读进度那一格上云／下云（①②㉛㉞）",
     });
 
     // 第二次「重新读取」才轮得到进度：这一发要真的把云上那一格并进本机
-    await scanBtn(page).click();
+    await scanAndWaitDone(page, cloud);
     await expect(shelfMainText(page)).toContainText("已读至第 3 章", { timeout: 20_000 });
     expect(dataHits(cloud).filter((h) => h.method === "GET").length, "下云那一发是列这一类，不是随便撞的").toBeGreaterThan(0);
 
     // 落下去之后不许立刻再推回去盖掉云端（合并时刷 `Date.now()` 就正好是那个假绿）
     const writesAfterPull = dataWrites(cloud).length;
-    await scanBtn(page).click();
+    await scanAndWaitDone(page, cloud);
     await expect(shelfMainText(page)).toContainText("已读至第 3 章");
     expect(dataWrites(cloud), "刚从云上拿下来的那一格本机就是最新，重读一遍不该再写一发").toHaveLength(writesAfterPull);
   });
@@ -1116,6 +1125,24 @@ const kindGets = (cloud: CloudStub, kind: string) =>
 const kindRows = (cloud: CloudStub, kind: string) => cloud.cloud.dataRows().filter((r) => r.kind === kind);
 
 /**
+ * 点「读取云端书库」并**等到这一趟真跑完**再返回。
+ *
+ * 为什么不能点完就断言写数：那五格拉取是异步的，按钮还停在「读取中...」时写数当然还是旧值；
+ * 判据会绿在"那一趟还没开始写"，而不是"这一趟不该写"（坑 289 家族：判据过得是错的理由）。
+ * 先等至少一发新的 GET 出门（证明这一趟真开始了），再等按钮回到「重新读取」（证明它收工了）。
+ */
+async function scanAndWaitDone(page: Page, cloud: CloudStub): Promise<void> {
+  const before = dataHits(cloud).filter((h) => h.method === "GET").length;
+  await scanBtn(page).click();
+  await expect
+    .poll(() => dataHits(cloud).filter((h) => h.method === "GET").length, { timeout: 20_000, message: "这一趟至少该发一发新的 GET" })
+    .toBeGreaterThan(before);
+  await expect
+    .poll(async () => (await scanBtn(page).innerText()).trim(), { timeout: 20_000, message: "按钮该从「读取中...」回到「重新读取」" })
+    .toBe("重新读取");
+}
+
+/**
  * 进书要点**自己那一格**的卡：点过「读取云端书库」之后，同一本书在「我的书架」与「云端书库」
  * 各挂一张同名卡 ⇒ 全局按标题点会撞 strict violation（`inGrid` 那一段同一理由）。
  */
@@ -1181,7 +1208,7 @@ test.describe("二期：笔记／摘要整叠在真页面上出去与回来（�
       .poll(() => kindRows(cloud, "progress").length, { timeout: 20_000, message: "进度那一发该落定" })
       .toBeGreaterThan(0);
     const writesBefore = dataWrites(cloud).length;
-    await scanBtn(page).click();
+    await scanAndWaitDone(page, cloud);
     await expect(cloudSection(page)).toHaveAttribute("data-cloud-state", "on-signed-in");
     expect(dataWrites(cloud), "重读一遍不该再多写一发").toHaveLength(writesBefore);
   });
@@ -1218,6 +1245,64 @@ test.describe("二期：笔记／摘要整叠在真页面上出去与回来（�
     expect(items[0], "本机 novelId 同理").not.toHaveProperty("novelId");
     expect(typeof items[0].chapterIndex, "章要用序号带过去，两边各自换算").toBe("number");
     expect(row.updated_at, "行上那把＝叠里最新一条的设备时刻，不是『现在』").toBeTruthy();
+  });
+
+  /**
+   * BC25b＝B 口径的用户可见失败（2026-10-21 制作人拍「B 根治」）：
+   * 云端没有 `merge_cloud_cell` 时，保存笔记必须**明确提示升级**，不许退回旧的直写 `cloud_data`，
+   * 也不许把本机那条笔记弄丢；把假云开关拨回去之后，「补发」要能把那一格补上去。
+   *
+   * 待补推账一变就会发 `UNSENT_CHANGED_EVENT`，书架那行当场刷新——判据不 reload，
+   * 量的就是"用户保存后回到书架马上能看到什么"。
+   */
+  test("BC25b：云端没有合并函数 ⇒ 提示升级、不退回直写、本机笔记不丢；补装后补发成功", async ({ page }) => {
+    test.setTimeout(120_000);
+    const cloud = await stubCloud(page, {
+      books: [fakeBook({ content_hash: CELL_HASH, title: CELL_TITLE, file_name: CELL_FILE, body: CELL_BODY })],
+      mergeRpcMissing: true,
+    });
+    await openOnline(page);
+    await signInCloudAndBack(page, cloud);
+    await importFiles(page, [txtFile(CELL_FILE, CELL_BODY)]);
+    await expect(shelfTitle(page, CELL_TITLE)).toBeVisible();
+    await expect(page.getByText(/云端已有《整叠这本》这一本，没重传/)).toBeVisible({ timeout: 30_000 });
+
+    await openShelfBook(page, CELL_TITLE);
+    await openSummaryPanel(page);
+    await panel.tab(page, "笔记").click();
+    const content = "B 口径：没有合并函数也不能退回旧写法";
+    await panel.root(page).locator("#note-input").fill(content);
+    await panel.button(page, "保存笔记").click();
+    await backToShelf(page);
+
+    await expect
+      .poll(
+        () => cloud.hits().filter((h) => h.path.includes("/rest/v1/rpc/merge_cloud_cell")).length,
+        { timeout: 20_000, message: "缺函数的那一发 RPC 要真出门" },
+      )
+      .toBeGreaterThan(0);
+    // 不能数所有 POST cloud_data：读这一本本身会推**进度**那一格（那是允许的 CAS）。
+    // 笔记有没有走回退，看云上最后有没有 notes 那一行——直写回退一定会把它造出来。
+    expect(
+      cloud.cloud.dataRows().filter((r) => r.kind === "notes"),
+      "缺函数时退回了直写 cloud_data（B 口径不许）",
+    ).toHaveLength(0);
+
+    const unsent = page.locator("[data-cloud-unsent-list]");
+    await expect(unsent).toContainText("云端还没升级写入函数", { timeout: 20_000 });
+    await expect(unsent).toContainText("重新跑一次");
+    expect(await unsent.textContent()).not.toContain("断网期间");
+
+    const local = await readAllNotes(page);
+    expect(local.some((n) => String(n.content) === content), "失败路径把本机笔记弄丢了").toBe(true);
+    expect(cloud.cloud.dataRows().filter((r) => r.kind === "notes"), "缺函数时云上不该多出那一格").toHaveLength(0);
+
+    cloud.cloud.setOptions({ mergeRpcMissing: false });
+    await page.locator("#cloud-flush-unsent").click();
+    await expect(unsent).toHaveCount(0, { timeout: 20_000 });
+    await expect.poll(() => kindRows(cloud, "notes").length, { timeout: 20_000 }).toBe(1);
+    const items = (kindRows(cloud, "notes")[0].json as { items: Array<{ content: string }> }).items;
+    expect(items.some((i) => i.content === content), "补发上去的不是那条笔记").toBe(true);
   });
 
   /**
@@ -1316,6 +1401,23 @@ async function seedTwoLocalNotes(page: Page, mom: number): Promise<void> {
 }
 
 /** 读回本机那一行的两个观测量（`deleted` 在不在＝㉝③ 落没落住；`content`＝有没有被盖） */
+async function readAllNotes(page: Page): Promise<Array<Record<string, unknown>>> {
+  return page.evaluate(
+    ({ db }) =>
+      new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
+        const open = indexedDB.open(db);
+        open.onerror = () => reject(new Error(`打不开库 ${db}`));
+        open.onsuccess = () => {
+          const tx = open.result.transaction("notes", "readonly");
+          const got = tx.objectStore("notes").getAll();
+          got.onerror = () => reject(new Error("读不到本机笔记表"));
+          got.onsuccess = () => resolve(got.result as Array<Record<string, unknown>>);
+        };
+      }),
+    { db: `ai-novel-reader-${USER}` },
+  );
+}
+
 async function readLocalNote(page: Page, id: string): Promise<{ deletedIsNumber: boolean; content: string }> {
   return page.evaluate(
     ({ db, id }) =>

@@ -101,6 +101,16 @@ describe("restoreBackup 主流程（子进程台架）", () => {
     expect(out.backupExists).toBe(true);
   }, 45_000);
 
+  it("snapwindow 臂：恢复旗在快照进行中就已挂上，收尾后落回（503 覆盖整段恢复窗）", () => {
+    const { status, out } = runArm("snapwindow");
+    expect(out.error).toBeUndefined();
+    expect(status).toBe(0);
+    expect(out.duringSnapshot, "db.backup 还在跑的时候旗子就必须是 true").toBe(true);
+    expect(out.flagDuring).toBe(true);
+    expect(out.flagAfter, "恢复完成后旗子要落回").toBe(false);
+    expect((out.novels as Array<{ id: string }>).map((n) => n.id)).toEqual(["keep-1"]);
+  }, 45_000);
+
   it("race 臂：并发两发 restore 只跑一发；恢复期间 createBackup 被拒", () => {
     const { status, out } = runArm("race");
     expect(out.error).toBeUndefined();

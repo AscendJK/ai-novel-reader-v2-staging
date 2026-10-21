@@ -151,12 +151,20 @@ describe("setSelectedChapter", () => {
       novels: [novel1],
       selectedChapterId: null,
       readingPositions: {},
+      explicitSelection: null,
     });
   });
 
   it("更新 selectedChapterId", () => {
     useNovelStore.getState().setSelectedChapter("novel-1-ch-1");
     expect(useNovelStore.getState().selectedChapterId).toBe("novel-1-ch-1");
+  });
+
+  it("显式跳章后 3 秒内，检测（explicit=false）报别的章不许把目标覆盖回去", () => {
+    useNovelStore.getState().setSelectedChapter("novel-1-ch-1");
+    useNovelStore.getState().setSelectedChapter("novel-1-ch-0", undefined, false);
+    expect(useNovelStore.getState().selectedChapterId).toBe("novel-1-ch-1");
+    expect(useNovelStore.getState().readingPositions["novel-1"].chapterId).toBe("novel-1-ch-1");
   });
 
   it("无 currentNovel 时只更新 selectedChapterId", () => {
@@ -500,6 +508,17 @@ describe("切书时旧书的滚动位置落盘（round 3 R-77）", () => {
     });
     const persisted = JSON.parse(localStorage.getItem(userKey("novel-reader-positions")) || "{}");
     expect(persisted.A.scrollTop).toBe(900);
+  });
+
+  it("saveScrollTopFor 传了章节时把章节与偏移一起改（偏移属于量到的那一章，不许沿用检测到的下一章）", () => {
+    useNovelStore.setState({
+      readingPositions: { A: { chapterId: "ch-1", chapterIndex: 1, scrollTop: 10, chapterOffset: 2, updatedAt: 777 } },
+    });
+    useNovelStore.getState().saveScrollTopFor("A", 900, 30, "ch-2", 2);
+
+    expect(useNovelStore.getState().readingPositions.A).toMatchObject({
+      chapterId: "ch-2", chapterIndex: 2, scrollTop: 900, chapterOffset: 30, updatedAt: 777,
+    });
   });
 
   it("该书没有进度记录时不凭空造一条", () => {

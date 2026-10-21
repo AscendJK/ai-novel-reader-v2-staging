@@ -67,6 +67,24 @@ describe("saveMap / deleteMap", () => {
     await deleteMap(NOVEL);
     expect(await getUserDB().maps.get(NOVEL)).toBeUndefined();
   });
+
+  it('写不进去时返回 false，而且那行确实没被盖墓碑', async () => {
+    // iOS 存储满／另一页把库关掉时 put 会 reject。以前这里只 console.error 回 void，
+    // 数据管理那一屏于是把「没删掉」当「删掉了」收行并推云——刷新一次幽灵复活。
+    await saveMap(NOVEL, MAP);
+    const db = getUserDB();
+    const real = db.maps.put.bind(db.maps);
+    db.maps.put = (async () => {
+      throw Object.assign(new Error("QuotaExceededError: 存储已满"), { name: "QuotaExceededError" });
+    }) as unknown as typeof db.maps.put;
+
+    expect(await deleteMap(NOVEL)).toBe(false);
+    const row = (await db.maps.get(NOVEL)) as { deleted?: number };
+    expect(row.deleted, '失败了却把墓碑写了一半').toBeUndefined();
+
+    db.maps.put = real as typeof db.maps.put;
+    expect(await deleteMap(NOVEL), '恢复以后应当删得动').toBe(true);
+  });
 });
 
 describe("saveGraph / deleteGraph", () => {
@@ -86,6 +104,21 @@ describe("saveGraph / deleteGraph", () => {
     await saveGraph(NOVEL, GRAPH);
     expect((await loadGraph(NOVEL)).data).toBeTruthy();
     expect(((await getUserDB().graphs.get(NOVEL)) as { deleted?: number }).deleted).toBeUndefined();
+  });
+
+  it('生成结果存不进去时 saveGraph/saveMap 返回 false（调用方得当场说一句）', async () => {
+    // 生成的那一份只在内存里，落库失败又没人报 ⇒ 屏上有、刷新就没，用户以为存住了
+    const db = getUserDB();
+    const realGraph = db.graphs.put.bind(db.graphs);
+    const realMap = db.maps.put.bind(db.maps);
+    const boom = () => async () => { throw new Error("QuotaExceededError"); };
+    db.graphs.put = boom() as unknown as typeof db.graphs.put;
+    db.maps.put = boom() as unknown as typeof db.maps.put;
+    expect(await saveGraph(NOVEL, GRAPH)).toBe(false);
+    expect(await saveMap(NOVEL, MAP)).toBe(false);
+    db.graphs.put = realGraph as typeof db.graphs.put;
+    db.maps.put = realMap as typeof db.maps.put;
+    expect(await saveGraph(NOVEL, GRAPH), '恢复以后应当存得进去').toBe(true);
   });
 });
 

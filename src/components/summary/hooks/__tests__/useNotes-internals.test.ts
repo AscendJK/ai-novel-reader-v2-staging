@@ -72,6 +72,12 @@ async function flush() {
   await act(async () => { await Promise.resolve(); });
 }
 
+/**
+ * 保存那一串是三段异步（写库 → 改 state → 排云推）。只排一个微任务在整套并跑、机器忙的时候
+ * 会抢输——2026-10-21 覆盖率那一跑就红在这里（`成功后排到最前`拿到的是只含旧条的列表，
+ * 单跑两遍都绿）。所以这一条用 `waitFor`（它自己会 setTimeout 重试），不用 flush。
+ */
+
 const saved = () => repo.saveNote.mock.calls.map((c) => c[0] as NoteItem);
 const STAMP = 1_700_000_000_000;
 /** 两条笔记的固定样本。handler 只会 spread 出对象、再整体换数组，从不就地改，所以可以跨用例共用 */
@@ -152,10 +158,11 @@ describe("useNotes · 新建落库那一笔", () => {
     const hook = renderNotes({ notes: [makeNote({ id: "n-old", content: "旧的一条" })] });
     act(() => hook.result.current.setNoteContent("新的一条"));
     await hook.result.current.handleSaveNote();
-    await flush();
-    expect(hook.result.current.notes.map((n) => n.id)).toEqual(["n-new", "n-old"]);
+    await waitFor(() => {
+      expect(hook.result.current.notes.map((n) => n.id)).toEqual(["n-new", "n-old"]);
+    });
     expect(hook.result.current.noteContent).toBe("");
-    expect(repo.pushNow).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(repo.pushNow).toHaveBeenCalledTimes(1));
   });
 
   it("写库失败：用户刚打的字一个字都不许没，按钮也要松开", async () => {

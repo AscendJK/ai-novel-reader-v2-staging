@@ -196,6 +196,30 @@ if (arm === "race") {
   process.exit(0);
 }
 
+if (arm === "snapwindow") {
+  db.insertNovel({ id: "keep-1", title: "快照窗里的书", author: null, fileName: "k.txt", fileFormat: "txt", totalChars: 1, chapterCount: 1, createdAt: now, updatedAt: now });
+  const backupPath = await db.createBackup();
+  const realBackup = db.db.backup.bind(db.db);
+  // 把快照拖慢：恢复旗必须在 db.backup 还开着的时候就挂上（否则这一段写入会被换库吞掉）
+  db.db.backup = async (dest) => {
+    out.duringSnapshot = db.isRestoringBackup();
+    await new Promise((r) => { setTimeout(r, 300); });
+    return realBackup(dest);
+  };
+  const p = db.restoreBackup(path.basename(backupPath));
+  await new Promise((r) => { setTimeout(r, 80); });
+  out.flagDuring = db.isRestoringBackup();
+  await p;
+  out.flagAfter = db.isRestoringBackup();
+  const Database = (await import("better-sqlite3")).default;
+  const fresh = new Database(process.env.BENCH_DB_PATH, { readonly: true });
+  out.novels = fresh.prepare("select id from novels order by id").all();
+  fresh.close();
+  fs.writeFileSync(OUT, JSON.stringify(out, null, 2));
+  await new Promise((r) => { setTimeout(r, 1500); });
+  process.exit(0);
+}
+
 // 未知 arm
 fs.writeFileSync(OUT, JSON.stringify({ error: `unknown arm ${arm}` }, null, 2));
 process.exit(2);

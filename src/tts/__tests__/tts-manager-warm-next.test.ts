@@ -166,6 +166,30 @@ describe("章末预生成的音频", () => {
     manager.destroy();
   }, 20000);
 
+  it("同一个音色再设一次（读者页初始化会重复调）不许清预热", async () => {
+    const manager = makeManager(2);
+    const first = cb();
+    const chainA = manager.speak(CH1, first).catch(() => {});
+    await flush(20);
+    manager.warmAhead(CH2);
+    await flush(20);
+    releaseAll(CH1[0].text);
+    releaseAll(CH2[0].text);
+    releaseAll(CH2[1].text);
+    await flush(300);
+
+    manager.setVoice("45"); // 与默认值相同：什么都没发生，预热不能丢
+    const second = cb();
+    const chainB = manager.speak(CH2, second).catch(() => {});
+    await flush(250);
+
+    expect(attemptsOf(CH2[0].text), "同值 setVoice 把预热清了 —— 下一章会多合成一遍").toBe(1);
+    manager.stop();
+    await chainA;
+    await chainB;
+    manager.destroy();
+  }, 20000);
+
   it("改了语速/倍速就不认：同一章里不许混着两套语速", async () => {
     const manager = makeManager(2);
     const first = cb();

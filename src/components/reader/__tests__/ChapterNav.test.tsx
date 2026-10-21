@@ -88,7 +88,7 @@ describe("ChapterNav", () => {
     });
     render(<ChapterNav />);
     fireEvent.click(screen.getByText("第一章"));
-    expect(setSelectedChapter).toHaveBeenCalledWith("ch-1");
+    expect(setSelectedChapter).toHaveBeenCalledWith("ch-1", undefined, true);
   });
 
   it("点击收起按钮切换为折叠状态", () => {
@@ -136,7 +136,7 @@ describe("ChapterNav", () => {
 
     await waitFor(() => expect(addChapters).toHaveBeenCalledWith(loaded));
     expect(loadChapters).toHaveBeenCalledWith("novel-1", 0, 21);
-    expect(setSelectedChapter).toHaveBeenCalledWith("ch-2");
+    expect(setSelectedChapter).toHaveBeenCalledWith("ch-2", undefined, true);
     expect(onPicked).toHaveBeenCalled();
     expect(suppressIO, "先抑制 IO，再滚；顺序反了会被 IO 把自己的选中顶掉").toHaveBeenCalledWith("ch-2");
     expect(scrollToChapter).toHaveBeenCalledWith("ch-2");

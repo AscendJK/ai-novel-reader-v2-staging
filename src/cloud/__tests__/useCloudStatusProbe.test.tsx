@@ -20,6 +20,8 @@ const m = vi.hoisted(() => ({
 vi.mock("@/cloud/auth", () => ({
   loadCloudConfig: vi.fn(async () => m.cfg),
   loadCloudSession: vi.fn(async () => m.session),
+  // 探针要走会续期的这一只：过期会话不能拿旧 token 去 ping（续期本身在 auth 的判据里）
+  getLiveSession: vi.fn(async () => (m.session ? { ok: true, session: m.session } : { ok: false, kind: "not_signed_in" })),
 }));
 vi.mock("@/cloud/client", () => ({ pingCloud: m.ping }));
 vi.mock("@/cloud/unsent", () => ({ loadUnsent: () => m.unsent }));

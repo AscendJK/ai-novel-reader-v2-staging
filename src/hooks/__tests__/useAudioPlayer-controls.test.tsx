@@ -28,6 +28,7 @@ const h = vi.hoisted(() => {
     currentChunk: 0,
     pauseCalls: 0,
     seekCalls: [] as number[],
+    replaceCalls: [] as number[],
   };
   const speakCalls: CapturedChunk[][] = [];
   let lastCallbacks: Record<string, unknown> = {};
@@ -52,6 +53,7 @@ const h = vi.hoisted(() => {
     getCurrentGenerationId() { return state.generation; }
     getCurrentChunkIndex() { return state.currentChunk; }
     seekToChunk(i: number) { state.seekCalls.push(i); }
+    replaceChunksAndSeek(_chunks: CapturedChunk[], i: number) { state.replaceCalls.push(i); }
     isPlaying() { return state.playing; }
     isPaused() { return state.paused; }
   }
@@ -71,6 +73,7 @@ import { showToast } from "@/lib/toast-store";
 const USER = "bob";
 const NOVEL = "novel-ctl";
 const CHAPTER = 0;
+const mediaHandlers: Record<string, (() => void) | null> = {};
 const PARAGRAPHS = Array.from({ length: 9 }, (_, i) =>
   `第${i}段：这是一段用于测试朗读控制面的正文内容，长度刚好四十个字左右。`
 );
@@ -88,7 +91,7 @@ beforeEach(() => {
   h.speakCalls.length = 0;
   Object.assign(h.state, {
     playing: false, paused: false, resumeResult: true, generation: 1,
-    currentChunk: 0, pauseCalls: 0, seekCalls: [],
+    currentChunk: 0, pauseCalls: 0, seekCalls: [], replaceCalls: [],
   });
   vi.mocked(showToast).mockClear();
   useTTSStore.getState().reset();
@@ -98,6 +101,15 @@ beforeEach(() => {
     currentParagraph: 0, totalParagraphs: 0,
     autoNextChapter: false, engine: "webspeech",
   });
+  for (const k of Object.keys(mediaHandlers)) delete mediaHandlers[k];
+  Object.defineProperty(navigator, "mediaSession", {
+    configurable: true,
+    value: {
+      metadata: null,
+      setActionHandler: (action: string, handler: (() => void) | null) => { mediaHandlers[action] = handler; },
+    },
+  });
+  (globalThis as Record<string, unknown>).MediaMetadata = class {};
 });
 
 afterEach(() => {
@@ -258,8 +270,40 @@ describe("跳到指定段落", () => {
     expect(useTTSStore.getState().currentParagraph).toBe(5);
   });
 
-  it("还没开播 ⇒ 不 seek，先把位置写进本机断点再开播", async () => {
+  it("续播后向前 seek：把全量 chunk 换回管理器，索引不再被钳到续播点", async () => {
+    localStorage.setItem(`novel-reader-tts-position:${USER}`, JSON.stringify({ novelId: NOVEL, chapterIndex: CHAPTER, paragraph: 5 }));
+    h.state.playing = true;
     const hook = setup();
+    await act(async () => { await hook.result.current.play(); });
+    // 续播从第 5 段所在 chunk 开始 ⇒ 管理器里只有切片；向前 seek 到第 1 段（绝对 chunk 0）
+    h.state.seekCalls.length = 0;
+    h.state.replaceCalls.length = 0;
+
+    act(() => { hook.result.current.seekToParagraph(1); });
+
+    expect(h.state.replaceCalls, "切片里没有 chunk 0，必须换回全量再跳").toEqual([0]);
+    expect(useTTSStore.getState().currentParagraph).toBe(1);
+    // 换回全量之后偏移归零：再往后 seek 用绝对索引，不再减续播偏移
+    act(() => { hook.result.current.seekToParagraph(5); });
+    expect(h.state.seekCalls).toEqual([1]);
+  });
+
+  it("暂停中向前 seek：换 chunk 后仍保持暂停，不许自己出声", async () => {
+    localStorage.setItem(`novel-reader-tts-position:${USER}`, JSON.stringify({ novelId: NOVEL, chapterIndex: CHAPTER, paragraph: 5 }));
+    h.state.playing = false;
+    h.state.paused = true;
+    const hook = setup();
+    await act(async () => { await hook.result.current.play(); });
+    act(() => { useTTSStore.setState({ paused: true }); });
+    h.state.replaceCalls.length = 0;
+
+    act(() => { hook.result.current.seekToParagraph(1); });
+
+    expect(h.state.replaceCalls).toEqual([0]);
+    expect(useTTSStore.getState().paused, "seek 只挪位置，不许把暂停态改成播放").toBe(true);
+  });
+
+  it("还没开播 ⇒ 不 seek，先把位置写进本机断点再开播", async () => {    const hook = setup();
     act(() => { hook.result.current.seekToParagraph(5); });
     await act(async () => { await Promise.resolve(); });
 
@@ -267,5 +311,40 @@ describe("跳到指定段落", () => {
     expect(h.speakCalls.length).toBeGreaterThan(0);
     const saved = JSON.parse(localStorage.getItem(`novel-reader-tts-position:${USER}`) || "null");
     expect(saved).toMatchObject({ novelId: NOVEL, chapterIndex: CHAPTER, paragraph: 5 });
+  });
+});
+
+describe("锁屏 / 通知栏", () => {
+  it("暂停时按 play：只续播，不从整章重新 speak", async () => {
+    const hook = setup();
+    await act(async () => { await hook.result.current.play(); });
+    h.speakCalls.length = 0;
+    h.state.paused = true;
+    h.state.playing = false;
+    act(() => { useTTSStore.setState({ paused: true, playing: false, generating: false }); });
+
+    await act(async () => {
+      mediaHandlers.play?.();
+      await Promise.resolve();
+    });
+
+    expect(useTTSStore.getState().paused).toBe(false);
+    expect(h.speakCalls, "锁屏 play 不许重播整章").toHaveLength(0);
+  });
+
+  it("播放中按 pause 只暂停；已暂停再按 pause 不许自己出声", async () => {
+    const hook = setup();
+    await act(async () => { await hook.result.current.play(); });
+    h.state.playing = true;
+    h.state.paused = false;
+    act(() => { useTTSStore.setState({ paused: false, playing: true, generating: false }); });
+
+    act(() => { mediaHandlers.pause?.(); });
+    expect(h.state.pauseCalls).toBe(1);
+    expect(useTTSStore.getState().paused).toBe(true);
+
+    h.state.paused = true;
+    act(() => { mediaHandlers.pause?.(); });
+    expect(h.state.pauseCalls, "已经暂停时 pause 不能是 toggle").toBe(1);
   });
 });

@@ -108,6 +108,21 @@ describe("浏览器推理 worker 池", () => {
     expect(received[0]?.length).toBe(24000);
   }, 20000);
 
+  it("两 worker 池崩一个：剩下那个照常生成，不许把整池判成未加载", async () => {
+    setWorkerPoolSize(2);
+    await loadModel();
+    expect(mockWorkers).toHaveLength(2);
+
+    mockWorkers[0].fireError("one worker crashed");
+    expect(isModelLoaded(), "死的是 #0，不是整池；全局旗标不许被一格带走").toBe(true);
+
+    const received: Float32Array[] = [];
+    await generateAudio("还活着", { voice: "45" }, (a) => { received.push(a); });
+    expect(received[0]?.length).toBe(24000);
+    expect(mockWorkers[0].generateCount, "失效槽位不许再收任务").toBe(0);
+    expect(mockWorkers[1].generateCount, "存活 worker 必须接住这一发").toBe(1);
+  }, 20000);
+
   it("R-43: 最后一个在飞任务崩溃 → 立即重建；冷却内再崩 → 重试定时器到点重建；期间用户停止则撤表", async () => {
     vi.useFakeTimers();
     const loading = loadModel();

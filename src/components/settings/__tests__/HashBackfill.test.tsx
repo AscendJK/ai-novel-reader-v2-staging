@@ -131,7 +131,12 @@ async function mintSession() {
   cloudStub.live = { ok: true, session: { ...cloudStub.storedSession!, refreshed: false } };
 }
 
-const dataWrites = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data") && c.method !== "GET");
+const dataWrites = () =>
+  fake.calls.filter(
+    (c) =>
+      c.method !== "GET" &&
+      (c.path.includes("/rest/v1/cloud_data") || c.path.includes("/rest/v1/rpc/put_cloud_cell_if_newer")),
+  );
 const bookWrites = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_books") && c.method !== "GET");
 const objectWrites = () => fake.calls.filter((c) => c.path.includes("/storage/v1/") && c.method !== "GET");
 

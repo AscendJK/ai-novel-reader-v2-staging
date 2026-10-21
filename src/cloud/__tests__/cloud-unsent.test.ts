@@ -25,6 +25,7 @@ import { resetCloudSchedules } from "../reset-schedules";
 import { flushUnsent, loadUnsent, noteUnsent, UNSENT_KEY } from "../unsent";
 
 const USER = "unsent-user";
+const OTHER_USER = "unsent-刚登进来的那位";
 const HASH = "c".repeat(64);
 let fake: ReturnType<typeof createFakeCloud>;
 
@@ -171,6 +172,64 @@ describe("E4：那五格推失败要挂账、云回来了要补得回去", () =>
     resetCloudSchedules();
 
     expect(loadUnsent(), "这几格还没上云，换身份／清内存账都不许把它们抹掉").toHaveLength(1);
+  });
+
+  /**
+   * B1（2026-10-21 批次二·真路径那一半）：补发这一只手横跨"读账 → 读书架 → 逐格推 → 写回"好几个 await，
+   * 而身份写在 `localStorage` 的 `sync-username` 上，中途会被换掉（登出、被踢 `handleKicked` 清身份后 reload、
+   * 另一个人登进来）。以前写回那一步现算 `userKey` ⇒ 读的是上一位的账、写进新一位那格。
+   * 现在整趟只认开头那一把键。这两条用的是真推手（`pushNovelCell` 走假云），不是桩出来的调用序。
+   */
+  it("补发在飞的 await 之间换了身份 ⇒ 真推上去的那一格销在开头那一格，刚登进来那位什么也没拿到", async () => {
+    await getUserDB().notes.put({
+      id: "note-b1", novelId: "n1", chapterId: "n1-ch0", chapterTitle: "第一章",
+      content: "断线时写的那条", source: "user", sourceLabel: "", createdAt: 1, updatedAt: 5,
+    } as never);
+    fake.setOptions({ dataWriteForbidden: true });
+    await pushNovelCell("n1", "notes", { cloudFetch: fake.fetchImpl });
+    expect(loadUnsent()).toHaveLength(1);
+
+    fake.setOptions({ dataWriteForbidden: false });
+    let flipped = false;
+    const cloudFetch = async (input: string, init?: RequestInit) => {
+      if (!flipped) { flipped = true; localStorage.setItem("sync-username", OTHER_USER); } // 这一发还在飞的时候换了人
+      return fake.fetchImpl(input, init);
+    };
+
+    const out = await flushUnsent({ cloudFetch });
+
+    expect(out).toMatchObject({ pushed: 1, still: 0 });
+    expect(localStorage.getItem(`${UNSENT_KEY}:${USER}`), "销账销错了格子 ⇒ 上一位那行「有 1 处没上云」永远挂着，下次开机再白推一发").toBeNull();
+    expect(localStorage.getItem(`${UNSENT_KEY}:${OTHER_USER}`), "上一位的账不许搬进刚登进来那位那格").toBeNull();
+  });
+
+  /**
+   * 同一扇窗口里**还剩一处没根治**，这条按现状钉住它（改那一半时这条要跟着改）：
+   * 推手自己那处记账（`cell.ts`／`stack.ts`／`progress.ts` 里 18 处 `noteUnsent`）仍按**当时**的身份落格。
+   * 实测到的后果比立案时轻：上一位欠的那格不会丢（`flushUnsent` 回落开头快照 `latest ?? entry`），
+   * 多出来的是新一位那格里一条指向**别人那本书**的假账——他一开机补发时会因"本机没那本书"当场销掉。
+   * 根治要把补发所属的那把键贯穿到那 18 处，本轮只做 `flushUnsent` 自己那一格。
+   */
+  it("【已知未修·钉现状】换身份那一发失败时，推手把账记到了当时那位（上一位那格不丢，多的是新一位那格一条假账）", async () => {
+    await getUserDB().notes.put({
+      id: "note-b1-bad", novelId: "n1", chapterId: "n1-ch0", chapterTitle: "第一章",
+      content: "断线时写的另一条", source: "user", sourceLabel: "", createdAt: 1, updatedAt: 6,
+    } as never);
+    fake.setOptions({ dataWriteForbidden: true });
+    await pushNovelCell("n1", "notes", { cloudFetch: fake.fetchImpl });
+    expect(loadUnsent()).toHaveLength(1);
+
+    let flipped = false;
+    const cloudFetch = async (input: string, init?: RequestInit) => {
+      if (!flipped) { flipped = true; localStorage.setItem("sync-username", OTHER_USER); }
+      return fake.fetchImpl(input, init); // 云还是不写 ⇒ 这一发失败，走推手自己的记账
+    };
+
+    const out = await flushUnsent({ cloudFetch });
+
+    expect(out).toMatchObject({ pushed: 0, still: 1 });
+    expect(JSON.parse(localStorage.getItem(`${UNSENT_KEY}:${USER}`) || "[]"), "上一位欠的那格必须还留着（E4 不许静默丢）").toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(`${UNSENT_KEY}:${OTHER_USER}`) || "[]"), "现状：推手把这一发的失败记到了当时那位那格＝一条指向别人书的假账").toHaveLength(1);
   });
 
   it("删用户那一趟要把它带走（静态：那份名单里的字面量与模块导出的同一枚）", () => {

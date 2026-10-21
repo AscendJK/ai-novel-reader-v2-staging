@@ -53,6 +53,17 @@ const dbSpies = vi.hoisted(() => ({
   novelPut: vi.fn(),
   chapterPut: vi.fn(),
 }));
+/**
+ * 书架统计那一趟读的是 `ragCache`（2026-10-17 性能审查甲2 从 `toArray()` 改成 `each` 逐条游标，
+ * 因为每行都带着向量字节，整表读＝大书库导入/删除时的主线程长任务＋内存尖峰）。
+ * 原来这四只桩只给 `toArray`——**旧形状还挂在桩上，改回去反而没人红**。现在两枚都给，
+ * 判据钉"只用 `each`、一次都不许 `toArray`"。
+ */
+const ragSpies = vi.hoisted(() => ({
+  each: vi.fn(async (cb?: (entry: Record<string, unknown>) => void) => { void cb; }),
+  toArray: vi.fn(async () => [] as Record<string, unknown>[]),
+  rows: [] as Record<string, unknown>[],
+}));
 const reupload = vi.hoisted(() => vi.fn());
 
 vi.mock("@/db/repositories", () => ({
@@ -62,7 +73,7 @@ vi.mock("@/db/repositories", () => ({
 }));
 
 vi.mock("@/db/database", () => ({
-  sharedDB: { ragCache: { toArray: vi.fn().mockResolvedValue([]) } },
+  sharedDB: { ragCache: { each: ragSpies.each, toArray: ragSpies.toArray } },
   getUserDB: () => ({
     novels: { put: dbSpies.novelPut },
     chapters: { put: dbSpies.chapterPut },
@@ -157,6 +168,12 @@ beforeEach(() => {
   vi.mocked(apiFetch).mockReset();
   dbSpies.novelPut.mockReset().mockResolvedValue(undefined);
   dbSpies.chapterPut.mockReset().mockResolvedValue(undefined);
+  // 游标桩要真把每一行喂给回调（不喂＝产品里那段逐条统计压根没跑，判据成空判）
+  ragSpies.rows = [];
+  ragSpies.each.mockReset().mockImplementation(async (cb?: (e: Record<string, unknown>) => void) => {
+    for (const r of ragSpies.rows) await cb?.(r);
+  });
+  ragSpies.toArray.mockReset().mockResolvedValue([]);
   reupload.mockReset().mockResolvedValue({ ok: true, hashDropped: false });
   stubStatuses({});
 });
@@ -576,5 +593,28 @@ describe("iOS 上文件夹导入那一支整条不出现（方案 A）", () => {
     expect(container.querySelector('#novel-file-input')).not.toBeNull();
     expect(screen.getByText("支持 .txt、.epub 格式，可多选文件")).toBeInTheDocument();
     expect(screen.queryByText(/iPhone\/iPad 上「从文件夹导入」只能整包上传/)).toBeNull();
+  });
+});
+
+describe("BookSelect：向量缓存那行统计只能逐条读（性能审查甲2 的牙）", () => {
+  it("书架数量一变就去统计：只走 each 游标，一次都不许把整表 toArray 进内存", async () => {
+    ragSpies.rows = [
+      { id: "k-n1", novelId: "n1", dim: 512, chunkCount: 3, vectorsBuffer: new Uint8Array(8) },
+      { id: "k-other", novelId: "n9", dim: 512, chunkCount: 3, vectorsBuffer: new Uint8Array(8) },
+    ];
+    freshRows([]);
+    render(<BookSelect />);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // 计数一变（0 → 1）才会去扫表：挂载那一趟是早退的（`savedNovels.length` 没变）
+    freshRows([meta({ id: "n1", title: "要被统计的那本" })]);
+    await rerunShelf();
+    await waitFor(() => expect(ragSpies.each).toHaveBeenCalled());
+
+    expect(ragSpies.toArray, "统计改回整表读＝每行都带向量字节，大书库会造出主线程长任务＋内存尖峰（甲2 修掉的病）").not.toHaveBeenCalled();
+    const state = useRAGStore.getState();
+    expect(state.cachedKeys.has("k-n1"), "本机那本书的缓存键要打上（界面那行「已缓存」读它）").toBe(true);
+    expect(state.cachedKeys.has("k-other"), "别人那本的行不许算成这一台已缓存").toBe(false);
+    expect(state.ragCacheSizeBytes, "字节数按 chunkCount×dim×4 逐条累加").toBe(2 * 3 * 512 * 4);
   });
 });

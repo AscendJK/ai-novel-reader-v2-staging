@@ -150,6 +150,10 @@ export default defineConfig({
       reporter: ["text", "json", "html"],
       exclude: ["node_modules/", "src/test/"],
       /**
+       * 服务端不在下面这组 `thresholds` 里：`coverage.include` 会把没有单测的服务端入口也按 0% 计入，
+       * 把全局均值砸穿。服务端逐文件下限由 `scripts/check-server-coverage.mjs` 在
+       * `test:coverage` 尾部单独卡（核心文件 40/40/40/25，HTTP 接线层有显式 allowlist）。
+       *
        * 回退闸：`npm run test:coverage` 低于这些线就红。数字取 2026-10-20 实测
        * （语句 ≈81.4%／行 ≈81%／函数 ≈74%／分支 ≈62%）下浮一档——守的是"有人删判据"
        * 这一形，不是逼每一笔都涨。只在这一条命令里生效（`npm test` 不插桩）。

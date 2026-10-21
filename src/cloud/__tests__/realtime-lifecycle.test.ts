@@ -21,6 +21,10 @@ const m = vi.hoisted(() => ({
 vi.mock("../auth", () => ({
   loadCloudConfig: m.loadCfg,
   loadCloudSession: m.loadSession,
+  getLiveSession: vi.fn(async () => {
+    const session = await m.loadSession();
+    return session ? { ok: true, session } : { ok: false, kind: "not_signed_in" };
+  }),
 }));
 vi.mock("../progress", () => ({ pullCloudProgress: m.pull }));
 vi.mock("../cell", () => ({ pullCloudCells: m.pull }));

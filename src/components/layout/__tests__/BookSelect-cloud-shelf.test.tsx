@@ -191,7 +191,7 @@ const restCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/"));
  * 拿总数当判据会把这一族改成恒等式（改口径不许顺手把牙磨掉）。
  */
 const booksCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_books"));
-const dataCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data"));
+const dataCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data") || c.path.includes("/rest/v1/rpc/put_cloud_cell_if_newer"));
 const objectCalls = () => fake.calls.filter((c) => c.path.includes("/storage/v1/"));
 
 let fake: FakeCloud;
@@ -393,7 +393,7 @@ describe("读腿落到现有导入链（§19-D-5）", () => {
     //   逐字节的正文比对搬到真浏览器那一档（`e2e/specs/b-cloud-shelf.spec.ts`），别在这里假绿。
     // `skipCloud: true` 是 P2 写腿这一侧的判据：**从云端下来的字节不许再往回传**
     // （那等于白上一次天，还把"云端已有这一本"的幂等问话变成每本都问）。
-    expect(parser.parseFile.mock.calls[0][1]).toEqual({ encoding: "auto", skipCloud: true });
+    expect(parser.parseFile.mock.calls[0][1]).toEqual({ encoding: "auto", skipCloud: true, expectedHash: "h1" });
   });
 
   /**
@@ -459,7 +459,7 @@ describe("读腿落到现有导入链（§19-D-5）", () => {
     // 措辞在第二轮审查后收窄过：原来这一句把"没解析出正文"与"它按指纹认出已在架上了"
     // 并成一句带括号的红字，于是"另一台刚取回过"那一形被说成了失败（见下面那一臂）。
     // 现在这一句只担"解析失败"这一种原因——按指纹跳过那一形走 `[data-cloud-notice]`。
-    await screen.findByText(/没有加入书架：文件内容解析失败/);
+    await screen.findByText(/没有加入书架：解析没通过/);
     expect(screen.queryByText(/已从云端导入/)).toBeNull();
   });
 });
@@ -862,6 +862,19 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
     expect(fake.dataRows(), "云上那五格还在——所以才不能划账").toHaveLength(CLOUD_SHELF_KINDS.length);
   });
 
+  it("退仓时会话不可用 ⇒ 屏幕上要说云上没摘掉、已留待办，不许只 console", async () => {
+    for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: H, json: { items: [] } });
+    const container = await shelfWithBook({ enabled: true, hash: H });
+    cloudStub.live = { ok: false, kind: "not_signed_in" };
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    fireEvent.click(screen.getByTitle("删除此书"));
+    await waitFor(() => expect(noticeOf(container)).toContain("没摘掉"));
+    expect(noticeOf(container)).toContain("待办");
+    expect(noticeOf(container)).toContain("下次同步");
+    expect(deleteNovel, "云上没连上不许把本机删除撤销").toHaveBeenCalledWith("local-1");
+  });
+
   it("云上那一发红 ⇒「没有清除……下次同步这台会再说一遍」必须写在屏幕上，而不许撤销本机那一下硬删", async () => {
     for (const kind of CLOUD_SHELF_KINDS) fake.putData({ kind, key: H, json: { items: [] } });
     const container = await shelfWithBook({ enabled: true, hash: H });
@@ -908,7 +921,7 @@ describe("没指纹的那几本：点名（乙）＋指认原文件（丙）", (
   /** 锚由 node 的 crypto 独立算（拿产品自己那份纯 TS 核对，红了分不清是谁错，同 b4 档 `P_HASH`） */
   const PICK_HASH = createHash("sha256").update(Buffer.from(PICK_BODY, "utf8")).digest("hex");
 
-  const dataWrites = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data") && c.method !== "GET");
+  const dataWrites = () => fake.calls.filter((c) => (c.path.includes("/rest/v1/cloud_data") || c.path.includes("/rest/v1/rpc/put_cloud_cell_if_newer")) && c.method !== "GET");
   /**
    * **列目录**那一发（书架那条读腿）。只能按它自己那条查询串认，不能按"`cloud_books` 上几个 GET"数：
    * 指认那一趟自己就带两发（查这一本在不在云上 ＋ 配额那一发 `select=size_bytes`）——拿总数当判据，

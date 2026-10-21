@@ -83,6 +83,14 @@ test("B4 不支持的扩展名：明确报错，且一本都不落库", async ({
   await expect(shelfCard(page, "旧稿")).toHaveCount(0);
 });
 
+test("B4b 空正文的 .txt：解析失败要上屏，不许静默跳过", async ({ page }) => {
+  await importFiles(page, [txtFile("空稿.txt", "")]);
+
+  // 解析在 hook 里 catch 成 error；BookSelect 必须把它渲染出来，否则用户只看到"没反应"
+  await expect(page.getByText(/没读到任何正文/)).toBeVisible();
+  await expect(shelfCard(page, "空稿")).toHaveCount(0);
+});
+
 test("B5 纯中文无 BOM 的 UTF-16：按 UTF-16 解，不再误判成 GBK 出乱码", async ({ page }) => {
   await importFiles(page, [txtFileUtf16NoBom("utf16旧事.txt", miniNovel("utf16旧事"))]);
   await openBook(page, "utf16旧事");

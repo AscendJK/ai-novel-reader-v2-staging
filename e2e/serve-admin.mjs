@@ -24,7 +24,9 @@ const seed = () => [
   // nv-01 带指纹、nv-02／nv-03 不带：块 4 那一行只读盘点要有个"有带、有不带"的对照（全带或全不带都判不出分不分）
   { id: "nv-01", title: "《萧十一郎》", author: "古龙", fileFormat: "txt", chapterCount: 1, totalChars: 703145, joinCount: 2, contentHash: HASH_A, createdAt: Date.parse("2026-03-01"), ragIndices: [{ engine: "Xenova/bge-small-zh-v1.5", status: "ready", chunkCount: 1200, dim: 512, buildTime: 41000 }] },
   { id: "nv-02", title: "测试书乙", author: null, fileFormat: "epub", chapterCount: 12, totalChars: 2097152, joinCount: 0, createdAt: Date.parse("2026-04-02"), ragIndices: [{ engine: "tfidf", status: "building", chunkCount: 0 }] },
-  { id: "nv-03", title: "测试书丙", author: "某人", fileFormat: "txt", chapterCount: 30, totalChars: 51200, joinCount: 1, createdAt: Date.parse("2026-05-03"), ragIndices: [] },
+  // nv-03 的两格故意不是数字：上传端点不校验形状，管理页必须把它们当字面量显示，不许执行。
+  // 判据 AD10 靠这两格；改回数字就等于把那条判据的现场撤了。
+  { id: "nv-03", title: "测试书丙", author: "某人", fileFormat: "txt", chapterCount: '<img src=x onerror="window.__adminXss=1">', totalChars: '<img src=y onerror="window.__adminXss=2">', joinCount: 1, createdAt: Date.parse("2026-05-03"), ragIndices: [] },
 ];
 
 /**

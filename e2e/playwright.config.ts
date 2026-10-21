@@ -32,6 +32,17 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
+  /**
+   * 并发数钉在这里，不再靠 CI 传 `--workers=2`（2026-10-21 之前只有 `release-backend.yml` 传了，
+   * `pages.yml` 和本机 `npm run e2e` 都走默认＝本机核数一半＝8，于是同一套代码在三个地方跑出三种结论）。
+   * 实测（本机 2026-10-21）：默认并发下整套连跑两次，第一次 E8 红（`20s` 断言等不到），
+   * 第二次换成 E3 红（33.1s 撞天花板）；两条单跑分别 17.6s／12.7s 都绿，`--workers=2` 整套
+   * `234 passed (12.1m)` 全绿 ⇒ 红是并发负载下的时序红，不是产品形状。
+   * 为什么是 2 不是 1：D 组每条开头的"真 boot + 从 IndexedDB 读回书架 + 登录"耗时随并发线性恶化
+   * （`--workers=1` 单条 2.7s，`--workers=10` 起 D5/D7/D8 偶发红），而 runner 是 4 核，2 既是真实容量也可复现。
+   * 刻意不抬全局 `expect` 预算：那会把判别力一起放掉（见上面 5s 那段注释）。
+   */
+  workers: 2,
   reporter: [
     ["list"],
     ["html", { outputFolder: path.join(repoRoot, "playwright-report"), open: "never" }],

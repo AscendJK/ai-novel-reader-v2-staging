@@ -311,6 +311,22 @@ describe("判据 T3C｜甲：开机那一趟只要云端登录着就拉一次（
     expect(不带.length, "只剩 `applySyncData` 那一处不带：定时器／推送那一趟拉五发不是甲批的预算（这一处要是也带上，每趟同步都多五发公网）").toBe(1);
   });
 
+  it("顺序是硬的：先拉完五格再补推账（反序会把本机旧值推到云上、再盖掉云上新值）", async () => {
+    await seedLocalOnShelf("b1");
+    serve([srv("b1")]);
+    const order: string[] = [];
+    PROGRESS.mockImplementation(async () => { order.push("progress"); return out(); });
+    CELLS.mockImplementation(async (kind: string) => { order.push(kind); return out(); });
+    STACKS.mockImplementation(async (kind: string) => { order.push(kind); return out(); });
+    FLUSH_UNSENT.mockImplementation(async () => { order.push("flush"); return { pushed: 0, still: 0 }; });
+
+    await run(true);
+
+    expect(order, "补推排在拉格前面＝本机那份旧值先上云，随后拉下来的云上新值又被它盖掉").toEqual([
+      "progress", "notes", "summaries", "maps", "graphs", "flush",
+    ]);
+  });
+
   it("E4 那张待补推账：**开机／登录那一趟**补一次，定时器那一趟**不补**（不许每 30 秒去刷那朵云）", async () => {
     await seedLocalOnShelf("b1");
     serve([srv("b1")]);

@@ -78,12 +78,15 @@ jobs:
       # 读回书架 + 登录"，这一步耗时随并发线性恶化——`--workers=1` 单条 2.7 秒，`--workers=10`
       # 起 D5/D7/D8 会偶发红（红在登录遮罩与 hit-test 的 3 秒预算上，不是产品形状）。
       # runner 是 4 核，2 worker 既是它的真实容量也让这一档在不同代机器上可复现。
+      # 2026-10-21：这个数搬进 `e2e/playwright.config.ts` 的 `workers: 2`，命令不再传旗标。理由：
+      # 以前只有这里传，`pages.yml` 与本机 `npm run e2e` 都吃默认＝本机核数一半＝8，同一套代码在
+      # 三个地方跑出三种结论（本机默认并发连跑两次，E8／E3 各随机红一次、单跑都绿）。
       # 首次跑还要盯的已知风险：runner 上没有本机的中文字体度量，G4b（地点详情弹窗溢出）与
       # B10（跳章落点）这类**按像素判**的用例在 Linux 上可能更紧也可能更松。
       - name: Browser journeys (全量 224 条：chromium 188 + 构建产物 8 + 管理页 28)
         run: |
           npx playwright install --with-deps chromium
-          npm run e2e -- --workers=2
+          npm run e2e
 
       - name: Upload browser report (只在失败时留证据)
         if: failure()

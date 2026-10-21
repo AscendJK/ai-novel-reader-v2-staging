@@ -67,8 +67,16 @@
    - 你**重跑一次第 4 步**，那三句就生效——**云端存过的那几行口味会被删掉**（这是唯一一处会删东西的地方，删的就是它）；
    - 本机那一套字号／朗读参数不受影响（那些只存在各台设备的浏览器里，不上云）；
    - 顺序不能反（先删再紧）：旧行还在时那句收紧会失败、整段一起回滚。脚本里就是按这个顺序写的。
+9. **2026-10-21 起多了两路「写前先问云端」的函数**：
+   - 脚本第 5b 步两只**合并函数**：笔记与摘要改成把整叠交给云端，由云端在一行锁里合并再返回，避免两台同时写同一格时丢掉对面刚加的条目。**这一版还给它加了钳未来戳**：条目上那把比现在晚 24 小时以上的设备戳不可信，云端把它钳成到达时刻（与 5c 的 CAS 同一把尺）。不钳的后果是那一格被一枚走到未来的钟毒死——之后每台机器的真实编辑都比不过它（推不上云，界面还说"已同步"），而取回那趟按到达时刻判定"云上更新"，会把你这台刚写的那条盖掉。
+     **窗之内那一档是拍定的口径，不是漏掉的 bug**：对面设备钟快不到 24 小时时，它那一条就算新、会盖掉这台更晚写的那条。2026-10-21 制作人拍**甲＝保持 24 小时、不收窄**（只有三个人用，且撞到的前提是有人手动把系统时间设错）；守着这一格的 4 条表征判据在 `src/cloud/__tests__/cloud-progress.test.ts` 的 P4 与 `cloud-cell.test.ts` 的 C3，将来要收窄必须连那 4 条＋假云钳位＋本文件这三处 `interval '24 hours'` 一起改并重新拍。
+   - 脚本第 5c 步一只 **CAS 函数** `put_cloud_cell_if_newer`：进度／地图／图谱改成先比时间戳再落库，迟到的那封旧写会被云端挡下（回 `won:false`），不会再把新位置／新地图顶回去。手动那颗「换回之前那份」例外——它算这台设备当下的一个新决定，时刻一定比它要顶掉的那一行新。
+   **这一版共加三只函数，不碰表结构、不碰任何策略**，但**旧云必须把整段脚本再跑一次**才会装上。没装之前，五类改动都会**明确失败并提示升级**（界面原话是“云端还没升级写入函数……请到云控制台重新运行建库脚本”，不会退回旧的整叠覆盖写法）；把脚本重跑一遍就恢复。
+   2026-10-21 又改了第 5b 那两只函数的**合并规则**（钳未来戳，见上一条）。函数名与数量都没变，所以**看不出差别的那些项照常绿**——要确认这一版装上了没，跑 `npm run probe:cloud-merge`：第 12 臂 `CLAMP=ok` 才算装上，旧云会在这一臂明确红（`CLAMP_NOT_APPLIED`，红就是"还没重跑"，不是云端坏了）。
+   - 旧版客户端仍可能按旧写法整叠覆盖；要让这两条保护真正成立，所有设备都要更新到这一版。
+10. **云端没登录时改的东西不再丢**：以前云端未登录（或登录过期）时，本地改动只会停在“没发出去”；现在进度／笔记／摘要／地图／图谱都会记一笔待补账，登录成功之后应用先拉一遍云端这五类，再把待补账补发上去。界面上的提示原文是“云端未登录期间改的，登录云端后会自动补上”。
 
-**跑完自己核一眼**（新开一条查询，一段一段跑，这四发都是只读）：
+**跑完自己核一眼**（新开一条查询，一段一段跑，这几发都是只读）：
 
 ```sql
 -- ① 策略条数，判据＝32 行（books 4 ＋ data 4 ＋ 向量五表×4 ＋ 桶侧 4）
@@ -89,9 +97,19 @@ select id, public, file_size_limit from storage.buckets where id='library';
 -- ④ 触发器，判据＝一行 cloud_data_arrived
 select tgname from pg_trigger
  where tgrelid='public.cloud_data'::regclass and not tgisinternal;
+
+-- ⑤ 合并＋CAS 函数，判据＝三行且 prosecdef 都是 f（security invoker，走调用者的 RLS）
+select proname, prosecdef from pg_proc
+ where proname in ('merge_cell_json','merge_cloud_cell','put_cloud_cell_if_newer') order by 1;
+
+-- ⑥ 函数授权：判据＝合并与 CAS 两路都 authenticated 为 t、anon 为 f
+select has_function_privilege('authenticated','public.merge_cloud_cell(text,text,jsonb,timestamptz)','execute') as merge_auth_ok,
+       has_function_privilege('anon','public.merge_cloud_cell(text,text,jsonb,timestamptz)','execute') as merge_anon_must_be_false,
+       has_function_privilege('authenticated','public.put_cloud_cell_if_newer(text,text,jsonb,timestamptz,boolean)','execute') as cas_auth_ok,
+       has_function_privilege('anon','public.put_cloud_cell_if_newer(text,text,jsonb,timestamptz,boolean)','execute') as cas_anon_must_be_false;
 ```
 
-这四发都对上就建完了。第 ④ 发少一行＝那只盖到达时刻的触发器没落地；第 ① 发少于 32 行最常见是少了某一面的一条 `for update`，症状是同一本书第二次往上写被挡。
+这几发都对上就建完了。第 ④ 发少一行＝那只盖到达时刻的触发器没落地；第 ① 发少于 32 行最常见是少了某一面的一条 `for update`，症状是同一本书第二次往上写被挡。第 ⑤ 发少于三行或 `prosecdef` 是 `t`＝合并／CAS 函数没建全或是 security definer，别放上线；第 ⑥ 发任何一格 `…_must_be_false` 不是 `f`＝匿名也能调这只函数，按脚本里的 `revoke` 重新跑一遍。
 
 两点说明：
 
@@ -260,6 +278,8 @@ select tgname from pg_trigger
 | 云端没有响应 | 地址连不上（域名抄错、或这台机器出不了网） | 把「项目地址」整串核对一遍 |
 | 还没登录云端账号 | 还没登录，或者**会话过期了**（会话只有 1 小时，到期会自动续；续不上就要重登） | 「退出云端」→ 填邮箱＋密码 → 「登录云端」 |
 | 那张表还没建 / 没给这个登录角色授权 / 那只桶还没建 / 不满足策略 | 建库脚本没跑全（表、桶、三十二条策略） | 照本文前面的步骤把建库脚本跑一遍——红字里会点名缺哪一样 |
+| 云端还没升级笔记/摘要的合并函数 / `rpc_missing` | 这朵云是 2026-10-21 之前建的，少了脚本第 5b 步的合并函数或第 5c 步的 CAS 函数 | 把 `server/cloud-schema.sql` 整段再跑一次（幂等；只加函数，不碰已有数据），然后重试那一发 |
+| 某条笔记／摘要在这台怎么改都上不了云，刷新后又变回对面那一份 | 那一格里存着一条比现在晚 24 小时以上的设备戳（对面那台系统时间跑到未来去了），按旧版规则它永远赢 | 把整段脚本再跑一次装上"合并腿钳未来戳"那一版（重跑后那一格会被下一次写入自动恢复），并把钟不准那台的时间改准 |
 | 邮箱或密码不对 | 账号还没建（或密码写错） | 云控制台 Authentication → Users → Add user |
 
 顶栏那枚按钮同一条信息也会写一遍（面板里「云端书库：云端故障」下面那行），

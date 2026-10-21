@@ -27,7 +27,8 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { sharedDB, getUserDB, setCurrentUser } from "@/db/database";
 import { saveNovel, setNovelContentHash, saveNote, saveSummary, deleteNote } from "@/db/repositories";
 import { createFakeCloud, FAKE_ACCOUNT, type FakeCloud } from "../fake-cloud";
-import type { CloudConfig, CloudSession } from "../client";
+import { CLOUD_ERROR_TEXT, mergeCloudCell, type CloudConfig, type CloudSession } from "../client";
+import { loadUnsent } from "../unsent";
 import { saveCloudConfig, signInCloud, saveCloudSession, clearCloudSession } from "../auth";
 import {
   cellPullText,
@@ -50,15 +51,38 @@ let fake: FakeCloud;
 let cfg: CloudConfig;
 let session: CloudSession;
 
-const posts = () => fake.calls.filter((c) => c.method === "POST" && c.path.includes("/rest/v1/cloud_data"));
-/** 打到 `cloud_data` 那一张表的那些发。`fake.calls` 里还可能有 auth 层续期那一发 `POST /auth/v1/token`（见 no_hash 那一臂） */
-const dataCalls = () => fake.calls.filter((c) => c.path.includes("/rest/v1/cloud_data"));
+/** 写那一叠的那一发＝合并 RPC（B 口径之后不再有直写 `cloud_data` 的 POST） */
+const posts = () =>
+  fake.calls.filter((c) => c.method === "POST" && c.path.includes("/rest/v1/rpc/merge_cloud_cell"));
+/** 打到 `cloud_data` 表或合并 RPC 的那些发。`fake.calls` 里还可能有 auth 层续期那一发 `POST /auth/v1/token`（见 no_hash 那一臂） */
+const dataCalls = () =>
+  fake.calls.filter(
+    (c) => c.path.includes("/rest/v1/cloud_data") || c.path.includes("/rest/v1/rpc/merge_cloud_cell"),
+  );
 /** 下云那一读的**整条 URL**（`c.path` 是剥掉查询的那一半，判"查询串里有没有 `deleted=is.false`"必须看 url） */
 const getCalls = (kind: CloudCellKind) =>
   fake.calls.filter((c) => c.method === "GET" && c.url.includes("/rest/v1/cloud_data") && c.url.includes(`kind=eq.${kind}`));
 const rowsOf = (kind: CloudCellKind) => fake.dataRows().filter((r) => r.kind === kind);
 /** 那一格真正送出去的正文（不是假云造出来的返回值） */
-const body = () => JSON.parse(fake.lastBody("POST")) as { kind: string; key: string; json: { items: Record<string, unknown>[] }; updated_at: string; arrived_at?: string; deleted?: boolean };
+/**
+ * 那一格真正送出去的正文（RPC 的参数包成旧判据习惯的形状，断言不用逐条改）：
+ * `p_kind/p_key/p_json/p_updated_at` → `kind/key/json/updated_at`。
+ * 刻意**不含** `arrived_at`（那一列本来就不该由客户端送）。
+ */
+const body = () => {
+  const raw = JSON.parse(posts().at(-1)?.body ?? "{}") as {
+    p_kind?: string;
+    p_key?: string;
+    p_json?: { v?: number; items: Record<string, unknown>[] };
+    p_updated_at?: string;
+  };
+  return {
+    kind: raw.p_kind,
+    key: raw.p_key,
+    json: raw.p_json as { v: number; items: Record<string, unknown>[] },
+    updated_at: raw.p_updated_at,
+  };
+};
 const localNotes = () => getUserDB().notes.toArray();
 const localSummaries = () => getUserDB().summaries.toArray();
 
@@ -116,13 +140,14 @@ describe("判据 C1｜两道闸与没指纹：一发都不许出去（⑩／㉞�
     expect(fake.calls).toHaveLength(0);
   });
 
-  it("没登录＝零请求，落点 skipped(signed_out)", async () => {
+  it("没登录＝零网络请求，但这一叠要挂账（signed_out），登录后自动补", async () => {
     await seedNovel("N1", "一本", 5, HASH);
     await saveNote(note("N1", "n1", 1, NOW) as never);
     await clearCloudSession();
     expect(await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW }))
-      .toEqual({ status: "skipped", why: "signed_out" });
+      .toEqual({ status: "failed", reason: "not_signed_in" });
     expect(fake.calls).toHaveLength(0);
+    expect(loadUnsent()).toContainEqual({ kind: "notes", key: HASH, reason: "signed_out" });
   });
 
   it("这一本没指纹＝不发（拿本机 novelId 顶上去会把笔记挂到别本书上）", async () => {
@@ -152,9 +177,12 @@ describe("判据 C2｜那一行长什么样：key 认指纹、条目只带索引
     const out = await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
     expect(out.status).toBe("pushed");
     expect(posts()).toHaveLength(1);
+    // B 口径：写只走 RPC，不许再有直写 cloud_data 的 POST
+    expect(fake.calls.filter((c) => c.method === "POST" && c.path.includes("/rest/v1/cloud_data"))).toHaveLength(0);
     const sent = body();
     expect(sent.kind).toBe("notes");
     expect(sent.key).toBe(HASH);
+    expect(sent.json.v).toBe(1);
     expect(sent.json.items).toHaveLength(1);
     const item = sent.json.items[0];
     expect(item.chapterIndex).toBe(2);
@@ -171,6 +199,9 @@ describe("判据 C2｜那一行长什么样：key 认指纹、条目只带索引
     await pushNovelCell("N1", "summaries", { cloudFetch: fake.fetchImpl, now: NOW });
     const sent = body();
     expect("arrived_at" in sent).toBe(false);
+    // 上面那个 `body()` 是自己重建的四列——真加一列它也看不见。这里直接读原始 JSON 的键。
+    const raw = JSON.parse(posts().at(-1)?.body ?? "{}") as Record<string, unknown>;
+    expect(Object.keys(raw).sort()).toEqual(["p_json", "p_key", "p_kind", "p_updated_at"]);
     expect(sent.updated_at).toBe(new Date(NOW).toISOString());
   });
 
@@ -272,6 +303,28 @@ describe("判据 C3｜下云逐条比两把戳：赢家落进本机，云上那�
     expect(s.absurd).toBe(1);
     expect(s.applied).toBe(1);
     expect((await localNotes()).find((n) => n.id === "c1")?.content).toBe("云端那条");
+  });
+
+  /**
+   * A10（2026-10-21 批次二）：**可信窗之内**那一档从来没钉过（旧臂只有差过 24 小时的）。
+   * 现状是"钟快那台赢"：另一台快了 2 小时（还在窗内，㉛ 说这把钟还算话），本机这一刻刚改的那一条
+   * 就被判成旧的、被覆盖。这一条按现状钉住，不是承认它对——要不要把窗收窄是口径问题，要制作人拍；
+   * 拍了改的那一半要连这条与 `cloud-progress.test.ts` P4 那两条表征臂一起改。
+   */
+  it("【表征·钉现状】对面那台钟快 2 小时（窗内）⇒ 它算新，本机这一刻的编辑被盖掉", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "c1", 1, NOW, "本机这一刻刚改的一条") as never);
+    const fast = NOW + 2 * 3_600_000;
+    await seedCloudNotes(
+      [{ id: "c1", chapterIndex: 1, chapterTitle: "第2章", content: "钟快那台写的一条", source: "user", sourceLabel: "读者", createdAt: NOW - 9000, updatedAt: fast }],
+      ARRIVED_OK, new Date(fast).toISOString(),
+    );
+
+    const s = await pullCloudCells("notes", { cloudFetch: fake.fetchImpl, now: NOW });
+
+    expect(s.absurd, "差 2 小时在 24 小时窗内，这一行不许被算成离谱钟").toBe(0);
+    expect(s.applied).toBe(1);
+    expect((await localNotes()).find((n) => n.id === "c1")?.content, "现状：钟快那台赢（改口径要连这条一起改）").toBe("钟快那台写的一条");
   });
 
   it("索引在本机对不上（换过文件）→ 照样落进来，落成'这本书的笔记但没有章'，并数进 unmapped", async () => {
@@ -675,11 +728,11 @@ describe("判据 C7｜两设备往返：A 推 → B 拉 → B 加自己那条再
   });
 
   /**
-   * 写前读云再合并（2026-10-21 拍定）：B 没先拉、本机只有自己那条时，
-   * push 会先读云上那一格，按 id＋updatedAt 合并再写，A 刚推上去的 n1 不会被吞。
-   * 旧行为（整叠后写覆盖）的代价原先钉在这条里；这次改成新口径后，这条也改成新判据。
+   * 服务端原子合并（2026-10-21 B 口径）：B 没先拉、本机只有自己那条时，
+   * 整叠交给 merge_cloud_cell，服务端按 id＋updatedAt 合并，A 刚推上去的 n1 不会被吞。
+   * 旧行为（整叠后写覆盖）的代价原先钉在这条里；换成 RPC 后仍要钉住“两条都在”。
    */
-  it("B 没拉就推 ⇒ 写前读云并合并，云上两条都在", async () => {
+  it("B 没拉就推 ⇒ 服务端合并，云上两条都在", async () => {
     await seedNovel("N1", "一本", 5, HASH);
     await saveNote(note("N1", "n1", 1, NOW - 3000, "A 写的那条") as never);
     await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
@@ -715,5 +768,82 @@ describe("判据 C7｜两设备往返：A 推 → B 拉 → B 加自己那条再
     await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW + 6000 });
     cell = rowsOf("notes")[0].json as { items: Array<{ id: string; content: string }> };
     expect(cell.items.find((i) => i.id === "n1")?.content).toBe("本机新");
+  });
+
+  it("对面那枚 >24h 的未来戳被合并腿钳掉：本机后来的编辑能赢，那一格不再被毒死", async () => {
+    // 2026-10-21 制作人拍「甲」：§5b 与 §5c 用同一把尺。不钳的形状是——那一格谁也改不动
+    // （推上去永远比不过 2099，客户端却报"已同步"），而下一趟取回按到达时刻判定"云上更新"，
+    // 会把本机这条直接盖掉＝静默丢数据。这里用真表尺（Date.now），因为钳的目标就是"本次到达时刻"。
+    await seedNovel("N1", "一本", 5, HASH);
+    const real = Date.now();
+    const absurd = real + 30 * 24 * 3600_000;
+    fake.putData({
+      kind: "notes", key: HASH,
+      json: { v: 1, items: [{ id: "n1", chapterIndex: 1, chapterTitle: "第2章", content: "对面钟快了那条", createdAt: real - 10000, updatedAt: absurd }] },
+      updated_at: new Date(absurd).toISOString(),
+    });
+    await saveNote(note("N1", "n1", 1, real + 10_000, "本机这条") as never);
+    expect((await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: real + 11_000 })).status).toBe("pushed");
+
+    const row = rowsOf("notes")[0];
+    const cell = row.json as { items: Array<{ id: string; content: string; updatedAt: number }> };
+    expect(cell.items.find((i) => i.id === "n1")?.content, "未来戳没被钳掉：本机这条永远推不上去").toBe("本机这条");
+    expect(cell.items.find((i) => i.id === "n1")!.updatedAt, "云上存的还是那枚 2099 那类戳 ⇒ 下一趟取回又会盖人").toBeLessThan(
+      real + 24 * 3600_000,
+    );
+    expect(Date.parse(String(row.updated_at)), "行上那把未来戳还留着").toBeLessThan(real + 24 * 3600_000);
+  });
+
+  it("B 口径：云端还是老库（没有 merge_cloud_cell）⇒ failed(rpc_missing)、零落库、挂账，文案点明重跑 SQL", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 1, NOW) as never);
+    fake.setOptions({ mergeRpcMissing: true });
+
+    const out = await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(out).toEqual({ status: "failed", reason: "rpc_missing" });
+    expect(rowsOf("notes"), "缺函数时不许偷偷退回旧的整叠写").toHaveLength(0);
+    expect(fake.calls.filter((c) => c.method === "POST" && c.path.includes("/rest/v1/cloud_data"))).toHaveLength(0);
+    expect(loadUnsent()).toContainEqual({ kind: "notes", key: HASH, reason: "rpc_missing" });
+    expect(CLOUD_ERROR_TEXT.rpc_missing).toContain("重新运行");
+  });
+
+  it("云上那一格形状不认识 ⇒ RPC 拒绝、本机不盲写、挂账", async () => {
+    await seedNovel("N1", "一本", 5, HASH);
+    await saveNote(note("N1", "n1", 1, NOW) as never);
+    fake.putData({
+      kind: "notes",
+      key: HASH,
+      json: { v: 2, items: [] },
+      updated_at: new Date(NOW).toISOString(),
+    });
+    const before = JSON.stringify(rowsOf("notes"));
+
+    const out = await pushNovelCell("N1", "notes", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(out).toEqual({ status: "failed", reason: "server" });
+    expect(JSON.stringify(rowsOf("notes"))).toBe(before);
+    expect(loadUnsent()).toContainEqual({ kind: "notes", key: HASH, reason: "server" });
+  });
+
+  it("两发 RPC 写同一格（未拉过的两台）：服务端合并后两边条目都在", async () => {
+    const item = (id: string, ms: number) => ({
+      id, chapterIndex: null, chapterTitle: "", content: id, createdAt: ms, updatedAt: ms,
+    });
+    await Promise.all([
+      mergeCloudCell(
+        cfg,
+        session,
+        { kind: "notes", key: "hash-RACE", json: { v: 1, items: [item("a", NOW)] }, updated_at: new Date(NOW).toISOString() },
+        { cloudFetch: fake.fetchImpl },
+      ),
+      mergeCloudCell(
+        cfg,
+        session,
+        { kind: "notes", key: "hash-RACE", json: { v: 1, items: [item("b", NOW + 1)] }, updated_at: new Date(NOW + 1).toISOString() },
+        { cloudFetch: fake.fetchImpl },
+      ),
+    ]);
+    const row = fake.dataRows().find((r) => r.key === "hash-RACE");
+    const items = (row?.json as { items: Array<{ id: string }> } | undefined)?.items ?? [];
+    expect(items.map((i) => i.id).sort()).toEqual(["a", "b"]);
   });
 });

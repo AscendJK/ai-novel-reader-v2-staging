@@ -36,13 +36,16 @@
     "audit:discrimination": "node scripts/audit-discrimination.mjs",
     "test:watch": "vitest",
     "test:ui": "vitest --ui",
-    "test:coverage": "vitest --coverage",
+    "test:coverage": "vitest run --coverage && node scripts/check-server-coverage.mjs",
+    "check:server-coverage": "node scripts/check-server-coverage.mjs",
+    "probe:cloud-merge": "node scripts/probe-cloud-merge-rpc.mjs",
     "e2e": "playwright test --config e2e/playwright.config.ts",
     "e2e:smoke": "playwright test --config e2e/playwright.config.ts specs/a-smoke.spec.ts",
     "e2e:ab": "playwright test --config e2e/playwright.config.ts specs/a-smoke.spec.ts specs/b-import.spec.ts",
     "e2e:built": "playwright test --config e2e/playwright.config.ts --project=build",
     "e2e:headed": "playwright test --config e2e/playwright.config.ts --headed",
     "e2e:real": "playwright test --config e2e/playwright.real.config.ts",
+    "e2e:cloud": "playwright test --config e2e/playwright.cloud.config.ts",
     "e2e:report": "playwright show-report"
   },
   "dependencies": {
