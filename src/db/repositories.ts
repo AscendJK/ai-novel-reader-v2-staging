@@ -38,8 +38,36 @@ export async function saveNovel(novel: Novel): Promise<void> {
   }
 }
 
+/**
+ * A5：`ChapterRecord` 不再带正文（目录行读一行＝整行字节，正文住在这张表里就必然白读整本书）。
+ * 对外的形状仍是"带正文的章节"，所以读法一律过 `bodiesByIds` 合一次；类型上留着 `content`
+ * 是让下游（朗读／滚动／摘要／RAG）不必跟着改，只有**直接摸表**的地方要显式取正文。
+ */
+export type ChapterWithBody = ChapterRecord & { content: string };
+
+/** 按章 id 批量取正文：一次 `bulkGet` 一批，缺的那格回空串（与旧的"未加载＝空"同一口径） */
+async function bodiesByIds(db: ReturnType<typeof getUserDB>, ids: string[]): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const BATCH_SIZE = 500;
+  for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+    const rows = await db.chapterBodies.bulkGet(ids.slice(i, i + BATCH_SIZE));
+    for (const r of rows) if (r) map.set(r.id, r.content);
+  }
+  return map;
+}
+
+/**
+ * 一本书的全部正文（章 id → 文本）。给"要全文但必须保留目录行原有集合"的读法用
+ * （如重传后端：它送的是表里那一套行，含软删章，不能换成 `loadNovel` 的过滤口径）。
+ */
+export async function loadChapterTexts(novelId: string): Promise<Map<string, string>> {
+  const db = getUserDB();
+  const ids = await db.chapters.where("novelId").equals(novelId).primaryKeys();
+  return bodiesByIds(db, ids);
+}
+
 async function writeNovelOnce(db: ReturnType<typeof getUserDB>, novel: Novel): Promise<void> {
-  await db.transaction("rw", db.novels, db.chapters, async () => {
+  await db.transaction("rw", db.novels, db.chapters, db.chapterBodies, async () => {
     await db.novels.put({
       id: novel.id,
       title: novel.title,
@@ -53,21 +81,30 @@ async function writeNovelOnce(db: ReturnType<typeof getUserDB>, novel: Novel): P
       contentHash: novel.contentHash,
     });
 
+    // **这一发是整本覆盖**：`novel.chapters` 里哪一章的 `content` 是空串，那一章的正文就会被抹掉
+    // （拆表之前也是同一形状——旧写法同样按空串写行）。所以拿懒加载回来的 `Novel` 直接 saveNovel
+    // 一直都会丢正文，拆表之后仍然会；要改哪一章就走 `loadChapter`＋整本重写那条路，别拿窗口糊回去。
     const chapterRecords = novel.chapters.map((ch) => ({
       id: ch.id,
       novelId: ch.novelId,
       index: ch.index,
       title: ch.title,
-      content: ch.content,
       startOffset: ch.startOffset,
       endOffset: ch.endOffset,
     }));
+    const bodyRecords = novel.chapters.map((ch) => ({
+      id: ch.id,
+      novelId: novel.id,
+      content: ch.content ?? "",
+    }));
 
     await db.chapters.where("novelId").equals(novel.id).delete();
+    await db.chapterBodies.where("novelId").equals(novel.id).delete();
     // 分批写入以防止 IndexedDB 事务超时（每批 500 条）
     const BATCH_SIZE = 500;
     for (let i = 0; i < chapterRecords.length; i += BATCH_SIZE) {
       await db.chapters.bulkPut(chapterRecords.slice(i, i + BATCH_SIZE));
+      await db.chapterBodies.bulkPut(bodyRecords.slice(i, i + BATCH_SIZE));
     }
   });
 }
@@ -174,16 +211,19 @@ export async function loadNovel(novelId: string, chapterIndex?: number, loadAllC
       chaptersToLoad = allChapterRecords.slice(start, end);
     }
 
-    // 构建完整的章节目录（所有章节都有标题，但只有部分有内容）
-    const loadedIndices = new Set(chaptersToLoad.map(ch => ch.index));
+    // 构建完整的章节目录（所有章节都有标题）。**只有窗口那几章去取正文**——
+    // 拆表之前这里是 `ch.content` 直接读，那一发把整本书的正文都搬进了内存（A5 的病）。
+    const loadedIds = new Set(chaptersToLoad.map(ch => ch.id));
+    const bodies = await bodiesByIds(db, [...loadedIds]);
     const chapters = allChapterRecords.map((ch) => ({
       id: ch.id,
       novelId: ch.novelId,
       index: ch.index,
       title: ch.title,
-      content: loadedIndices.has(ch.index) ? ch.content : "",  // 未加载的章节内容为空
+      content: loadedIds.has(ch.id) ? (bodies.get(ch.id) ?? "") : "",  // 未加载的章节内容为空
       startOffset: ch.startOffset ?? 0,
-      endOffset: ch.endOffset ?? ch.content.length,
+      // 缺这格的旧行由 v7 迁移补成确定值；这里**不许**再拿正文长度兜底（那会把白读从另一条路带回来）
+      endOffset: ch.endOffset ?? ch.startOffset ?? 0,
     }));
 
     return {
@@ -200,8 +240,8 @@ export async function loadNovel(novelId: string, chapterIndex?: number, loadAllC
   }
 }
 
-/** 加载指定章节（用于懒加载） */
-export async function loadChapter(novelId: string, chapterIndex: number): Promise<ChapterRecord | null> {
+/** 加载指定章节（用于懒加载）。正文按这一章的 id 单独取，目录行本身不带它 */
+export async function loadChapter(novelId: string, chapterIndex: number): Promise<ChapterWithBody | null> {
   const db = getUserDB();
   try {
     // Use index filter instead of loading all chapters
@@ -210,24 +250,27 @@ export async function loadChapter(novelId: string, chapterIndex: number): Promis
       .equals(novelId)
       .and((ch) => ch.index === chapterIndex && !ch.deleted)
       .first();
-    return chapter || null;
+    if (!chapter) return null;
+    const bodies = await bodiesByIds(db, [chapter.id]);
+    return { ...chapter, content: bodies.get(chapter.id) ?? "" };
   } catch (e) {
     console.error("loadChapter failed:", e);
     return null;
   }
 }
 
-/** 批量加载章节（用于懒加载） */
-export async function loadChapters(novelId: string, startIndex: number, count: number): Promise<ChapterRecord[]> {
+/** 批量加载章节（用于懒加载）：一次 bulkGet 拿这一窗口的正文，不许逐章一发 */
+export async function loadChapters(novelId: string, startIndex: number, count: number): Promise<ChapterWithBody[]> {
   const db = getUserDB();
   try {
     // Use index filter instead of loading all chapters
-    const chapters = await db.chapters
+    const rows = await db.chapters
       .where("novelId")
       .equals(novelId)
       .and((ch) => ch.index >= startIndex && ch.index < startIndex + count && !ch.deleted)
       .sortBy("index");
-    return chapters;
+    const bodies = await bodiesByIds(db, rows.map((r) => r.id));
+    return rows.map((r) => ({ ...r, content: bodies.get(r.id) ?? "" }));
   } catch (e) {
     console.error("loadChapters failed:", e);
     return [];
@@ -282,6 +325,8 @@ export async function loadAllNovels(): Promise<Novel[]> {
         .where("novelId")
         .equals(record.id)
         .sortBy("index")).filter((ch) => !ch.deleted);
+      // 这一只是"整本都要正文"的读法（备份导出那类），所以按这本的章 id 一次取回正文
+      const bodies = await bodiesByIds(db, chapterRecords.map((ch) => ch.id));
       return {
         id: record.id, title: record.title, author: record.author,
         fileName: record.fileName, fileFormat: record.fileFormat,
@@ -290,8 +335,8 @@ export async function loadAllNovels(): Promise<Novel[]> {
         contentHash: record.contentHash,
         chapters: chapterRecords.map((ch) => ({
           id: ch.id, novelId: ch.novelId, index: ch.index,
-          title: ch.title, content: ch.content,
-          startOffset: ch.startOffset ?? 0, endOffset: ch.endOffset ?? ch.content.length,
+          title: ch.title, content: bodies.get(ch.id) ?? "",
+          startOffset: ch.startOffset ?? 0, endOffset: ch.endOffset ?? ch.startOffset ?? 0,
         })),
       };
     }));
@@ -353,8 +398,10 @@ export async function deleteNovel(novelId: string): Promise<boolean> {
   const udb = getUserDB();
   try {
     // Dexie TS 重载最多支持 4 表参数，运行时支持更多，用类型断言绕过
-    await (udb.transaction as (...args: unknown[]) => Promise<void>)("rw", udb.chapters, udb.summaries, udb.notes, udb.novels, udb.graphs, udb.maps, udb.cloudPendingBlobs, async () => {
+    await (udb.transaction as (...args: unknown[]) => Promise<void>)("rw", udb.chapters, udb.chapterBodies, udb.summaries, udb.notes, udb.novels, udb.graphs, udb.maps, udb.cloudPendingBlobs, async () => {
       await udb.chapters.where("novelId").equals(novelId).delete();
+      // A5：正文与目录行同生同死（漏这一发＝删掉的书还在机器上压着几十 MB，且 `storage-stats` 算它占用）
+      await udb.chapterBodies.where("novelId").equals(novelId).delete();
       await udb.summaries.where("novelId").equals(novelId).delete();
       await udb.notes.where("novelId").equals(novelId).delete();
       await udb.graphs.where("novelId").equals(novelId).delete();
@@ -827,18 +874,27 @@ async function doCleanupDeletedRecords() {
     let orphanCount = 0;
     const tombstoneTables = [db.chapters, db.summaries, db.notes, db.graphs, db.maps] as unknown as
       Array<Table<{ id: string; novelId: string; deleted?: number }, string>>;
-    for (const table of tombstoneTables) {
+    for (let ti = 0; ti < tombstoneTables.length; ti++) {
+      const table = tombstoneTables[ti];
       const ids: string[] = [];
       await table.each((rec) => {
         if (!rec.deleted || existingNovelIds.has(rec.novelId)) return;
         ids.push(rec.id);
       });
       orphanCount += await deleteIdsInBatches(ids, table as unknown as Table<{ id: string }, string>);
+      // A5：`tombstoneTables[0]` 就是 `chapters`。目录行被物理抹掉的那些章，正文不许留下
+      //（留着＝每删一本书永久漏几十 MB，而且 `storage-stats` 还会把它算成本机占用）。
+      if (ti === 0 && ids.length) {
+        await deleteIdsInBatches(ids, db.chapterBodies as unknown as Table<{ id: string }, string>);
+      }
     }
 
     const deletableChapters: typeof oldChapters = oldChapters.filter((c) => existingNovelIds.has(c.novelId));
 
     cCount = await deleteInBatches(deletableChapters, db.chapters);
+    if (deletableChapters.length) {
+      await deleteIdsInBatches(deletableChapters.map((c) => c.id), db.chapterBodies as unknown as Table<{ id: string }, string>);
+    }
     sCount = await deleteInBatches(oldSummaries, db.summaries);
     nCount = await deleteInBatches(oldNotes, db.notes);
     gCount = await deleteInBatches(oldGraphs, db.graphs);

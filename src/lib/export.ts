@@ -18,11 +18,30 @@ function timestamp(): string {
   return new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 }
 
+/**
+ * A5：目录行与正文合成"带正文的章节"。
+ *
+ * 备份 `.json` 的**对外形状不变**（每章仍带 `content`）——口径丁已经把旧备份拒过一次，
+ * 不再为了拆表改第二次格式；导入那一边按同一形状拆回两张表。
+ * 分批 `bulkGet`：不把整张正文表一次性搬进内存（那正是这次要治的病）。
+ */
+async function withChapterBodies<T extends { id: string }>(udb: ReturnType<typeof getUserDB>, rows: T[]): Promise<Array<T & { content: string }>> {
+  const ids = rows.map((r) => r.id);
+  const texts = new Map<string, string>();
+  const BATCH = 500;
+  for (let i = 0; i < ids.length; i += BATCH) {
+    for (const b of await udb.chapterBodies.bulkGet(ids.slice(i, i + BATCH))) {
+      if (b) texts.set(b.id, b.content);
+    }
+  }
+  return rows.map((r) => ({ ...r, content: texts.get(r.id) ?? "" }));
+}
+
 export async function exportNovelAsJSON(novelId: string) {
   const udb = getUserDB();
   const novel = await udb.novels.get(novelId);
   if (!novel) return;
-  const chapters = await udb.chapters.where("novelId").equals(novelId).sortBy("index");
+  const chapters = await withChapterBodies(udb, await udb.chapters.where("novelId").equals(novelId).sortBy("index"));
   const summaries = await udb.summaries.where("novelId").equals(novelId).toArray();
   const notes = await udb.notes.where("novelId").equals(novelId).toArray();
 
@@ -35,7 +54,8 @@ export async function exportNovelAsTXT(novelId: string) {
   const udb = getUserDB();
   const novel = await udb.novels.get(novelId);
   if (!novel) return;
-  const chapters = await udb.chapters.where("novelId").equals(novelId).sortBy("index");
+  // A5：TXT 导出要的正是全文 ⇒ 按章 id 把正文取回来合上（不是把整张表搬进内存）
+  const chapters = await withChapterBodies(udb, await udb.chapters.where("novelId").equals(novelId).sortBy("index"));
 
   let text = `${novel.title}\n`;
   if (novel.author) text += `作者: ${novel.author}\n`;
@@ -65,7 +85,9 @@ function readUserLocalProgress(): { readingPositions: Record<string, unknown>; l
 export async function exportAllAsJSON() {
   const udb = getUserDB();
   const novels = await udb.novels.toArray();
-  const chapters = await udb.chapters.toArray();
+  // A5：整份备份要带全文（对外形状不变），所以正文按章 id 合回来；这一步必然把整本书的正文
+  // 过一次内存——但只在用户主动点「备份」那一刻，不再像以前那样每次开书都来一遍。
+  const chapters = await withChapterBodies(udb, await udb.chapters.toArray());
   const summaries = await udb.summaries.toArray();
   const notes = await udb.notes.toArray();
   // maps/graphs 与阅读进度此前不在备份范围内：用备份恢复过的用户，人物图谱、
@@ -197,7 +219,7 @@ export async function importFromJSON(file: File): Promise<{
   // Dexie 的 TS 重载最多支持 4 个表参数（运行时支持更多），与 repositories.ts
   // 里的处理保持一致用断言绕过
   await (udb.transaction as (...args: unknown[]) => Promise<void>)("rw",
-    udb.novels, udb.chapters, udb.summaries, udb.notes, udb.maps, udb.graphs,
+    udb.novels, udb.chapters, udb.chapterBodies, udb.summaries, udb.notes, udb.maps, udb.graphs,
     async () => {
       for (const n of novelsToImport) {
         // createdAt 是书架查询的排序索引：缺了就补当前时刻，否则 orderBy 会跳过这一行
@@ -208,7 +230,12 @@ export async function importFromJSON(file: File): Promise<{
       for (const [i, ch] of (data.chapters ?? []).entries()) {
         // index 缺了就按备份里出现的顺序补：至少章节还在、顺序确定
         const index = typeof ch.index === "number" && Number.isFinite(ch.index) ? ch.index : i;
-        await udb.chapters.put({ ...ch, index } as unknown as Parameters<typeof udb.chapters.put>[0]);
+        // A5：备份里那一份 `content` 拆回正文表（**备份的形状没变**，老备份照样能导入）
+        const { content, ...meta } = ch as { content?: unknown };
+        await udb.chapters.put({ ...meta, index } as unknown as Parameters<typeof udb.chapters.put>[0]);
+        await udb.chapterBodies.put({
+          id: String(ch.id), novelId: String(ch.novelId), content: typeof content === "string" ? content : "",
+        });
         chapterCount++;
       }
       for (const s of data.summaries ?? []) {

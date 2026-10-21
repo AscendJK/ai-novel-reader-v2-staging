@@ -27,10 +27,24 @@ export interface ChapterRecord {
   novelId: string;
   index: number;
   title: string;
-  content: string;
+  /**
+   * A5：正文**不在这张表上了**（v7 起）。IndexedDB 读一行就是整行字节，没有投影查询，
+   * 所以只要正文还住在这一行，"只要目录"的读法就必然把整本书搬进内存
+   * （实测 3000 章那档：白读 11.7MB、只输出 82KB）。正文住在 `chapterBodies`，按章 id 一对一。
+   * 类型上直接拿掉这一格是刻意的：让编译器把还在读 `chapters` 行取正文的地方全报出来，
+   * 不靠人眼 grep（漏一处的症状是"正文变空白"这种静默错）。
+   */
   startOffset: number;
+  /** 缺这格的旧行由 v7 迁移一次补成确定值；运行时不许再拿"正文长度"兜底（A5 破坏性第 7 条） */
   endOffset: number;
   deleted?: number;
+}
+
+/** A5：章节正文单独一张表，`id` 就是那一章的 `ChapterRecord.id` */
+export interface ChapterBodyRecord {
+  id: string;
+  novelId: string;
+  content: string;
 }
 
 export interface SummaryRecord {
@@ -163,6 +177,8 @@ class SharedDB extends Dexie {
 class UserDB extends Dexie {
   novels!: Table<NovelRecord, string>;
   chapters!: Table<ChapterRecord, string>;
+  /** A5：章节正文（`id` 与 `chapters` 那一行同一个） */
+  chapterBodies!: Table<ChapterBodyRecord, string>;
   summaries!: Table<SummaryRecord, string>;
   notes!: Table<NoteRecord, string>;
   maps!: Table<MapRecord, string>;
@@ -226,6 +242,59 @@ class UserDB extends Dexie {
       maps: "id, novelId, updatedAt, deleted, [deleted+updatedAt]",
       graphs: "id, novelId, updatedAt, deleted, [deleted+updatedAt]",
       cloudPendingBlobs: "hash, novelId, savedAt",
+    });
+    /**
+     * A5（2026-10-22）：把正文从 `chapters` 那一行拆进新的 `chapterBodies`。
+     *
+     * 为什么一次做完、不分"先搬后摘"两阶段：只要正文还住在目录行里，"只要目录"的读法就仍然把整本书
+     * 搬进内存（实测 3000 章那档白读 11.7MB、只输出 82KB），中间那个版本收益是零，等于让人白升一次。
+     * 代价制作人已点头：**升到这一版之后装回旧版本，旧版读 `chapters` 就没有正文了**。
+     *
+     * 整个 upgrade 跑在 Dexie 的**一个事务**里：先只取主键清单，再按 500 一批读行、两张表一起落。
+     * 中途抛错＝整事务回滚、库留在 v6 原样，重开从头再来，不会留下"目录在、正文没了"的半份真相；
+     * 两张表都按同一个 id `bulkPut` ⇒ 重跑不造双份。
+     * 顺手把缺 `endOffset` 的旧行补成确定值（那时正文还在手上，量得到）——运行时就不许再拿
+     * `content.length` 兜底了（那是白读的第二个入口）。
+     * 这里**不许**发云请求、不许读 localStorage：迁移在开库那一刻跑，外部失败会让整个库打不开。
+     */
+    this.version(7).stores({
+      novels: "id, createdAt",
+      chapters: "id, novelId, index",
+      chapterBodies: "id, novelId",
+      summaries: "id, novelId, chapterId, type, updatedAt, deleted, [novelId+chapterId+type], [novelId+type]",
+      notes: "id, novelId, chapterId, source, createdAt, updatedAt, deleted",
+      maps: "id, novelId, updatedAt, deleted, [deleted+updatedAt]",
+      graphs: "id, novelId, updatedAt, deleted, [deleted+updatedAt]",
+      cloudPendingBlobs: "hash, novelId, savedAt",
+    }).upgrade(async (tx) => {
+      type LegacyChapterRow = ChapterRecord & { content?: string };
+      const chapters = tx.table<LegacyChapterRow>("chapters");
+      const bodies = tx.table<ChapterBodyRecord>("chapterBodies");
+      const BATCH = 500;
+      const flush = async (bodyBatch: ChapterBodyRecord[], rowBatch: LegacyChapterRow[]) => {
+        // 覆盖回"不含 content 的整行"＝把那一格摘掉（Dexie 的 delete 只删整行）
+        if (bodyBatch.length) await bodies.bulkPut(bodyBatch);
+        if (rowBatch.length) await chapters.bulkPut(rowBatch);
+      };
+      // 先只取主键（轻），再按批 bulkGet：一次事务里不把整本书的正文同时握在手上
+      const ids = await chapters.toCollection().primaryKeys();
+      for (let i = 0; i < ids.length; i += BATCH) {
+        const rows = (await chapters.bulkGet(ids.slice(i, i + BATCH))).filter((r): r is LegacyChapterRow => !!r);
+        const bodyBatch: ChapterBodyRecord[] = [];
+        const rowBatch: LegacyChapterRow[] = [];
+        for (const row of rows) {
+          const content = typeof row.content === "string" ? row.content : "";
+          bodyBatch.push({ id: row.id, novelId: row.novelId, content });
+          // **整行照抄再摘掉正文那一格**：迁移只该动"正文住在哪"这一件事。
+          // 逐字段重建会把我没想到的老字段一起抹掉（那一格掉了没有任何报错，症状是"升级后某个界面空了"）。
+          const stripped: LegacyChapterRow = { ...row };
+          delete stripped.content;
+          stripped.startOffset = row.startOffset ?? 0;
+          stripped.endOffset = row.endOffset ?? content.length;
+          rowBatch.push(stripped);
+        }
+        await flush(bodyBatch, rowBatch);
+      }
     });
   }
 }

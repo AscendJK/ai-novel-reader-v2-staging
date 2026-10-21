@@ -754,6 +754,12 @@ The frontend carries a PWA Service Worker cache. After the server updates, your 
 
 **Fix**: hard refresh (Ctrl+Shift+R), or DevTools → Application → Storage → Clear site data. On iOS: Settings → Safari → Clear History and Website Data. The project also has two safety nets of its own: the SW clears outdated caches when it updates (`cleanupOutdatedCaches`), and a dialog appears when the frontend and backend versions disagree.
 
+### Upgrading to this build: one migration on first open, and no chapter text if you roll back
+
+This build moves chapter text out of the chapter-catalogue row and into its own table (local database version 6 → 7). **The first time you open it, it moves the text**: in batches, and it also fills in a definite end-of-chapter offset for old rows that never had one. The whole move runs inside a single transaction — if the tab is closed mid-way or anything fails, your local library stays exactly as it was before the upgrade and the move starts over next time. There is no in-between state where the book and its chapters exist but the text is half gone. Only this browser's local library is touched; the backend copy and the cloud copy are not written at all.
+
+The cost, named: **rolling back to the previous build loses the chapter text** — the old build still looks for it in the place this build no longer writes to. If you do need to go back, first use Settings → "Export all data" to save a JSON file, then import it after rolling back (each chapter in a backup still carries its text; **the backup format did not change**, and both builds can read it).
+
 ### Browser console shows mixed content warning
 
 **Cause**: the GitHub Pages (HTTPS) frontend sends requests to an HTTP backend, which produces a yellow warning.

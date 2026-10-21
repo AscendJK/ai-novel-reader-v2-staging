@@ -50,12 +50,17 @@ async function computeUserDBStats(): Promise<{ bytes: number; detail: string }> 
     if (!localStorage.getItem("sync-username")) return { bytes: 0, detail: "未登录" };
     const db = getUserDB();
 
-    // 章节全文是主体：游标流式累加 content 长度（不一次性加载全部）
+    // A5：全文搬到 `chapterBodies` 上了（目录行不再带正文），所以字节按那张表游标累加，
+    // 章数仍按目录行算（含软删行，与改之前同一口径）。分成两张表这件事本身要记一笔账：
+    // 一章现在是两只记录，故两侧各算一份 `RECORD_OVERHEAD`。
     let chapterBytes = 0;
     let chapterCount = 0;
-    await db.chapters.each((ch) => {
-      chapterBytes += ((ch.content?.length || 0) * 2) + RECORD_OVERHEAD;
+    await db.chapters.each(() => {
+      chapterBytes += RECORD_OVERHEAD;
       chapterCount++;
+    });
+    await db.chapterBodies.each((b) => {
+      chapterBytes += ((b.content?.length || 0) * 2) + RECORD_OVERHEAD;
     });
 
     let summaryBytes = 0;

@@ -13,6 +13,7 @@
  */
 
 import { getUserDB } from "@/db/database";
+import { loadChapterTexts } from "@/db/repositories";
 import { apiFetch } from "@/lib/api-client";
 
 export interface ReuploadOutcome {
@@ -27,6 +28,9 @@ export async function reuploadNovelToServer(novelId: string): Promise<ReuploadOu
   const local = await db.novels.get(novelId).catch(() => undefined);
   if (!local) return { ok: false, hashDropped: false };
   const chapters = await db.chapters.where("novelId").equals(novelId).sortBy("index");
+  // A5：正文在另一张表上。这里刻意不走 `loadNovel`——那一只手会滤掉软删章，
+  // 而后端那一套行是按表里原样送的（换了就是这次改动之外的行为变化）。
+  const texts = await loadChapterTexts(novelId);
 
   let resp: Awaited<ReturnType<typeof apiFetch>>;
   try {
@@ -43,7 +47,7 @@ export async function reuploadNovelToServer(novelId: string): Promise<ReuploadOu
           createdAt: local.createdAt, updatedAt: local.updatedAt,
         },
         chapters: chapters.map((ch) => ({
-          id: ch.id, index: ch.index, title: ch.title, content: ch.content,
+          id: ch.id, index: ch.index, title: ch.title, content: texts.get(ch.id) ?? "",
           startOffset: ch.startOffset, endOffset: ch.endOffset,
         })),
       }),

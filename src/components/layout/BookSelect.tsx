@@ -470,7 +470,7 @@ export function BookSelect() {
       if (!chResp.ok) throw new Error(`获取章节失败 (${chResp.status})`);
       const chapters = await chResp.json();
       const udb = getUserDB();
-      await udb.transaction("rw", udb.novels, udb.chapters, async () => {
+      await udb.transaction("rw", udb.novels, udb.chapters, udb.chapterBodies, async () => {
         await udb.novels.put({
           id: novel.id, title: novel.title, author: novel.author,
           fileName: novel.fileName, fileFormat: novel.fileFormat,
@@ -478,11 +478,13 @@ export function BookSelect() {
           createdAt: novel.createdAt, updatedAt: Date.now(),
         });
         for (const ch of chapters) {
+          // A5：目录行与正文两张表，必须同一个事务里一起写（少一边＝点开是空章）
           await udb.chapters.put({
             id: ch.id, novelId: novel.id, index: ch.index,
-            title: ch.title, content: ch.content,
+            title: ch.title,
             startOffset: ch.startOffset ?? 0, endOffset: ch.endOffset ?? (ch.content?.length ?? 0),
           });
+          await udb.chapterBodies.put({ id: ch.id, novelId: novel.id, content: ch.content ?? "" });
         }
       });
       addNovel({ ...novel, chapters, chapterCount: chapters.length });

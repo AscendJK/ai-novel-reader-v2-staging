@@ -226,13 +226,19 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
           if (serverId) {
             const oldId = local.id;
             const chapters = await udb.chapters.where("novelId").equals(oldId).toArray();
+            // A5：重键会把章节 id 换掉（`${serverId}-ch${index}`），正文那张表按 id 存 ⇒
+            // 必须同一次事务里跟着换键。漏这一发的症状是"书名换了、点开每章都是空白页"。
+            const bodies = new Map(
+              (await udb.chapterBodies.where("novelId").equals(oldId).toArray()).map((b) => [b.id, b.content] as const),
+            );
             const summaries = await udb.summaries.where("novelId").equals(oldId).toArray();
             const notes = await udb.notes.where("novelId").equals(oldId).toArray();
             const maps = await udb.maps.where("novelId").equals(oldId).toArray();
             const graphs = await udb.graphs.where("novelId").equals(oldId).toArray();
-            await udb.transaction("rw", [udb.novels, udb.chapters, udb.summaries, udb.notes, udb.maps, udb.graphs], async () => {
+            await udb.transaction("rw", [udb.novels, udb.chapters, udb.chapterBodies, udb.summaries, udb.notes, udb.maps, udb.graphs], async () => {
               await udb!.novels.delete(oldId);
               await udb!.chapters.where("novelId").equals(oldId).delete();
+              await udb!.chapterBodies.where("novelId").equals(oldId).delete();
               // 章节 id 重键的同时必须重写 summaries/notes 的 chapterId——否则
               // 章节级摘要/笔记指向旧 id，按章节查询全部落空
               const chapterIdMap = new Map<string, string>();
@@ -240,6 +246,7 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
                 const newChapterId = `${serverId}-ch${ch.index}`;
                 chapterIdMap.set(ch.id, newChapterId);
                 await udb!.chapters.put({ ...ch, novelId: serverId, id: newChapterId });
+                await udb!.chapterBodies.put({ id: newChapterId, novelId: serverId, content: bodies.get(ch.id) ?? "" });
               }
               const remapChapterId = (oldChapterId: string | undefined) =>
                 oldChapterId ? chapterIdMap.get(oldChapterId) : undefined;
@@ -367,7 +374,7 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
         const chapters = await chResp.json();
         udb = safeGetDB();
         if (!udb) break;
-        await udb.transaction("rw", udb.novels, udb.chapters, async () => {
+        await udb.transaction("rw", udb.novels, udb.chapters, udb.chapterBodies, async () => {
           await udb!.novels.put({
             id: sn.id, title: sn.title, author: sn.author,
             fileName: sn.fileName, fileFormat: sn.fileFormat as "txt" | "epub",
@@ -378,14 +385,17 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
             contentHash: existing?.contentHash ?? sn.contentHash ?? undefined,
             createdAt: sn.createdAt, updatedAt: sn.updatedAt || Date.now(),
           });
-          // 覆盖写入：物理清除可能存在的 deleted 软删标记
+          // 覆盖写入：物理清除可能存在的 deleted 软删标记（正文那张表要一起清，否则留下上一代的正文）
           await udb!.chapters.where("novelId").equals(sn.id).delete();
+          await udb!.chapterBodies.where("novelId").equals(sn.id).delete();
           for (const ch of chapters) {
+            // A5：目录行＋正文两张表，同一个事务（少一边＝点开是空章）
             await udb!.chapters.put({
               id: ch.id, novelId: sn.id, index: ch.index,
-              title: ch.title, content: ch.content,
+              title: ch.title,
               startOffset: ch.startOffset ?? 0, endOffset: ch.endOffset ?? ch.content?.length ?? 0,
             });
+            await udb!.chapterBodies.put({ id: ch.id, novelId: sn.id, content: ch.content ?? "" });
           }
         });
         addNovel({ ...sn, contentHash: sn.contentHash ?? undefined, chapters, chapterCount: chapters.length, fileFormat: sn.fileFormat as "txt" | "epub" });
@@ -532,9 +542,12 @@ const applySyncData = useCallback(async (data: SyncData) => {
     // 而账（`cloud-pending:<user>`，在 sharedDB 的 settings 里）已经被 `renameUserScopedSettings`
     // 搬到新名字下——漏了这张表就是"账还在、原文却被下面的 `deleteUserDB(旧名)` 物理删掉"，
     // 之后点「补发」永远回"原文不在这台机器上了"，两侧都不报错。
-    const [novels, chapters, summaries, notes, maps, graphs, cloudPendingBlobs] = await Promise.all([
+    const [novels, chapters, chapterBodies, summaries, notes, maps, graphs, cloudPendingBlobs] = await Promise.all([
       oldDb.novels.toArray(),
       oldDb.chapters.toArray(),
+      // A5：正文与目录分家之后，改名字这一趟少了它就是"目录在、点开每章空白"
+      //（而且旧的还在 `deleteUserDB(旧名)` 那一步被物理删掉，找不回来）
+      oldDb.chapterBodies.toArray(),
       oldDb.summaries.toArray(),
       oldDb.notes.toArray(),
       oldDb.maps.toArray(),
@@ -555,9 +568,10 @@ const applySyncData = useCallback(async (data: SyncData) => {
     await useAPIStore.getState().loadFromDB();
     addLocalUser(newUsername);
     const newDb = getUserDB();
-    await newDb.transaction("rw", [newDb.novels, newDb.chapters, newDb.summaries, newDb.notes, newDb.maps, newDb.graphs, newDb.cloudPendingBlobs], async () => {
+    await newDb.transaction("rw", [newDb.novels, newDb.chapters, newDb.chapterBodies, newDb.summaries, newDb.notes, newDb.maps, newDb.graphs, newDb.cloudPendingBlobs], async () => {
       if (novels.length) await newDb.novels.bulkPut(novels);
       if (chapters.length) await newDb.chapters.bulkPut(chapters);
+      if (chapterBodies.length) await newDb.chapterBodies.bulkPut(chapterBodies);
       if (summaries.length) await newDb.summaries.bulkPut(summaries);
       if (notes.length) await newDb.notes.bulkPut(notes);
       if (maps.length) await newDb.maps.bulkPut(maps);
