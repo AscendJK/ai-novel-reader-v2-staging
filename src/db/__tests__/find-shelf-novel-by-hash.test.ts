@@ -70,10 +70,12 @@ describe("按内容认出书架上已有的那一本", () => {
     // 现数（`loadAllNovelMeta` 那一把尺）的话两处一不一致，普通的重导就被误判成"重写"，
     // 顺手把读者刚加／刚删的那一章当成新读法整本重写一遍。
     const db = getUserDB();
+    // A5：目录行不带正文了，"读者手加一章"＝两张表各一行（只写目录行会造出一个本版本不该有的半份状态）
     await db.chapters.put({
       id: `${HASH}-ch9`, novelId: HASH, index: 9, title: "多出来的一章",
-      content: "读者手加的正文", startOffset: 0, endOffset: 6,
+      startOffset: 0, endOffset: 6,
     });
+    await db.chapterBodies.put({ id: `${HASH}-ch9`, novelId: HASH, content: "读者手加的正文" });
     const again = await findShelfNovelByHash(HASH);
     expect(again!.totalChars, "字数那格不许跟着章节变").toBe(30);
     expect(again!.chapterCount, "章数那格也不许跟着章节变（它记的是那次解析，不是现在有几章）").toBe(1);

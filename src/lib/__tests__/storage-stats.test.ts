@@ -103,17 +103,22 @@ describe("六格的账", () => {
   it("章节全文按 UTF-16 两字节算，明细里的本/章/条数要数得对", async () => {
     const udb = getUserDB();
     await udb.novels.put({ id: "b1", title: "一本" } as never);
-    // 每章 100 字 → 100*2 + 300(RECORD_OVERHEAD) = 500；两章 1000，再加小说条目 300
+    // A5 之后的算法：一章现在是**两只记录**——目录行 300，正文行 100*2 + 300 ⇒ 每章 800。
+    // 多出来的那 300 是拆表的真实代价，写在这里而不是藏起来；两章 1600，再加小说条目 300。
     await udb.chapters.bulkPut([
-      { id: "c1", novelId: "b1", index: 0, title: "一", content: "字".repeat(100) },
-      { id: "c2", novelId: "b1", index: 1, title: "二", content: "字".repeat(100) },
+      { id: "c1", novelId: "b1", index: 0, title: "一" },
+      { id: "c2", novelId: "b1", index: 1, title: "二" },
+    ] as never);
+    await udb.chapterBodies.bulkPut([
+      { id: "c1", novelId: "b1", content: "字".repeat(100) },
+      { id: "c2", novelId: "b1", content: "字".repeat(100) },
     ] as never);
     await udb.summaries.put({ id: "s1", novelId: "b1", chapterId: "c1", content: "总结" } as never);
 
     breakdown = await getStorageBreakdown();
     expect(cat("user-data").detail).toBe("1 本小说 · 2 章 · 1 条总结 · 0 条笔记");
-    // 与 `storage-stats.ts` 的算法一一对上：章节 (100*2+300)×2、总结 (2*2+300+200)、小说条目 300
-    expect(cat("user-data").bytes).toBe(2 * (100 * 2 + 300) + (2 * 2 + 300 + 200) + 300);
+    // 与 `storage-stats.ts` 的算法一一对上：章节 (300 + 100*2 + 300)×2、总结 (2*2+300+200)、小说条目 300
+    expect(cat("user-data").bytes).toBe(2 * (300 + 100 * 2 + 300) + (2 * 2 + 300 + 200) + 300);
   });
 
   it("子统计炸了不许把整张表带走（那一格记 0，其余照算）", async () => {

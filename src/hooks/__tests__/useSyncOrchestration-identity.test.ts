@@ -37,36 +37,45 @@ const setCurrentUser = vi.hoisted(() => vi.fn());
 const deleteUserDB = vi.hoisted(() => vi.fn(async () => undefined));
 /**
  * `novels.count()` 恒为 0：避开"本地有数据，保留还是清除？"那次 confirm，让流程可预测。
- * 六张表都给出 `toArray`/`bulkPut`，并给一个立刻执行回调的 `transaction`——
+ * 每张表都给出 `toArray`/`bulkPut`，并给一个立刻执行回调的 `transaction`——
  * 改名那条腿（`migrateUserData`）要把整本搬进新库，桩不给这些它压根走不到迁移那一步。
+ * A5 之后多了一张 `chapterBodies`：漏搬它的后果与漏搬原文字节同一类（目录行搬走了、正文随旧库被物理删）。
  */
 const dbStub = vi.hoisted(() => {
   /** 每本小说 count 的读数（登录冲突那一组要把它调成 >0，让「两边都有数据」的提示出现） */
   const state = { novelCount: 0 };
   /**
-   * 迁移那条腿**碰过哪几张表**（R3-2）：漏一枚的后果不是报错，是"账搬到了新名字下、原文却被
+   * 迁移那条腿**碰过哪几张表**（R3-2 ＋ A5）：漏一枚的后果不是报错，是"账搬到了新名字下、原文却被
    * `deleteUserDB` 物理删掉"——待上传的原文字节住在按用户分的 `cloudPendingBlobs` 里，
-   * 而这条 stub 原先只建模六张表，等于替产品掩饰了这个缺口。
+   * 正文住在 `chapterBodies` 里，而这条 stub 原先只建模六张表，等于替产品掩饰了这个缺口。
    */
   const touched = { reads: [] as string[], writes: [] as string[] };
   const getUserDB = vi.fn(() => {
     const table = (name: string) => ({
       count: async () => state.novelCount,
-      // 只有"待传原文"那张表摆一行真数据：写入侧是 `if (rows.length) bulkPut(...)`，
+      // 只有"待传原文"与"正文"这两张表摆一行真数据：写入侧是 `if (rows.length) bulkPut(...)`，
       // 空数组会让那一步被跳过，判据就成了"写没写"永远为假（第一版就是这么假绿的）。
       toArray: async () => {
         touched.reads.push(name);
         return (name === "cloudPendingBlobs"
           ? [{ hash: "h".repeat(64), novelId: "n-1", fileName: "f.txt", bytes: new ArrayBuffer(4), savedAt: 1 }]
-          : []) as never[];
+          : name === "chapterBodies"
+            ? [{ id: "n-1-ch0", novelId: "n-1", content: "旧正文" }]
+            : []) as never[];
       },
       bulkPut: async () => { touched.writes.push(name); },
     });
     return {
-      novels: table("novels"), chapters: table("chapters"), summaries: table("summaries"),
+      novels: table("novels"), chapters: table("chapters"),
+      chapterBodies: table("chapterBodies"), summaries: table("summaries"),
       notes: table("notes"), maps: table("maps"), graphs: table("graphs"),
       cloudPendingBlobs: table("cloudPendingBlobs"),
-      transaction: async (_mode: string, _stores: unknown[], fn: () => Promise<unknown>) => fn(),
+      // 产品两形都在用：`transaction(mode, [表数组], fn)` 与 `transaction(mode, 表, 表, ..., fn)`。
+      // 按位置绑第 3 个参数会在变长那一形上把回调绑成表对象（A5 之后"加入书架"那趟就是变长的）。
+      transaction: async (...args: unknown[]) => {
+        const fn = args[args.length - 1] as () => Promise<unknown>;
+        return fn();
+      },
     };
   });
   return { touched, getUserDB, state };
@@ -533,8 +542,11 @@ describe("改名那趟要把口味这一族搬到新名字下", () => {
    * 搬到了新名字下，原文字节却被紧接着的 `deleteUserDB(旧名)` 物理删掉：点「补发」永远回
    * "原文不在这台机器上了"，两边都不报错。
    *
+   * A5 之后同一个缺口长在新表上：`chapterBodies` 若不在清单里，改名会把目录行搬走、正文随旧库被删，
+   * 用户看到的形式是"书还在、每一章点开是空的"。
+   *
    * 判据钉的是**表清单**（与这个文件其它条同一口径：判"哪几个键、哪几个 store、什么顺序"）——
-   * 六张老表当对照臂，证明这把尺子读得到东西。
+   * 老表当对照臂，证明这把尺子读得到东西。
    */
   it("待上传的原文字节（cloudPendingBlobs）要跟着一起搬——漏了它，账还在而原文已被删（R3-2）", async () => {
     seedUnderOldUser();
@@ -543,9 +555,11 @@ describe("改名那趟要把口味这一族搬到新名字下", () => {
 
     await renameViaConflict();
 
-    expect(dbStub.touched.reads, "对照臂：六张老表得先被读到，否则这把尺子本来就是瞎的").toContain("novels");
+    expect(dbStub.touched.reads, "对照臂：老表得先被读到，否则这把尺子本来就是瞎的").toContain("novels");
     expect(dbStub.touched.reads, "迁移清单里没有 cloudPendingBlobs：原文没被读出来").toContain("cloudPendingBlobs");
     expect(dbStub.touched.writes, "cloudPendingBlobs 没写进新库：原文随旧库被物理删，补发永久失败").toContain("cloudPendingBlobs");
+    expect(dbStub.touched.reads, "迁移清单里没有 chapterBodies：A5 之后正文会随旧库被物理删").toContain("chapterBodies");
+    expect(dbStub.touched.writes, "chapterBodies 没写进新库：目录搬走了、每一章点开是空的").toContain("chapterBodies");
   });
 });
 

@@ -52,6 +52,7 @@ const { dataChangedCb, evictionCb } = vi.hoisted(() => ({
 const dbSpies = vi.hoisted(() => ({
   novelPut: vi.fn(),
   chapterPut: vi.fn(),
+  bodyPut: vi.fn(),
 }));
 /**
  * 书架统计那一趟读的是 `ragCache`（2026-10-17 性能审查甲2 从 `toArray()` 改成 `each` 逐条游标，
@@ -74,11 +75,21 @@ vi.mock("@/db/repositories", () => ({
 
 vi.mock("@/db/database", () => ({
   sharedDB: { ragCache: { each: ragSpies.each, toArray: ragSpies.toArray } },
-  getUserDB: () => ({
-    novels: { put: dbSpies.novelPut },
-    chapters: { put: dbSpies.chapterPut },
-    transaction: (_m: string, _t1: unknown, _t2: unknown, fn: () => Promise<void>) => fn(),
-  }),
+  getUserDB: () => {
+    // `transaction(mode, ...tables, fn)`：表是变长的（A5 之后"加入书架"那一趟多带 `chapterBodies`），
+    // 按位置取第 4 个参数会把回调绑错——桩必须自己认"最后一个才是正文"。
+    const db = {
+      novels: { put: dbSpies.novelPut },
+      chapters: { put: dbSpies.chapterPut },
+      chapterBodies: { put: dbSpies.bodyPut },
+      transaction: (mode: string, ...rest: unknown[]) => {
+        void mode;
+        const fn = rest[rest.length - 1] as () => Promise<void>;
+        return fn();
+      },
+    };
+    return db;
+  },
 }));
 vi.mock("@/sync/reupload-novel", () => ({ reuploadNovelToServer: reupload }));
 
@@ -168,6 +179,7 @@ beforeEach(() => {
   vi.mocked(apiFetch).mockReset();
   dbSpies.novelPut.mockReset().mockResolvedValue(undefined);
   dbSpies.chapterPut.mockReset().mockResolvedValue(undefined);
+  dbSpies.bodyPut.mockReset().mockResolvedValue(undefined);
   // 游标桩要真把每一行喂给回调（不喂＝产品里那段逐条统计压根没跑，判据成空判）
   ragSpies.rows = [];
   ragSpies.each.mockReset().mockImplementation(async (cb?: (e: Record<string, unknown>) => void) => {
@@ -481,6 +493,16 @@ describe("BookSelect：删除与 join 那两步", () => {
 
     await waitFor(() => expect(dbSpies.chapterPut).toHaveBeenCalledTimes(2));
     expect(dbSpies.novelPut).toHaveBeenCalledWith(expect.objectContaining({ id: "srv-1", title: "云端旧事" }));
+    // A5：目录行与正文两张表——正文必须落到 `chapterBodies`，且**不许**再塞回目录行。
+    // 只查"bodyPut 被打了两次"没有牙：把正文顺手写回目录行的修法一样能过，而那正是这一版要根除的形状。
+    await waitFor(() => expect(dbSpies.bodyPut).toHaveBeenCalledTimes(2));
+    expect(dbSpies.bodyPut.mock.calls.map((c) => c[0])).toEqual([
+      { id: "srv-1-ch0", novelId: "srv-1", content: "正文一" },
+      { id: "srv-1-ch1", novelId: "srv-1", content: "正文二" },
+    ]);
+    for (const [row] of dbSpies.chapterPut.mock.calls) {
+      expect("content" in (row as object), `${String((row as { id: string }).id)} 那一行不许带正文`).toBe(false);
+    }
     await waitFor(() => expect(
       vi.mocked(apiFetch).mock.calls.some(([u]) => String(u).includes("/api/novels/srv-1/join")),
     ).toBe(true));

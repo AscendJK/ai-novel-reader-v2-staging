@@ -33,10 +33,16 @@ const OLD_NOVEL = {
   createdAt: 1_000,
   updatedAt: 2_000,
 };
+/**
+ * 2.x 早期的章形状。**A5 之后**：目录行不带正文，正文在 `chapterBodies`——
+ * 真实的老档是经过 v7 迁移的（迁移会填好 `endOffset`、把正文搬到那张表），
+ * 所以这里照"迁移之后该长的样子"摆，而不是摆一份运行时再也读不到的半份状态。
+ */
 const OLD_CHAPTER = {
   id: `${N1}-ch0`, novelId: N1, index: 0, title: "第一章",
-  content: "旧档正文", startOffset: 0, endOffset: 4,
+  startOffset: 0, endOffset: 4,
 };
+const OLD_CHAPTER_BODY = { id: `${N1}-ch0`, novelId: N1, content: "旧档正文" };
 const OLD_NOTE = {
   id: "old-note-1", novelId: N1, chapterId: `${N1}-ch0`, chapterTitle: "第一章",
   content: "旧笔记", source: "user", sourceLabel: null, createdAt: 3_000,
@@ -52,10 +58,11 @@ beforeEach(async () => {
   localStorage.setItem("sync-username", USER);
   setCurrentUser(USER);
   const db = getUserDB();
-  await Promise.all([db.novels, db.chapters, db.notes, db.summaries, db.maps, db.graphs].map((t) => t.clear()));
+  await Promise.all([db.novels, db.chapters, db.chapterBodies, db.notes, db.summaries, db.maps, db.graphs].map((t) => t.clear()));
   // 直接摆旧形状（as never：这几行故意缺新版字段）
   await db.novels.put({ ...OLD_NOVEL } as never);
   await db.chapters.put({ ...OLD_CHAPTER } as never);
+  await db.chapterBodies.put({ ...OLD_CHAPTER_BODY } as never);
   await db.notes.put({ ...OLD_NOTE } as never);
   await db.summaries.put({ ...OLD_SUM_1() } as never);
   await db.maps.put({ id: N1, novelId: N1, data: EMPTY_MAP, createdAt: 5_000, updatedAt: 6_000 } as never);

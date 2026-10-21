@@ -20,7 +20,8 @@ const chapter = (over: Partial<ChapterRecord> = {}): ChapterRecord => ({
   novelId: "novel-1",
   index: 0,
   title: "第一章",
-  content: "内容",
+  // A5：`ChapterRecord` 是目录行，正文在 `chapterBodies`。对账那一只手只比章数与身份，
+  // 拿不到也不需要正文——所以这份夹具本来就不该带它（带着会让人以为对账要看全文）。
   startOffset: 0,
   endOffset: 4,
   ...over,

@@ -35,7 +35,7 @@ beforeEach(async () => {
   }) as unknown as typeof URL.createObjectURL;
   URL.revokeObjectURL = (() => {}) as unknown as typeof URL.revokeObjectURL;
   const udb = getUserDB();
-  await Promise.all([udb.novels.clear(), udb.chapters.clear(), udb.summaries.clear(), udb.notes.clear(), udb.maps.clear(), udb.graphs.clear()]);
+  await Promise.all([udb.novels.clear(), udb.chapters.clear(), udb.chapterBodies.clear(), udb.summaries.clear(), udb.notes.clear(), udb.maps.clear(), udb.graphs.clear()]);
   await sharedDB.settings.clear();
 });
 
@@ -78,10 +78,14 @@ describe("备份导出", () => {
   it("TXT 导出按章节 index 排，不按插入顺序", async () => {
     const udb = getUserDB();
     await udb.novels.put({ id: "b1", title: "书名", author: "作者" } as never);
-    // 故意先插第二章
+    // 故意先插第二章（A5：目录行与正文两张表，TXT 导出要的是"合起来的那一份全文"）
     await udb.chapters.bulkPut([
-      { id: "c2", novelId: "b1", index: 1, title: "第二章", content: "潮落" },
-      { id: "c1", novelId: "b1", index: 0, title: "第一章", content: "风起" },
+      { id: "c2", novelId: "b1", index: 1, title: "第二章" },
+      { id: "c1", novelId: "b1", index: 0, title: "第一章" },
+    ] as never);
+    await udb.chapterBodies.bulkPut([
+      { id: "c2", novelId: "b1", content: "潮落" },
+      { id: "c1", novelId: "b1", content: "风起" },
     ] as never);
 
     await exportNovelAsTXT("b1");
@@ -254,7 +258,9 @@ describe("单本导出的那一份能原样导入回来（R3-1）", () => {
     const id = hex64("a31");
     const udb = getUserDB();
     await udb.novels.put({ id, title: "被导出的那一本" } as never);
-    await udb.chapters.put({ id: `${id}-ch0`, novelId: id, index: 0, title: "第一章", content: "甲甲甲" } as never);
+    // A5：目录行不带正文了；备份里那份 `content` 是"对外形状"，导入要能拆回两张表
+    await udb.chapters.put({ id: `${id}-ch0`, novelId: id, index: 0, title: "第一章" } as never);
+    await udb.chapterBodies.put({ id: `${id}-ch0`, novelId: id, content: "甲甲甲" } as never);
 
     await exportNovelAsJSON(id);
     expect(captured.length, "导出没有产出 blob").toBe(1);
@@ -262,12 +268,15 @@ describe("单本导出的那一份能原样导入回来（R3-1）", () => {
     expect(Object.keys(JSON.parse(text)), "单本导出的顶层字段就是单数 novel").toContain("novel");
 
     // 换一台机器：清空再导入
-    await Promise.all([udb.novels.clear(), udb.chapters.clear(), udb.summaries.clear(), udb.notes.clear()]);
+    await Promise.all([udb.novels.clear(), udb.chapters.clear(), udb.chapterBodies.clear(), udb.summaries.clear(), udb.notes.clear()]);
     const r = await importFromJSON(new File([text], "single.json", { type: "application/json" }));
 
     expect(r.novels, "回执说导入了几本小说").toBe(1);
     expect((await udb.novels.get(id))?.title, "那本书本身要回得来").toBe("被导出的那一本");
     expect(await udb.chapters.where("novelId").equals(id).count(), "章节要挂在这本书上").toBe(1);
+    // A5 那一刀的靶：备份形状没变 ⇒ 拆回两张表之后正文还得在（只查章数会放过"正文丢了、目录还在"）
+    expect((await udb.chapterBodies.get(`${id}-ch0`))?.content, "正文要跟着回到 chapterBodies").toBe("甲甲甲");
+    expect((await udb.chapters.get(`${id}-ch0`))?.title).toBe("第一章");
   });
 });
 

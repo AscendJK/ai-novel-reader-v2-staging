@@ -173,9 +173,15 @@ async function seedLocalNovel(page: Page, username: string, novelId: string, tit
         const req = indexedDB.open(db);
         req.onerror = () => reject(new Error(`open ${db}`));
         req.onsuccess = () => {
-          const tx = req.result.transaction(["novels", "chapters"], "readwrite");
+          // A5：这台架是**绕过产品直接摸表**的，所以拆表之后必须两张一起写。
+          // 只写 `chapters` 会造出一本"目录在、正文空"的书——判据看着是绿的，读的却是自己造的坏状态。
+          const tx = req.result.transaction(["novels", "chapters", "chapterBodies"], "readwrite");
           tx.objectStore("novels").put(novel);
-          for (const chapter of chapters) tx.objectStore("chapters").put(chapter);
+          for (const chapter of chapters) {
+            const { content, ...row } = chapter;
+            tx.objectStore("chapters").put(row);
+            tx.objectStore("chapterBodies").put({ id: chapter.id, novelId: chapter.novelId, content });
+          }
           tx.oncomplete = () => resolve();
           tx.onerror = () => reject(tx.error);
         };

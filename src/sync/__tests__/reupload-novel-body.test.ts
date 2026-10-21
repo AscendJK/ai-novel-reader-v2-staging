@@ -28,10 +28,13 @@ async function seed() {
   await db.novels.put(localNovel as never);
   // 故意乱序写入：取回来时必须按 index 排好
   for (const i of [2, 0, 1]) {
+    // A5：目录行不带正文，正文在 `chapterBodies`——这一只的判据正是"送出去的那一发里有没有全文"，
+    // 所以两张表都得有，少一边就变成"重传把空章节送上去"这种假绿。
     await db.chapters.put({
       id: `${NOVEL}-ch${i}`, novelId: NOVEL, index: i, title: `第${i + 1}章`,
-      content: `正文${i}`, startOffset: i * 10, endOffset: i * 10 + 4,
+      startOffset: i * 10, endOffset: i * 10 + 4,
     } as never);
+    await db.chapterBodies.put({ id: `${NOVEL}-ch${i}`, novelId: NOVEL, content: `正文${i}` } as never);
   }
 }
 
@@ -42,7 +45,7 @@ beforeEach(async () => {
   localStorage.setItem("sync-username", USER);
   setCurrentUser(USER);
   const db = getUserDB();
-  await Promise.all([db.novels, db.chapters].map((t) => t.clear()));
+  await Promise.all([db.novels, db.chapters, db.chapterBodies].map((t) => t.clear()));
   m.apiFetch.mockReset();
   m.apiFetch.mockImplementation(async (url: string) => {
     if (String(url).endsWith("/join")) return ok({});
