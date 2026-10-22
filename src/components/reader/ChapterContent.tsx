@@ -454,6 +454,31 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
   // 空章节与滚动模式不算这一格：那两条路上"没有下一页"是真的，跨章照旧。
   const pendingMeasure = isPaginated && contentParagraphs.length > 0 && totalPages === 0;
 
+  /**
+   * 重排（改字号／改窗宽／旋屏）之后按"原来那一页的第一段"重找页码。
+   *
+   * `safePage` 只是把越界页码夹到新末页：页数变少时正在读的那一段被跳过（自动阅读下一个间隔
+   * 还会据此判"已到底"直接进下一章，本章后半段就没了）；页数变多时页码不动，屏上换成了前面
+   * 几段。锚点取**上一版** pages 的那一页——`usePagination` 重算时换新数组，所以"引用变了"
+   * 就是"重排了"。换章不走这里（归零由上面 render 期那条管）；旧章留下的快照即使漏进来，
+   * 它的第 0 页 startIndex 也是 0，只会映射回第 0 页，不会把读者甩进中间。
+   */
+  const pageRemapRef = useRef<{ pages: PageRange[]; page: number; chapterId: string | null } | null>(null);
+  useEffect(() => {
+    if (!isPaginated || pendingMeasure || pages.length === 0) return;
+    const prev = pageRemapRef.current;
+    pageRemapRef.current = { pages, page: safePage, chapterId: selectedChapterId };
+    if (!prev || prev.pages === pages || prev.chapterId !== selectedChapterId) return;
+    const anchor = prev.pages[prev.page]?.startIndex;
+    if (anchor === undefined) return;
+    const found = pages.findIndex((p) => anchor >= p.startIndex && anchor <= p.endIndex);
+    if (found < 0) return;
+    // 双页是偶数对齐的一张跨页（见下面 `pages[spreadIndex*2]` 那两行）
+    const target = isDouble ? found - (found % 2) : found;
+    // 这里 setState 的对象是"外部测量结果"（ResizeObserver→防抖重算），不是从 props 推出来的值
+    if (target !== safePage) setCurrentPage(target);
+  }, [pages, safePage, isPaginated, selectedChapterId, pendingMeasure, isDouble]);
+
   const goNextPage = useCallback(() => {
     if (pendingMeasure) return;
     if (isDouble) {

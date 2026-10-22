@@ -506,3 +506,70 @@ test("B32 滚动模式远跳目录之后：渲染出来的章节必须是一段�
   // 对照臂：目标章必须真在 DOM 里，否则"连续"这个判据会在空列表上恒真
   expect(indices, "目标章没渲染出来，这条判据是空转的").toContain(49);
 });
+
+/** 当前**可见那一页**里的段号（正文每段以「第N段。」开头）。测量容器是 visibility:hidden 的，
+ *  不在 `div.auto-read-page-in` 里面，所以按这个容器取不会混进全章。 */
+async function visibleParagraphNumbers(page: Page): Promise<number[]> {
+  const texts = await page.locator("div.auto-read-page-in p").allTextContents();
+  return texts
+    .map((t) => {
+      const m = /^第(\d+)段/.exec(t.trim());
+      return m ? Number(m[1]) : NaN;
+    })
+    .filter((n) => Number.isFinite(n));
+}
+
+test("B33 分页模式改窗宽/旋屏：原来在读的那一段还在屏上（不许夹到末页）", async ({ page }) => {
+  /**
+   * 审计第 7 条：`safePage = min(currentPage, totalPages-1)` 只在越界时夹一下，**不重映射**。
+   * 窗变大/旋屏让页数变少时，页码被夹到新末页——读者正看的那段被跳过；自动阅读下一个间隔
+   * 还会据此判"已到底"直接进下一章，整章后半段就没了。窗变小时同理：页数变多、页码不动，
+   * 屏上换成了前面几段。
+   * 判据钉"重排前后正在读的那一段还在不在屏上"（不钉实现），两个方向各判一次。
+   */
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await seedReadingMode(page, "single");
+  await openApp(page);
+  await importFiles(page, [txtFile("重排页.txt", pagedNovel(1, 80))]);
+  await expect(shelfCard(page, "重排页")).toBeVisible();
+  await shelfCard(page, "重排页").click();
+  await expect(pageLabel(page)).toBeVisible({ timeout: 20_000 });
+  const total0 = await settledTotal(page);
+  expect(total0, "这一页样本撑不出多页，判据会空转").toBeGreaterThan(3);
+
+  // 翻到中间页，记下这一页的第一段
+  const next = bottomNav(page).getByRole("button", { name: "下一页" });
+  await next.click();
+  await next.click();
+  await expect(pageLabel(page)).toHaveText(`3 / ${total0}`);
+  const anchor = (await visibleParagraphNumbers(page))[0];
+  expect(anchor, "当前页没读到段号").toBeGreaterThan(0);
+  console.log(`[B33] 重排前：第 3/${total0} 页，锚在第 ${anchor} 段`);
+
+  // ① 放大：页数变少。旧实现把页码夹到新末页，锚段消失
+  await page.setViewportSize({ width: 1600, height: 1400 });
+  await expect
+    .poll(async () => totalNow(page), { timeout: 10_000, message: "放大之后页数没有变化，判据空转" })
+    .toBeLessThan(total0);
+  await expect
+    .poll(async () => visibleParagraphNumbers(page), { timeout: 10_000 })
+    .toContain(anchor);
+  console.log(`[B33] 放大后：${await pageLabel(page).textContent()}，可见段 ${JSON.stringify(await visibleParagraphNumbers(page))}`);
+
+  // ② 缩小（旋屏那一半）：页数变多，同理不许把正在读的那一段甩掉。
+  //    先把页码翻回中间，否则"锚在第 1 页"时不动页码也是对的（第一版就这么空转过）。
+  const next2 = bottomNav(page).getByRole("button", { name: "下一页" });
+  await next2.click();
+  await next2.click();
+  const total1 = await totalNow(page);
+  const anchor2 = (await visibleParagraphNumbers(page))[0];
+  expect(anchor2, "缩小前没读到段号").toBeGreaterThan(0);
+  await page.setViewportSize({ width: 800, height: 560 });
+  await expect
+    .poll(async () => totalNow(page), { timeout: 10_000, message: "缩小之后页数没有变化，判据空转" })
+    .toBeGreaterThan(total1);
+  await expect
+    .poll(async () => visibleParagraphNumbers(page), { timeout: 10_000 })
+    .toContain(anchor2);
+  console.log(`[B33] 缩小后：${await pageLabel(page).textContent()}，锚在第 ${anchor2} 段`);
+});
