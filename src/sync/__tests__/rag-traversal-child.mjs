@@ -9,6 +9,9 @@ const express = (await import("express")).default;
 const OUT = process.env.BENCH_OUT;
 
 const dataDir = process.env.BENCH_DATA_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "anr-rag-traversal-"));
+// 父用例总会传 BENCH_DATA_DIR（它自己 afterAll 清）；只有单独手跑这一只脚本时才自己起目录，
+// 那就要自己收尾，否则每手跑一次在 %TEMP% 里多一只。
+const ownsDataDir = !process.env.BENCH_DATA_DIR;
 process.env.NOVEL_READER_DATA_DIR = dataDir;
 process.env.NOVEL_READER_DB_PATH = path.join(dataDir, "novels.db");
 process.env.NOVEL_READER_ADMIN_TOKEN_FILE = path.join(dataDir, ".admin_token");
@@ -58,4 +61,7 @@ try {
   out.error = String(e?.stack ?? e);
 }
 fs.writeFileSync(OUT, JSON.stringify(out, null, 2));
+if (ownsDataDir) {
+  try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* 偶发占用：留给系统 */ }
+}
 process.exit(out.error ? 1 : 0);

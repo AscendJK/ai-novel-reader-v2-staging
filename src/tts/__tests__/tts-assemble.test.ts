@@ -9,11 +9,23 @@
  * - 取消之后还继续下剩下的分卷；
  * - 真实错误被 finally 里的清理异常顶掉，用户看到的是 ReferenceError/EBUSY。
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterAll } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Writable, Readable } from "node:stream";
+
+/**
+ * 每一发 `mkEnv()` 都起一只临时根目录；产品清的是它自己那份解压目录，**不是这一只**，
+ * 所以收尾归本文件。2026-10-22 量到本机 `%TEMP%` 里攒了 **2886** 只 `tts-assemble-*`
+ * （839 只空的，其余只剩一个 `cache-target`）——跑得越勤垃圾越多，而这件事没有任何判据盯着。
+ */
+const createdTempDirs: string[] = [];
+afterAll(() => {
+  for (const d of createdTempDirs) {
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* Windows 上偶发占用：留给系统 */ }
+  }
+});
 
 // @ts-expect-error - 后端 JS 模块无类型声明
 const mod = await import("../../../server/lib/tts-assemble.mjs");
@@ -52,6 +64,7 @@ function mkEnv(opts: {
   execError?: Error & { code?: string };
 } = {}): Env {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tts-assemble-"));
+  createdTempDirs.push(tempDir);
   const targetDir = path.join(tempDir, "cache-target");
   const blobs: Record<string, Buffer> = {};
   PARTS.forEach((p, i) => { blobs[p] = Buffer.from(`卷${i}|`, "utf8"); });

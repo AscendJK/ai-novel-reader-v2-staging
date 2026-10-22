@@ -7,7 +7,7 @@
  * 就可能把它放过。假上游负责把"永不 resolve""抛错""分片节奏"这些剧本演出来，
  * 另外再用真 socket 复现一次停流——假桩自补故障的话，光靠假上游是看不见的。
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterAll } from "vitest";
 import { EventEmitter } from "node:events";
 import http from "node:http";
 import fs from "node:fs";
@@ -395,7 +395,16 @@ describe("调用方取消", () => {
 });
 
 describe("真 socket 复现一次停流（防止假上游自补故障）", () => {
-  const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "anr-dl-")), "part.bin");
+  /**
+   * 一只目录装这一组的所有落盘目标，收尾一起删。原来是每调一次 `mkdtempSync` 起一只新的、
+   * 谁都不删——一次全量单测就在 `%TEMP%` 里留几只空 `anr-dl-*`（2026-10-22 清出 24 只）。
+   */
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "anr-dl-"));
+  let tmpSeq = 0;
+  afterAll(() => {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* Windows 上偶发占用：留给系统 */ }
+  });
+  const tmpFile = () => path.join(tmpDir, `part-${tmpSeq++}.bin`);
   // 走 Node 真正的 fetch（setup.ts 把桩装成"没 mock 就抛"，这里要的是真实现）
   const realFetchImpl = (url: string, init?: unknown) =>
     (globalThis as unknown as { __nodeFetch: (u: string, i?: unknown) => Promise<unknown> }).__nodeFetch(url, init);
