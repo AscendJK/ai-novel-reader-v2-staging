@@ -171,7 +171,10 @@ export const useNovelStore = create<NovelState>((set, get) => ({
           chapterId,
           chapterIndex: idx >= 0 ? idx : 0,
           scrollTop: scrollTop !== undefined ? scrollTop : existingPos?.scrollTop,
-          chapterOffset: existingPos?.chapterOffset,
+          // 显式跳章（目录／上下章）的落点是本章顶部：旧偏移属于上一章，沿用就是
+          // "章节是这章、偏移是那章"（切书收尾再拿它写回去就是错位）。非显式是 IO 检测，
+          // 紧接着的滚动保存会量出真实值，这里不替它编。
+          chapterOffset: explicit ? 0 : existingPos?.chapterOffset,
           updatedAt: Date.now(),
         },
       };

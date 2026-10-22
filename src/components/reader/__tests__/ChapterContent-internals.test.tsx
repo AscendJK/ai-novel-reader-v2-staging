@@ -717,6 +717,68 @@ describe("阅读进度落盘", () => {
     expect(positions().n1.scrollTop).toBe(2500);
     expect(positions().n2.scrollTop, "攒着的那一发不能落到刚换上的新书头上").toBe(4000);
   });
+
+  /**
+   * 审计第 10 条：切书收尾要用"上次量自旧书"的那份测量，但那份测量可能早于用户随后的
+   * **显式跳章**（节流窗内点过目录）。这时 store 里的章节已经换了、旧偏移不属于它：
+   * 硬把偏移写回去会连章节一起拽回旧章（BC16/BC17 实测：点第 2 章回书架，架子退回第 1 章）。
+   * 判据：不同源 ⇒ 跳过收尾，显式选择赢，章节与偏移都不许被旧测量改写。
+   */
+  it("切书收尾：旧测量与显式跳章不同源时跳过（显式选择赢）", async () => {
+    const a = novelOf(3, [true, true, true]);
+    const b = renameNovel(a, "n2");
+    useUIStore.getState().setReadingMode("scroll");
+    seedPosition("n1", { chapterId: "ch-1", chapterIndex: 0, scrollTop: 0, chapterOffset: 0 });
+    seedPosition("n2", { chapterId: "ch-1", chapterIndex: 0, scrollTop: 0, chapterOffset: 0 });
+    // 同文件上一条用例留下的"显式跳章"标记会跨用例生效（假钟同一时刻），先清掉
+    useNovelStore.setState({ explicitSelection: null });
+    mount({ novel: a, chapterId: "ch-1" });
+    await settle();
+    const box = scrollBox();
+
+    // 滚到第二章深处：当场落盘，capture 的是 ch-2 / 500
+    pinScrollTop(box, 2500);
+    fireEvent.scroll(box);
+    expect(positions().n1.chapterId).toBe("ch-2");
+
+    // 3 秒节流窗内点目录回第一章（显式），紧接着切书
+    useNovelStore.getState().setSelectedChapter("ch-1", 0, true);
+    pinScrollTop(box, 0);
+    useNovelStore.setState({ currentNovel: b, selectedChapterId: "ch-1" });
+    await act(async () => {});
+
+    const pos = positions().n1;
+    expect(pos.chapterId, "旧测量把显式跳章拽回了第二章").toBe("ch-1");
+    expect(pos.chapterIndex).toBe(0);
+    expect(pos.chapterOffset, "显式跳章落点是章首，偏移必须是 0，不许留上一章的").toBe(0);
+    expect(pos.scrollTop).toBe(0);
+  });
+
+  /** 对照臂：没有显式跳章、同源时收尾照旧写回测量值（章节与偏移同一份测量）。 */
+  it("切书收尾：同源时照旧写回（章节与偏移同一份测量）", async () => {
+    const a = novelOf(3, [true, true, true]);
+    const b = renameNovel(a, "n2");
+    useUIStore.getState().setReadingMode("scroll");
+    seedPosition("n1", { chapterId: "ch-1", chapterIndex: 0, scrollTop: 0, chapterOffset: 0 });
+    seedPosition("n2", { chapterId: "ch-1", chapterIndex: 0, scrollTop: 0, chapterOffset: 0 });
+    // 同文件上一条用例留下的"显式跳章"标记会跨用例生效（假钟同一时刻），先清掉
+    useNovelStore.setState({ explicitSelection: null });
+    mount({ novel: a, chapterId: "ch-1" });
+    await settle();
+    const box = scrollBox();
+
+    pinScrollTop(box, 2500);
+    fireEvent.scroll(box);
+    pinScrollTop(box, 0);
+    useNovelStore.setState({ currentNovel: b, selectedChapterId: "ch-1" });
+    await act(async () => {});
+
+    const pos = positions().n1;
+    expect(pos.chapterId).toBe("ch-2");
+    expect(pos.chapterIndex).toBe(1);
+    expect(pos.chapterOffset).toBe(500);
+    expect(pos.scrollTop).toBe(2500);
+  });
 });
 
 describe("朗读跟随", () => {

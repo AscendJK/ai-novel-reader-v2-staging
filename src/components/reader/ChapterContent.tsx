@@ -272,9 +272,19 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
     prevNovelIdRef.current = curId;
     if (!prevId || prevId === curId) return;
     // 用"上一次确实量自这本书"的值落盘，绝不在这里重新量容器：此刻 DOM 已经换成
-    // 新书（或整块脱离文档，scrollTop 读回 0），量出来的数字写给旧书就是把进度覆盖坏
+    // 新书（或整块脱离文档，scrollTop 读回 0），量出来的数字写给旧书就是把进度覆盖坏。
+    // 但这份测量可能是节流窗内**上一次保存**的：用户随后点过目录（显式跳章），store 里的章节
+    // 已经换了、这份旧偏移不属于它。两者不同源时跳过——否则"点第 2 章回书架"会被这份旧测量
+    // 拽回第 1 章（BC16/BC17 实测）。同源时连同章节一起写，偏移与章节永远配同一份测量。
     const flush = pickFlushPosition(prevId, capturedPosRef.current);
-    if (flush) useNovelStore.getState().saveScrollTopFor(prevId, flush.scrollTop, flush.chapterOffset);
+    if (flush) {
+      const stored = useNovelStore.getState().readingPositions[prevId];
+      if (!stored || !flush.chapterId || stored.chapterId === flush.chapterId) {
+        useNovelStore.getState().saveScrollTopFor(
+          prevId, flush.scrollTop, flush.chapterOffset, flush.chapterId, flush.chapterIndex,
+        );
+      }
+    }
   }, [currentNovel?.id]);
 
   // 节流保存滚动位置（每 3 秒最多保存一次）
