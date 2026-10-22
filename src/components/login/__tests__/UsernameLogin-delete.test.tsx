@@ -87,12 +87,19 @@ describe("删本机用户失败：不许无声", () => {
     await waitFor(() => expect((document.getElementById("user-select") as HTMLSelectElement).value).toBe(""));
   });
 
-  it("被别的标签页挡着 → 屏上要说清楚在等什么（这句由 hook 递进来）", () => {
+  it("被别的标签页挡着 → 说清在等什么，并给两条出路（这一发撤不回来）", () => {
     render(
       <UsernameLogin localUsers={USERS} onLogin={vi.fn(async () => {})} onDelete={vi.fn(async () => ({ ok: true as const }))}
         deleteBlocked="甲" />
     );
-    expect(screen.getByText(/另一个标签页/),
-      "blocked 时删除请求悬着，界面一直没动静＝用户反复点删除").toBeInTheDocument();
+    const line = screen.getByText(/另一个标签页/);
+    expect(line).toBeInTheDocument();
+    // 这几句是制作人 10-23 拍的"甲"：不改删除顺序（丙那句"书没了、钥匙还在"不许回来），
+    // 改成把实情说满——用户得知道自己只有两条路，而且各会留下什么。
+    expect(line.textContent).toContain("撤不回来");
+    expect(line.textContent).toContain("关掉那个标签页就会删完");
+    expect(line.textContent).toContain("刷新这一页算放弃");
+    expect(line.textContent).toContain("名字和小说都还在");
+    expect(line.textContent, "代价要点名：钥匙要重填（丙顺序的固有代价）").toContain("云端令牌与 API Key 要重填");
   });
 });

@@ -51,6 +51,13 @@ test("D2 删除被另一个连接挡着：先说出在等谁，放手之后才�
   await expect(page.getByText(`正在删除「${BLOCKED_USER}」`),
     "blocked 时界面一声不吭＝用户以为删完了或者以为按钮坏了").toBeVisible({ timeout: 10_000 });
 
+  // 制作人 10-23 拍的"甲"：不改删除顺序（"书没了、钥匙还在"那一形不许回来），改成把实情说满。
+  // 这三句都要在真浏览器里看得见——用户得知道这一发撤不回来、只有两条出路、放弃的代价是重填钥匙。
+  const blockedLine = page.locator("p[role='status']").filter({ hasText: "正在删除" });
+  await expect(blockedLine).toContainText("撤不回来");
+  await expect(blockedLine).toContainText("刷新这一页算放弃");
+  await expect(blockedLine).toContainText("云端令牌与 API Key 要重填");
+
   await page.evaluate(() => {
     (window as unknown as { __held?: IDBDatabase }).__held?.close();
   });

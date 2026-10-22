@@ -390,7 +390,8 @@ export function UsernameLogin({ localUsers, onLogin, onDelete, error, syncing, o
 
               {deleteBlocked && (
                 <p role="status" className="text-xs text-amber-600 text-center">
-                  正在删除「{deleteBlocked}」：另一个标签页还开着它，关掉那个标签页后删除会继续。
+                  正在删除「{deleteBlocked}」：另一个标签页还开着这本库，而这一发撤不回来。
+                  关掉那个标签页就会删完；刷新这一页算放弃这一趟——名字和小说都还在，云端令牌与 API Key 要重填一次。
                 </p>
               )}
 
