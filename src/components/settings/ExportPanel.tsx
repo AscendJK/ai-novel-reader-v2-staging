@@ -37,7 +37,11 @@ export function ExportPanel() {
       const failed = result.failedSettings > 0
         ? `；另有 ${result.failedSettings} 条设置没能写入（本机存储空间不足，书与章节已导入、设置会保持原样）`
         : "";
-      setImportResult(`导入成功：${result.novels} 本小说，${result.chapters} 个章节，${result.summaries} 条摘要，${result.notes} 条笔记，${result.maps} 张地图，${result.graphs} 份人物图谱${ignored}${failed}`);
+      // ㉛「戳新者赢」：备份里那些比本机旧的行不会被覆盖。不说出来的话，用户会以为"恢复"没生效
+      const kept = result.skippedNewer > 0
+        ? `；另有 ${result.skippedNewer} 条本机那份更新（或同期），没有用备份里的旧内容覆盖`
+        : "";
+      setImportResult(`导入成功：${result.novels} 本小说，${result.chapters} 个章节，${result.summaries} 条摘要，${result.notes} 条笔记，${result.maps} 张地图，${result.graphs} 份人物图谱${ignored}${failed}${kept}`);
       loadAllNovelMeta().then(setNovels);
     } catch (e) {
       setImportResult(`导入失败：${e instanceof Error ? e.message : "文件格式错误"}`);

@@ -131,6 +131,11 @@ export async function importFromJSON(file: File): Promise<{
   ignoredSettings: number;
   /** 主数据已落地、但设置没能写进库的条数（配额满等）——界面要说实话，别整趟报"导入失败" */
   failedSettings: number;
+  /**
+   * 本机那份**更新或同期**、因此没有被备份覆盖的行数（书/摘要/笔记/地图/图谱；章节随书走）。
+   * 口径㉛「戳新者赢」：一份旧备份不许把这台机器上更新的东西回滚掉。界面要把这个数说给用户听。
+   */
+  skippedNewer: number;
 }> {
   const udb = getUserDB();
   const text = await file.text();
@@ -214,20 +219,52 @@ export async function importFromJSON(file: File): Promise<{
     );
   }
 
+  // 孤儿引用（备份内部自相矛盾）：章节与四类子表的 `novelId` 必须落在**这份备份自己的**书名清单里，
+  // 或者**这台机器上已经有那一行**（`novels: []` 配 `maps` 是既有契约：只补子表、书名行本机已有）。
+  // 两条都不中的才叫孤儿——写进库就是"novelId 指向不存在的书名行"：书架上看不见、回执还说成功，
+  // 同步还会把它们当成另一本的数据（R3-1／R3-14 同一族）。与"旧身份"那条一样**在校验阶段整包拒**，
+  // 下面那个事务还没开，一个字节都没动。
+  const backupNovelIds = new Set(novelsToImport.map((n) => String((n as { id?: unknown }).id ?? "")));
+  const missingRefs: string[] = [];
+  for (const id of new Set(childRows.map((r) => String(r.novelId ?? "")))) {
+    if (backupNovelIds.has(id)) continue;
+    if (await udb.novels.get(id)) continue; // 本机已有这一本：子表照收
+    missingRefs.push(id);
+  }
+  if (childRows.length > 0 && missingRefs.length > 0) {
+    throw new Error(
+      `这份备份里有 ${missingRefs.length} 个所属书既不在这份备份里、这台机器上也没有（${missingRefs.slice(0, 3).join("、")}）——`
+      + `只有章节、没有书名行的备份不像本应用导出的，已中止导入（未改动任何数据）`,
+    );
+  }
+
   let novelCount = 0, chapterCount = 0, summaryCount = 0, noteCount = 0, mapCount = 0, graphCount = 0;
+  let skippedNewer = 0;
 
   // Dexie 的 TS 重载最多支持 4 个表参数（运行时支持更多），与 repositories.ts
   // 里的处理保持一致用断言绕过
   await (udb.transaction as (...args: unknown[]) => Promise<void>)("rw",
     udb.novels, udb.chapters, udb.chapterBodies, udb.summaries, udb.notes, udb.maps, udb.graphs,
     async () => {
+      const importedNovelIds = new Set<string>();
       for (const n of novelsToImport) {
         // createdAt 是书架查询的排序索引：缺了就补当前时刻，否则 orderBy 会跳过这一行
         const createdAt = typeof n.createdAt === "number" && Number.isFinite(n.createdAt) ? n.createdAt : Date.now();
+        const existing = await udb.novels.get(n.id);
+        // ㉛「戳新者赢」：本机那份更新或同期就不覆盖。一份旧备份不许把这台机器上更新的东西回滚掉
+        // ——"恢复备份"改的是**缺的那些**，不是"用昨天那份盖掉今天的"。
+        if (existing && (existing.updatedAt ?? 0) >= (typeof n.updatedAt === "number" ? n.updatedAt : 0)) {
+          skippedNewer++;
+          continue;
+        }
         await udb.novels.put({ ...n, createdAt } as unknown as Parameters<typeof udb.novels.put>[0]);
+        importedNovelIds.add(n.id);
         novelCount++;
       }
       for (const [i, ch] of (data.chapters ?? []).entries()) {
+        // 只有"这本书这次真的写进去了"才写它的章节：书被跳过（本机更新）时章节跟着本机走，
+        // 否则就成了"书名行是新的、章节被旧备份盖回去"的半吞半吐。
+        if (!importedNovelIds.has(String(ch.novelId))) continue;
         // index 缺了就按备份里出现的顺序补：至少章节还在、顺序确定
         const index = typeof ch.index === "number" && Number.isFinite(ch.index) ? ch.index : i;
         // A5：备份里那一份 `content` 拆回正文表（**备份的形状没变**，老备份照样能导入）
@@ -239,6 +276,13 @@ export async function importFromJSON(file: File): Promise<{
         chapterCount++;
       }
       for (const s of data.summaries ?? []) {
+        const existing = await udb.summaries.get(s.id);
+        // 比的是**备份里原来那把戳**，不是下面补出来的 `Date.now()`——否则一份没带戳的老备份
+        // 会被当成"刚更新"，反而盖掉本机更新的那条。
+        if (existing && (existing.updatedAt ?? 0) >= (typeof s.updatedAt === "number" ? s.updatedAt : 0)) {
+          skippedNewer++;
+          continue;
+        }
         await udb.summaries.put({
           ...s,
           updatedAt: (s.updatedAt as number | undefined) || Date.now(),
@@ -246,6 +290,11 @@ export async function importFromJSON(file: File): Promise<{
         summaryCount++;
       }
       for (const n of data.notes ?? []) {
+        const existing = await udb.notes.get(n.id);
+        if (existing && (existing.updatedAt ?? 0) >= (typeof n.updatedAt === "number" ? n.updatedAt : 0)) {
+          skippedNewer++;
+          continue;
+        }
         await udb.notes.put({
           ...n,
           updatedAt: (n.updatedAt as number | undefined) || Date.now(),
@@ -254,12 +303,22 @@ export async function importFromJSON(file: File): Promise<{
       }
       // updatedAt 补齐：否则 gatherChanges 的 where("updatedAt") 永远收不到它们
       for (const m of data.maps ?? []) {
+        const existing = await udb.maps.get(m.id);
+        if (existing && (existing.updatedAt ?? 0) >= (typeof m.updatedAt === "number" ? m.updatedAt : 0)) {
+          skippedNewer++;
+          continue;
+        }
         await udb.maps.put({
           ...m, updatedAt: (m.updatedAt as number | undefined) || Date.now(),
         } as unknown as Parameters<typeof udb.maps.put>[0]);
         mapCount++;
       }
       for (const g of data.graphs ?? []) {
+        const existing = await udb.graphs.get(g.id);
+        if (existing && (existing.updatedAt ?? 0) >= (typeof g.updatedAt === "number" ? g.updatedAt : 0)) {
+          skippedNewer++;
+          continue;
+        }
         await udb.graphs.put({
           ...g, updatedAt: (g.updatedAt as number | undefined) || Date.now(),
         } as unknown as Parameters<typeof udb.graphs.put>[0]);
@@ -313,5 +372,5 @@ export async function importFromJSON(file: File): Promise<{
     } catch { /* 配额满时忽略，不影响主数据 */ }
   }
 
-  return { novels: novelCount, chapters: chapterCount, summaries: summaryCount, notes: noteCount, maps: mapCount, graphs: graphCount, ignoredSettings, failedSettings };
+  return { novels: novelCount, chapters: chapterCount, summaries: summaryCount, notes: noteCount, maps: mapCount, graphs: graphCount, ignoredSettings, failedSettings, skippedNewer };
 }

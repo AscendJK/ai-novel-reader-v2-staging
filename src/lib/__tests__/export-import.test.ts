@@ -134,7 +134,7 @@ describe("备份导入：坏输入不许留下半成品库", () => {
     );
     // 整份返回形状钉死（toEqual 不是 matchObject）：新加一个计数字段时这里必须一起改，
     // 否则"界面拿不到那个字段"会静默通过
-    expect(counts).toEqual({ novels: 1, chapters: 1, summaries: 1, notes: 1, maps: 1, graphs: 1, ignoredSettings: 0, failedSettings: 0 });
+    expect(counts).toEqual({ novels: 1, chapters: 1, summaries: 1, notes: 1, maps: 1, graphs: 1, ignoredSettings: 0, failedSettings: 0, skippedNewer: 0 });
     for (const [table, id] of [["summaries", "s1"], ["notes", "n1"], ["maps", "m1"], ["graphs", "g1"]] as const) {
       const row = await udb[table].get(id);
       expect(typeof row?.updatedAt, `${table} 的 updatedAt`).toBe("number");
@@ -396,5 +396,74 @@ describe("备份导入：设置写不进去不算整趟失败（R3-11）", () =>
     }));
     expect(r.failedSettings).toBe(0);
     expect((await sharedDB.settings.get("reading-theme"))?.value).toBe("dark");
+  });
+});
+
+/**
+ * ㉛「戳新者赢」也管备份：一份**昨天**的备份不许把**今天**的数据回滚掉。
+ * 旧行为是逐行 `put` 盲覆盖（没有确认、没有差异比对），用户"恢复"完看到的是昨天那份。
+ */
+describe("恢复备份不许把本机更新的东西回滚（㉛ 戳新者赢）", () => {
+  const BOOK = hex64("ab12");
+  const CH = `${BOOK}-ch0`;
+
+  const seedLocal = async (updatedAt: number) => {
+    const udb = getUserDB();
+    await udb.novels.put({ id: BOOK, title: "本机这一版", chapterCount: 1, createdAt: 1, updatedAt } as never);
+    await udb.chapters.put({ id: CH, novelId: BOOK, index: 0, title: "第一章", startOffset: 0, endOffset: 4 } as never);
+    await udb.chapterBodies.put({ id: CH, novelId: BOOK, content: "本机正文" } as never);
+    await udb.notes.put({ id: "n-same", novelId: BOOK, content: "本机笔记", createdAt: 1, updatedAt } as never);
+  };
+
+  const backup = (updatedAt: number) => jsonFile({
+    novels: [{ id: BOOK, title: "备份那一版", createdAt: 1, updatedAt }],
+    chapters: [{ id: CH, novelId: BOOK, index: 0, title: "第一章", content: "备份正文" }],
+    notes: [{ id: "n-same", novelId: BOOK, content: "备份笔记", createdAt: 1, updatedAt }],
+  });
+
+  it("备份更旧 ⇒ 书/笔记/章节一条都不许被盖，回执把跳过数说出来", async () => {
+    await seedLocal(2_000);
+    const udb = getUserDB();
+    const r = await importFromJSON(backup(1_000));
+
+    expect((await udb.novels.get(BOOK))?.title, "书名被旧备份盖回去了").toBe("本机这一版");
+    expect((await udb.notes.get("n-same"))?.content, "笔记被旧备份盖回去了").toBe("本机笔记");
+    // 章节跟着书走：书没被写，它的章节也不许写（否则就是"书名行新的、章节旧的"半吞半吐）
+    expect((await udb.chapterBodies.get(CH))?.content, "章节正文被旧备份盖回去了").toBe("本机正文");
+    expect(r.novels).toBe(0);
+    expect(r.chapters).toBe(0);
+    expect(r.notes).toBe(0);
+    expect(r.skippedNewer, "跳过的行数要数得出来——界面靠它说'没有用旧内容覆盖'").toBe(2);
+  });
+
+  it("对照臂：备份更新时照旧覆盖（上一条不是'一律不写'）", async () => {
+    await seedLocal(1_000);
+    const udb = getUserDB();
+    const r = await importFromJSON(backup(2_000));
+
+    expect((await udb.novels.get(BOOK))?.title).toBe("备份那一版");
+    expect((await udb.notes.get("n-same"))?.content).toBe("备份笔记");
+    expect((await udb.chapterBodies.get(CH))?.content).toBe("备份正文");
+    expect(r.skippedNewer).toBe(0);
+  });
+
+  it("只有章节、没有书名行的备份 ⇒ 整包拒，库里一条不动", async () => {
+    const udb = getUserDB();
+    const ghost = hex64("cd34");
+    await expect(importFromJSON(jsonFile({
+      chapters: [{ id: `${ghost}-ch0`, novelId: ghost, index: 0, title: "孤儿章", content: "孤儿正文" }],
+    }))).rejects.toThrow(/只有章节、没有书名行/);
+    expect(await udb.chapters.get(`${ghost}-ch0`), "孤儿章节被写进库了").toBeFalsy();
+    expect(await udb.chapterBodies.get(`${ghost}-ch0`)).toBeFalsy();
+  });
+
+  it("对照臂：`novels: []` + 子表指向本机已有的书 ⇒ 照收（既有契约不许被这道闸误伤）", async () => {
+    await seedLocal(1_000);
+    const r = await importFromJSON(jsonFile({
+      novels: [],
+      notes: [{ id: "n-only", novelId: BOOK, content: "只补笔记", createdAt: 2, updatedAt: 3_000 }],
+    }));
+    expect(r.notes).toBe(1);
+    expect((await getUserDB().notes.get("n-only"))?.content).toBe("只补笔记");
   });
 });
