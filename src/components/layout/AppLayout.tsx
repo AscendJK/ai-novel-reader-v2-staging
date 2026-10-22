@@ -50,7 +50,7 @@ export function AppLayout() {
 
   const onSyncReady = useCallback(() => setSyncReady(true), []);
 
-  const { handleLogin, handleDeleteUser, startSync, loginError } = useSyncOrchestration({
+  const { handleLogin, handleDeleteUser, startSync, loginError, deleteBlocked } = useSyncOrchestration({
     onSyncReady,
     setLocalUsers,
   });
@@ -252,6 +252,7 @@ export function AppLayout() {
           onLogin={handleLogin}
           onDelete={handleDeleteUser}
           error={loginError}
+          deleteBlocked={deleteBlocked}
           syncing={syncClient.isLoggedIn}
           offlineLogin={offlineMode}
         />

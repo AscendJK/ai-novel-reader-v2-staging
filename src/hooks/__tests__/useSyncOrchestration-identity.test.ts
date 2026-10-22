@@ -220,7 +220,7 @@ describe("删除本地用户", () => {
     const { result } = hook();
     await act(async () => { await result.current.handleDeleteUser(USER_OLD); });
 
-    expect(deleteUserData).toHaveBeenCalledWith(USER_OLD);
+    expect(deleteUserData).toHaveBeenCalledWith(USER_OLD, expect.objectContaining({ onBlocked: expect.any(Function) }));
     expect(localStorage.getItem("sync-clientId")).toBeNull();
     expect(localStorage.getItem(`novel-reader-last-sync-time:${USER_OLD}`)).toBeNull();
     expect(localStorage.getItem("sync-auto-offline")).toBeNull();
@@ -235,9 +235,54 @@ describe("删除本地用户", () => {
     const { result } = hook();
     await act(async () => { await result.current.handleDeleteUser(USER_NEW); });
 
-    expect(deleteUserData).toHaveBeenCalledWith(USER_NEW);
+    expect(deleteUserData).toHaveBeenCalledWith(USER_NEW, expect.objectContaining({ onBlocked: expect.any(Function) }));
     expect(localStorage.getItem("sync-clientId"), "删别人不该把这台机器的设备标识也带走").toBe("device-abc");
     expect(localStorage.getItem("sync-auto-offline")).toBe("1");
+  });
+
+  /**
+   * 删库那一发 reject 以前会变成没人接的 Promise（登录页不 await，控制台一条 unhandled rejection），
+   * 屏上一句话都没有；而且 `setLocalUsers` / 设备标识那几步都在抛点之后，全被跳过。
+   * 现在这条腿把原因**交回调用方**，用户列表与设备标识都不动——用户还能再点一次。
+   */
+  it("删库失败：原因交回调用方（不抛），设备标识与用户列表一个都不许动", async () => {
+    localStorage.setItem("sync-username", USER_OLD);
+    localStorage.setItem("sync-clientId", "device-abc");
+    syncClient.user = USER_OLD;
+    deleteUserData.mockRejectedValueOnce(new Error("UnknownError"));
+
+    const { result, setLocalUsers } = hook();
+    let outcome: { ok: true } | { ok: false; message: string } | undefined;
+    await act(async () => { outcome = await result.current.handleDeleteUser(USER_OLD); });
+
+    expect(outcome?.ok, "失败必须报到调用方，否则登录页只能装作删掉了").toBe(false);
+    expect((outcome as { message: string }).message).toContain(`没删掉「${USER_OLD}」`);
+    expect(localStorage.getItem("sync-clientId"), "没删掉就不该走「设备标识一并清除」那一步").toBe("device-abc");
+    expect(setLocalUsers, "删失败时刷新用户列表没有意义（列表本来就没变）").not.toHaveBeenCalled();
+  });
+
+  /**
+   * `blocked` 是"删除请求悬着"不是"删失败"：另一个标签页还开着这个库，dexie 会等它放手。
+   * 这条腿判两件事：①blocked 刚响时不立刻上屏（正常跨标签页几百毫秒就放行了，弹一下会闪）；
+   * ②1.5 秒还没删完就把"在等谁"摆上屏，删完自己收回。
+   */
+  it("被别的标签页挡着：等 1.5 秒还没删完才说「在等谁」，删完收回", async () => {
+    let release!: () => void;
+    deleteUserData.mockImplementationOnce((async (_u: string, h?: { onBlocked?: () => void }) => {
+      h?.onBlocked?.();
+      await new Promise<void>((resolve) => { release = resolve; });
+    }) as never);
+
+    const { result } = hook();
+    let pending!: Promise<unknown>;
+    act(() => { pending = result.current.handleDeleteUser(USER_OLD); });
+
+    expect(result.current.deleteBlocked, "blocked 一响就上屏会在正常释放的那几百毫秒里闪一下").toBeNull();
+    await act(async () => { await new Promise((r) => setTimeout(r, 1700)); });
+    expect(result.current.deleteBlocked).toBe(USER_OLD);
+
+    await act(async () => { release(); await pending; });
+    expect(result.current.deleteBlocked, "删完还挂着「正在删除」＝骗用户").toBeNull();
   });
 });
 

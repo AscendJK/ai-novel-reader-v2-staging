@@ -79,6 +79,8 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
    * 那句话递过去没人看见，所以那条仍走弹窗。
    */
   const [loginError, setLoginError] = useState<string | null>(null);
+  /** 删本地用户时"被另一个标签页挡着"的那个用户名；null＝没被挡（见 handleDeleteUser 里的 1.5 秒） */
+  const [deleteBlocked, setDeleteBlocked] = useState<string | null>(null);
 
   const handleKicked = useCallback(async (kickedUser: string) => {
     if (kickedRef.current) return;
@@ -896,7 +898,7 @@ const applySyncData = useCallback(async (data: SyncData) => {
     }
   }, [clearLocalData, prepareSync, startSync, syncJoinedNovels, migrateUserData, addNovel, onSyncReady, setLocalUsers]);
 
-  const handleDeleteUser = useCallback(async (username: string) => {
+  const handleDeleteUser = useCallback(async (username: string): Promise<{ ok: true } | { ok: false; message: string }> => {
     // 先捕获判断依据：syncClient.logout() 会清掉 localStorage 的 sync-username，
     // 之后再按 localStorage 判断"是否当前用户"恒为 false，清理分支失活
     const wasCurrentUser = localStorage.getItem("sync-username") === username;
@@ -906,7 +908,26 @@ const applySyncData = useCallback(async (data: SyncData) => {
       syncClient.logout();
       syncStarted.current = false;
     }
-    await deleteUserData(username);
+    // 别的标签页还开着这个库时 deleteDatabase 会悬着，等它放手才真删。blocked 可能几毫秒就解除，
+    // 也可能一直不解除——所以不立刻上屏（会闪），等 1.5 秒还没删完才说"在等谁"。
+    let blockedTimer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await deleteUserData(username, {
+        onBlocked: () => {
+          if (blockedTimer) return;
+          blockedTimer = setTimeout(() => setDeleteBlocked(username), 1500);
+        },
+      });
+    } catch (e) {
+      console.warn("[handleDeleteUser] 删除用户失败:", e);
+      return {
+        ok: false,
+        message: `没删掉「${username}」：本地数据还在。请再试一次；如果一直删不掉，先关掉其他打开本应用的标签页。`,
+      };
+    } finally {
+      if (blockedTimer) clearTimeout(blockedTimer);
+      setDeleteBlocked(null);
+    }
     setLocalUsers(getLocalUsers());
     if (wasCurrentUser) {
       // logout 刻意保留 clientId（已知设备复用），但用户已被删除，设备标识一并清除
@@ -914,6 +935,7 @@ const applySyncData = useCallback(async (data: SyncData) => {
       localStorage.removeItem(`novel-reader-last-sync-time:${username}`);
       localStorage.removeItem("sync-auto-offline");
     }
+    return { ok: true };
   }, [setLocalUsers]);
 
   return {
@@ -923,5 +945,6 @@ const applySyncData = useCallback(async (data: SyncData) => {
     startSync,
     syncJoinedNovels,
     loginError,
+    deleteBlocked,
   };
 }

@@ -341,13 +341,21 @@ export function getUserDB(): UserDB {
   return _userDB!;
 }
 
-/** Delete a user's entire database */
-export async function deleteUserDB(username: string) {
+/**
+ * Delete a user's entire database.
+ *
+ * `onBlocked` 不是"删失败了"：别的连接还开着这个库时，`deleteDatabase` 的请求会一直悬着，
+ * 直到对方放手才真正删掉。静态 `Dexie.delete(name)` 拿不到实例也就听不到这一声，
+ * 所以这里自己 new 一个：调用方要能把"在等"和"删完了"分开讲给用户听。
+ */
+export async function deleteUserDB(username: string, opts?: { onBlocked?: () => void }) {
   const dbName = `ai-novel-reader-${username}`;
   // Close the connection if this is the current user's database
   if (_userDB && _userDB.name === dbName) {
     _userDB.close();
     _userDB = null;
   }
-  await Dexie.delete(dbName);
+  const db = new Dexie(dbName);
+  if (opts?.onBlocked) db.on("blocked", opts.onBlocked);
+  await db.delete();
 }

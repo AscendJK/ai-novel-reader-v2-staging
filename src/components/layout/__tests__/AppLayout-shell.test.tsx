@@ -20,13 +20,14 @@ import { useUIStore } from "@/stores/ui-store";
 
 type Binding = { key: string; shift?: boolean; action: () => void; description?: string };
 type HeaderProps = { inBook: boolean; onSettings: () => void; onNotes: () => void; onBack: () => void };
-type LoginProps = { localUsers: string[]; onLogin: (u: string) => Promise<void>; onDelete: (u: string) => void; error?: string | null };
+type LoginProps = { localUsers: string[]; onLogin: (u: string) => Promise<void>; onDelete: (u: string) => Promise<{ ok: true } | { ok: false; message: string }>; error?: string | null; deleteBlocked?: string | null };
 
 const m = vi.hoisted(() => ({
   mounts: [] as string[],
   header: [] as HeaderProps[],
   login: [] as LoginProps[],
   loginError: null as string | null,
+  deleteBlocked: null as string | null,
   registered: [] as Binding[],
   helpLists: [] as Binding[],
   helpClose: [] as Array<() => void>,
@@ -41,6 +42,7 @@ const m = vi.hoisted(() => ({
   header: HeaderProps[];
   login: LoginProps[];
   loginError: string | null;
+  deleteBlocked: string | null;
   registered: Binding[];
   helpLists: Binding[];
   helpClose: Array<() => void>;
@@ -130,7 +132,7 @@ vi.mock("@/hooks/useSyncOrchestration", () => ({
   useSyncOrchestration: (o: { onSyncReady: () => void }) => {
     m.syncReadyCbs.push(o.onSyncReady);
     // loginError 每次渲染现取：外壳如果把它记在第一次，第二次就看不见"收回去"
-    return { handleLogin: vi.fn(), handleDeleteUser: vi.fn(), startSync: vi.fn(), loginError: m.loginError };
+    return { handleLogin: vi.fn(), handleDeleteUser: vi.fn(), startSync: vi.fn(), loginError: m.loginError, deleteBlocked: m.deleteBlocked };
   },
 }));
 vi.mock("@/rag/model-loader", () => ({
@@ -202,6 +204,7 @@ beforeEach(() => {
   m.header.length = 0;
   m.login.length = 0;
   m.loginError = null;
+  m.deleteBlocked = null;
   m.registered.length = 0;
   m.helpLists.length = 0;
   m.helpClose.length = 0;
@@ -331,6 +334,25 @@ describe("登录失败的原因要递到登录界面那根红字上", () => {
     localStorage.removeItem("sync-username");
     render(<AppLayout />);
     expect(loginProps().error ?? null, "凭空一句红字比没有更糟").toBeNull();
+  });
+});
+
+/**
+ * 删除被别的标签页挡着那句也要一路递到登录界面：hook 的 `deleteBlocked` → 外壳的 prop。
+ * 判接线（那句话本身是 `UsernameLogin-delete.test.tsx` 判的）。
+ */
+describe("删除被挡住的提示要递到登录界面", () => {
+  it("hook 说是谁被挡 → 登录界面收到同一个用户名；解除后收回", () => {
+    localStorage.removeItem("sync-username");
+    m.deleteBlocked = "甲";
+    render(<AppLayout />);
+    expect(loginProps().deleteBlocked).toBe("甲");
+
+    m.deleteBlocked = null;
+    act(() => {
+      useUIStore.getState().setOfflineMode(true);
+    });
+    expect(loginProps().deleteBlocked ?? null, "删完了还挂着「正在删除」＝骗用户").toBeNull();
   });
 });
 

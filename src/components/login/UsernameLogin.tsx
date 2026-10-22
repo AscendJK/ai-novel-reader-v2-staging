@@ -60,17 +60,23 @@ function removeRecentUrl(url: string) {
 interface Props {
   localUsers: string[];
   onLogin: (username: string) => Promise<void>;
-  onDelete: (username: string) => void;
+  /** 删失败时回 `{ ok: false, message }`，那句话由这里上屏；不抛异常（`useSyncOrchestration` 负责接住） */
+  onDelete: (username: string) => Promise<{ ok: true } | { ok: false; message: string }>;
   error?: string | null;
   syncing?: boolean;
   /** 登录时服务器不可达（离线登录） */
   offlineLogin?: boolean;
+  /** 删除被另一个标签页挡着时的用户名（删除请求还悬着，数据尚未删掉） */
+  deleteBlocked?: string | null;
 }
 
-export function UsernameLogin({ localUsers, onLogin, onDelete, error, syncing, offlineLogin }: Props) {
+export function UsernameLogin({ localUsers, onLogin, onDelete, error, syncing, offlineLogin, deleteBlocked }: Props) {
   const [selectedUser, setSelectedUser] = useState(() => readLoginDraft().selected);
   const [newUsername, setNewUsername] = useState(() => readLoginDraft().typed);
   const [loading, setLoading] = useState(false);
+  /** 正在删的那个用户名（在途态：挡双击，也让删除键转圈） */
+  const [deletingUser, setDeletingUser] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [serverUrl, setServerUrlState] = useState(getServerUrl());
   /** 连接方式：选哪条就只连哪条，默认 http（制作人 09-29 拍）。地址里写了协议时以它为准，见 `shownScheme` */
   const [scheme, setScheme] = useState<ServerScheme>(() => serverSchemeOf(getServerUrl(), ""));
@@ -175,11 +181,22 @@ export function UsernameLogin({ localUsers, onLogin, onDelete, error, syncing, o
     } finally { setLoading(false); }
   };
 
-  const handleDelete = () => {
-    if (!selectedUser || selectedUser === "__new__") return;
-    if (window.confirm(`确认删除用户 "${selectedUser}" 的所有本地数据？此操作不可恢复。`)) {
-      onDelete(selectedUser);
-      setSelectedUser("");
+  const handleDelete = async () => {
+    const target = selectedUser;
+    if (!target || target === "__new__" || deletingUser) return;
+    if (!window.confirm(`确认删除用户 "${target}" 的所有本地数据？此操作不可恢复。`)) return;
+    setDeletingUser(target);
+    setDeleteError(null);
+    try {
+      const r = await onDelete(target);
+      if (!r.ok) {
+        // 失败时不清选中项：留着它，用户才有点第二下的入口
+        setDeleteError(r.message);
+        return;
+      }
+      setSelectedUser((cur) => (cur === target ? "" : cur));
+    } finally {
+      setDeletingUser(null);
     }
   };
 
@@ -344,7 +361,7 @@ export function UsernameLogin({ localUsers, onLogin, onDelete, error, syncing, o
                   aria-label="选择用户"
                   className="w-full text-sm border rounded px-3 py-2 bg-background"
                   value={selectedUser}
-                  onChange={(e) => setSelectedUser(e.target.value)}
+                  onChange={(e) => { setSelectedUser(e.target.value); setDeleteError(null); }}
                 >
                   <option value="">-- 选择用户 --</option>
                   {localUsers.map((u) => (
@@ -371,6 +388,16 @@ export function UsernameLogin({ localUsers, onLogin, onDelete, error, syncing, o
                 <p className="text-xs text-destructive text-center">{error}</p>
               )}
 
+              {deleteBlocked && (
+                <p role="status" className="text-xs text-amber-600 text-center">
+                  正在删除「{deleteBlocked}」：另一个标签页还开着它，关掉那个标签页后删除会继续。
+                </p>
+              )}
+
+              {deleteError && (
+                <p role="alert" className="text-xs text-destructive text-center">{deleteError}</p>
+              )}
+
               {/* Action buttons */}
               <div className="flex gap-2">
                 <Button
@@ -387,10 +414,11 @@ export function UsernameLogin({ localUsers, onLogin, onDelete, error, syncing, o
                     variant="outline"
                     className="text-destructive hover:bg-destructive/10"
                     onClick={handleDelete}
-                    disabled={loading}
+                    disabled={loading || deletingUser !== null}
                     title="删除用户"
+                    aria-label={deletingUser ? "正在删除用户" : "删除用户"}
                   >
-                    <Trash2 className="h-4 w-4" />
+                    {deletingUser ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
                   </Button>
                 )}
               </div>

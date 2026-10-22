@@ -971,7 +971,7 @@ function readUserNovelIds(dbName: string): Promise<{ id: string }[]> {
 }
 
 /** Delete a user's entire database and remove from local users list */
-export async function deleteUserData(username: string) {
+export async function deleteUserData(username: string, hooks?: { onBlocked?: () => void }) {
   // 1. 删除前先获取用户的 novelId 列表
   const deletedUserNovelIds: string[] = [];
   try {
@@ -996,7 +996,7 @@ export async function deleteUserData(username: string) {
   }
 
   // 3. 删除用户专属 IndexedDB 数据库
-  await deleteUserDB(username);
+  await deleteUserDB(username, hooks);
 
   // 4. 删除 sharedDB 中其他用户都没有的小说的 RAG 缓存
   try {
