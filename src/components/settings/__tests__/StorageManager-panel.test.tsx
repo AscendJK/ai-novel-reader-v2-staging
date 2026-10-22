@@ -12,26 +12,34 @@
  * 4) **进度条的三档与封顶**（`:146-152`）：>95 红、>80 黄、否则主色；宽度封顶 100%；
  *    `quota === 0` 时占比取 0——不然除零会把 `NaN%` 写进 style。
  * 5) **busy 那一闸**（`:196`）：任何一发在跑时**所有**清理入口一起 disable（不只当前那枚），
- *    否则点第二发会并发删两类。
+ *    否则点第二发会并发删两类。**2026-10-22 审计 11**：`busyAction` 与回执已搬到模块级
+ *    （`@/stores/settings-jobs-store`）——设置页切分类会整块卸载，状态留在组件里就丢了；
+ *    另外"在飞→空闲"那一跳要由**活着的**这一份重新统计（`StorageManager.tsx:71-78`）。
  *
  * ## 本档刻意没判的四格（别让"这只有测试了"盖住）
  * ① 初始加载 effect 里的 `cancelled`（`:63`）判不到：卸载后组件不存在，"没有再 setState"
  *    在这一层没有可观察后果（React 18 也不告警）。
  * ② `formatBytes` 的进制与小数位归 `storage-stats` 自己那档判，这里只判"面板把哪个字节数交给它"。
- * ③ `refresh()` 失败那条腿不判：它 try/finally 没有 catch，`onClick={refresh}` 抛出的 rejection
- *    没人接 → 判它会给测试引一条 unhandled rejection 噪音（产品口径见本轮汇报，不在这里偷改）。
+ * ③ `refresh()` 失败那条腿不判：它现在自己 catch 住只 warn（失败时停在旧数字上、不顶掉回执），
+ *    没有用户可见的出口可判。
  * ④ `CATEGORY_ICONS[未知 id]` 取到 undefined 就渲染空图标——没有可观察判断，不锁。
+ *
+ * **模块级状态**：任务状态在一个文件里跨用例活着，`beforeEach` 里的 `__resetSettingsJobs()`
+ * 不是摆设——少了它，上一条用例的回执会漏进下一条。
  *
  * ## 变异台账见文件末尾
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, cleanup, within } from "@testing-library/react";
+import { __resetSettingsJobs } from "@/stores/settings-jobs-store";
 import type { StorageBreakdown, StorageCategory } from "@/lib/storage-stats";
 
 // ---------------------------------------------------------------- 依赖桩
 const H = vi.hoisted(() => ({
   breakdown: null as unknown,
+  /** 非空时逐发取用（判「切回来之后才跑完」那一格：挂载与刷新各读到不同快照） */
+  breakdownQueue: [] as unknown[],
   breakdownErr: null as Error | null,
   /** 非 null 时 getStorageBreakdown 挂在这只 promise 上（判「并发拿」用） */
   bdGate: null as Promise<void> | null,
@@ -61,6 +69,7 @@ vi.mock("@/lib/storage-stats", async (importOriginal) => {
       stats.breakdownCalls += 1;
       if (H.bdGate) await H.bdGate;
       if (H.breakdownErr) throw H.breakdownErr;
+      if (H.breakdownQueue.length > 0) return H.breakdownQueue.shift() as StorageBreakdown;
       return H.breakdown as StorageBreakdown;
     },
     formatBytes: (n: number) => {
@@ -161,6 +170,8 @@ async function mount() {
 }
 
 beforeEach(async () => {
+  // 模块级任务状态在一个文件里跨用例活着，不清就会串（同 `__resetTTSSettingsCache`）
+  __resetSettingsJobs();
   // 模块桩在整个文件里只造一次，计数不清零会跨测试累加（踩过：1 次读成 3 次）
   const ml = await import("@/rag/model-loader");
   const z = await import("@/tts/zipvoice-engine");
@@ -169,6 +180,7 @@ beforeEach(async () => {
   stats.breakdownCalls = 0;
   stats.formatCalls = 0;
   H.breakdown = bd();
+  H.breakdownQueue = [];
   H.breakdownErr = null;
   H.bdGate = null;
   H.modelInfo = { modelFiles: new Map([["bge-m3", { count: 4, bytes: 5000 }]]), orphanCount: 0, orphanBytes: 0 };
@@ -614,6 +626,76 @@ describe("清理腿底层失败：不许报成「清理完成」", () => {
   });
 });
 
+// ================================================================ 切页再回来
+describe("设置页切走再回来：清理不会变成「没发生过」", () => {
+  // 切分类页 = 整块卸载（`SettingsScreen.tsx:81-84`），可清理还在跑。状态留在组件里的话：
+  // 切回来转圈没了、回执没了，出口还亮着——同一类东西能被点第二遍。
+  it("清理途中被卸载再挂回来：那一行还在转圈、所有出口仍按住", async () => {
+    let release = () => {};
+    H.orphanGate = new Promise<void>((r) => { release = r; });
+    const first = await mount();
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: /清理残留/ }));
+    await act(async () => { await Promise.resolve(); });
+
+    first.unmount();
+    cleanup();
+    await mount();
+    await settled();
+
+    expect(screen.getAllByRole<HTMLButtonElement>("button", { name: "清理" }).every((b) => b.disabled)).toBe(true);
+    expect(spin(screen.getByText("TTS 残留文件清理").closest("div.rounded-lg") as HTMLElement)).toBeTruthy();
+    await act(async () => { release(); });
+    H.orphanGate = null;
+    await settled();
+    expect(screen.getByText("没有发现残留文件")).toBeTruthy();
+    expect(screen.getAllByRole<HTMLButtonElement>("button", { name: "清理" }).every((b) => !b.disabled)).toBe(true);
+  });
+
+  it("跑完时人不在这一页：切回来回执还在（这次清理真做过）", async () => {
+    let release = () => {};
+    H.orphanGate = new Promise<void>((r) => { release = r; });
+    H.orphan = 4;
+    const first = await mount();
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: /清理残留/ }));
+    await act(async () => { await Promise.resolve(); });
+    first.unmount();
+    cleanup();
+    await act(async () => { release(); });
+
+    await mount();
+    await settled();
+    expect(screen.getByText("已清理 4 个残留文件")).toBeTruthy();
+  });
+
+  it("切回来之后才跑完：这一屏的数字要按删之后重算（挂载时读到的是删之前那份）", async () => {
+    let release = () => {};
+    H.orphanGate = new Promise<void>((r) => { release = r; });
+    const ragRow = (bytes: number) => bd({
+      categories: [cat({ id: "rag-index", label: "RAG 索引缓存", description: "语义检索索引", bytes, cleanable: true })],
+    });
+    // 挂载① → 挂载②（切回来）→ 跑完那一发刷新，各取一份快照
+    H.breakdownQueue = [ragRow(2048), ragRow(1024), ragRow(0)];
+    const first = await mount();
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: /清理残留/ }));
+    await act(async () => { await Promise.resolve(); });
+    first.unmount();
+    cleanup();
+    await mount();
+    await settled();
+    // 新挂载那一份拿到的是删除前的快照（1.0 KB）
+    expect(row("RAG 索引缓存").textContent).toContain("1.0 KB");
+    await act(async () => { release(); });
+    H.orphanGate = null;
+    await settled();
+    await settled();
+    // 跑完那一发刷新必须落在这只**活着的**组件上
+    expect(row("RAG 索引缓存").textContent).toContain("0 B");
+  });
+});
+
 // ================================================================ 已下载模型
 describe("已下载模型那一块：一只一行、缺文件要明说", () => {
   it("一只都没下载：整块不画", async () => {
@@ -786,6 +868,8 @@ describe("底部：统计耗时与那句「小说数据去书架删」", () => {
 | K37 | 摘掉模型删除键的 `aria-label` | 「名字里带自己的 key」（名字是空串） |
 | K38 | `aria-label` 换成「清理嵌入模型 ${key}」 | 只有「名字里不许出现清理」这一格红 |
 | K39 | `aria-label` 写死成「删除嵌入模型」不带 key | 「带自己的 key」这一格红 |
+| K40 | 整只 `StorageManager` 退回审计 11 之前的形状（busy/回执在组件 state） | 「切走再回来」三条新判据全红：转圈没了／回执没了／数字停在删除前 |
+| K41 | 摘掉"在飞→空闲"那一跳的 `refresh()` effect（`StorageManager.tsx:71-78`） | 「跑完要重新统计一次」＋「切回来之后才跑完：数字要重算」2 条 |
 
 **K37~K39 那一轮先废了一次**：K38 第一跑红的是 `TypeError: Expected container to be an Element` ——
 我把 `modelRow(key)` 当元素又套了一层 `within(...)`（它本身已经是 `within(...)` 的返回值）。
@@ -798,7 +882,12 @@ describe("底部：统计耗时与那句「小说数据去书架删」", () => {
 **K12 那一轮不是等价变异，是我漏判**：`{formatBytes(usage)} / {formatBytes(quota)}` 互换后两个字符串都还在，
 `toContain` 两条各绿一次。把判据换成带顺序的正则重跑（K12b）才咬住。带斜杠的"A / B"式展示，判"在不在"等于没判。
 
+**审计 11 那一轮（K40/K41）**：产品这一版把 `busyAction`／`message` 搬到 `@/stores/settings-jobs-store`，
+并在"在飞→空闲"那一跳由活着的实例重读一次占用。新基线 sha256 前 8 位 `a9c83183`（以备份还原后
+`sha256sum` 为准）；K40 的"整只退回"是**粗刀**（一次性换掉四处状态读写），归因为"状态必须活在组件外"；
+更细的"哪一跳丢了刷新"归 K41。两把都实跑、还原后 sha 一致。
+
 ## 刻意没判的（与文件头同一份账）
 ① `cancelled`（卸载后不再 setState）② `formatBytes` 的进制与小数位 ③ `refresh()` 失败那条腿
-（try/finally 无 catch，判它会引一条 unhandled rejection 噪音）④ `CATEGORY_ICONS` 未知 id 渲染空图标。
+（现在自己 catch 住只 warn，失败时停在旧数字上、不顶掉回执）④ `CATEGORY_ICONS` 未知 id 渲染空图标。
 */

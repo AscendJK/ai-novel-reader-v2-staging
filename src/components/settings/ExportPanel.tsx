@@ -6,12 +6,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { loadAllNovelMeta } from "@/db/repositories";
 import type { NovelMeta } from "@/parsers/types";
 import { exportNovelAsJSON, exportNovelAsTXT, exportAllAsJSON, importFromJSON } from "@/lib/export";
+import { useSettingsJobs } from "@/stores/settings-jobs-store";
 
 export function ExportPanel() {
   const [novels, setNovels] = useState<NovelMeta[]>([]);
   const [selectedNovelId, setSelectedNovelId] = useState<string>("");
-  const [importing, setImporting] = useState(false);
-  const [importResult, setImportResult] = useState<string | null>(null);
+  // 导入在飞不代表用户还停在这一页：设置页切分类会把这块整个卸载（`SettingsScreen.tsx:81-84`），
+  // 而导入不会跟着停。状态与回执放模块级，切回来才接得上，也才挡得住第二遍。
+  const importing = useSettingsJobs((s) => s.importBusy);
+  const importResult = useSettingsJobs((s) => s.importResult);
   const [storageUsage, setStorageUsage] = useState<{ usage: number; quota: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -21,12 +24,19 @@ export function ExportPanel() {
       navigator.storage.estimate().then((e) => setStorageUsage({ usage: e.usage || 0, quota: e.quota || 0 }));
     }
   }, []);
+  // 导入跑完（不管跑完时人还在不在这一页）之后重读一次书架：切回来才挂上的这一份，
+  // 它挂载时读到的还是导入前那份；旧实例里那句把书单写回去已经没人看了。
+  const prevImportingRef = useRef(importing);
+  useEffect(() => {
+    const was = prevImportingRef.current;
+    prevImportingRef.current = importing;
+    if (was && !importing) loadAllNovelMeta().then(setNovels);
+  }, [importing]);
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setImporting(true);
-    setImportResult(null);
+    useSettingsJobs.getState().beginImport();
     try {
       const result = await importFromJSON(file);
       // 丢弃不许静默：用户会以为"恢复了却找不到自己的服务商"是这功能坏了
@@ -41,12 +51,11 @@ export function ExportPanel() {
       const kept = result.skippedNewer > 0
         ? `；另有 ${result.skippedNewer} 条本机那份更新（或同期），没有用备份里的旧内容覆盖`
         : "";
-      setImportResult(`导入成功：${result.novels} 本小说，${result.chapters} 个章节，${result.summaries} 条摘要，${result.notes} 条笔记，${result.maps} 张地图，${result.graphs} 份人物图谱${ignored}${failed}${kept}`);
-      loadAllNovelMeta().then(setNovels);
+      useSettingsJobs.getState().setImportResult(`导入成功：${result.novels} 本小说，${result.chapters} 个章节，${result.summaries} 条摘要，${result.notes} 条笔记，${result.maps} 张地图，${result.graphs} 份人物图谱${ignored}${failed}${kept}`);
     } catch (e) {
-      setImportResult(`导入失败：${e instanceof Error ? e.message : "文件格式错误"}`);
+      useSettingsJobs.getState().setImportResult(`导入失败：${e instanceof Error ? e.message : "文件格式错误"}`);
     } finally {
-      setImporting(false);
+      useSettingsJobs.getState().endImport();
       if (fileRef.current) fileRef.current.value = "";
     }
   };

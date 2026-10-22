@@ -21,8 +21,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
 import { ExportPanel } from "../ExportPanel";
+import { __resetSettingsJobs } from "@/stores/settings-jobs-store";
 import type { NovelMeta } from "@/parsers/types";
 
 const db = vi.hoisted(() => ({ loadAllNovelMeta: vi.fn() }));
@@ -57,13 +58,28 @@ function noEstimate() {
 const bar = () => document.querySelector("div.w-full.h-2 > div") as HTMLElement;
 const cardOf = () => document.querySelector("h3")?.parentElement?.querySelector("div.space-y-4 > div") as HTMLElement;
 
+const fileInput = () => screen.getByLabelText("选择备份文件") as HTMLInputElement;
+const pickFile = () => {
+  const input = fileInput();
+  Object.defineProperty(input, "files", { value: [new File(["{}"], "backup.json")], configurable: true });
+  // jsdom 不许给 file input 赋非空 value，而真浏览器选完文件后 `value` 是带 fakepath 的。
+  // 不补这一格，"`finally` 里那句 `value = ""`"就成了永远为真的断言（变异打不红）。
+  Object.defineProperty(input, "value", {
+    value: "C:\\fakepath\\backup.json", writable: true, configurable: true,
+  });
+  fireEvent.change(input);
+  return input;
+};
+
 async function mount() {
-  render(<ExportPanel />);
+  const view = render(<ExportPanel />);
   await waitFor(() => expect(db.loadAllNovelMeta).toHaveBeenCalled());
   await waitFor(() => expect(screen.queryByText("导出 / 备份")).toBeTruthy());
+  return view;
 }
 
 beforeEach(() => {
+  __resetSettingsJobs();
   db.loadAllNovelMeta.mockReset().mockResolvedValue([]);
   ex.exportNovelAsJSON.mockReset().mockResolvedValue(undefined);
   ex.exportNovelAsTXT.mockReset().mockResolvedValue(undefined);
@@ -152,19 +168,6 @@ const usageLine = () => document.querySelector("span.text-xs.text-muted-foregrou
 });
 
 describe("导入备份：回执说什么、说完之后回到什么状态", () => {
-  const fileInput = () => screen.getByLabelText("选择备份文件") as HTMLInputElement;
-  const pickFile = () => {
-    const input = fileInput();
-    Object.defineProperty(input, "files", { value: [new File(["{}"], "backup.json")], configurable: true });
-    // jsdom 不许给 file input 赋非空 value，而真浏览器选完文件后 `value` 是带 fakepath 的。
-    // 不补这一格，"`finally` 里那句 `value = ""`"就成了永远为真的断言（变异打不红）。
-    Object.defineProperty(input, "value", {
-      value: "C:\\fakepath\\backup.json", writable: true, configurable: true,
-    });
-    fireEvent.change(input);
-    return input;
-  };
-
   it("导入期间「选择文件」按住并改成「导入中...」，结束后原样回来", async () => {
     ex.importFromJSON.mockResolvedValue({
       novels: 1, chapters: 2, summaries: 3, notes: 4, maps: 5, graphs: 6, ignoredSettings: 0,
@@ -250,6 +253,65 @@ describe("导入备份：回执说什么、说完之后回到什么状态", () =
     pickFile();
     await waitFor(() => expect(screen.getByText("导入失败：坏了")).toBeTruthy());
     expect(screen.getByText("导入失败：坏了").className).toContain("text-destructive");
+  });
+});
+
+describe("设置页切走再回来：导入不会变成「没发生过」", () => {
+  // 切分类页 = 整块卸载（`SettingsScreen.tsx:81-84`），可导入还在跑。状态留在组件里的话：
+  // 转圈没了、回执没了，按钮亮着——同一份文件能被导第二遍，第一遍的结果没人告诉用户。
+  const okResult = { novels: 1, chapters: 2, summaries: 0, notes: 0, maps: 0, graphs: 0, ignoredSettings: 0, failedSettings: 0, skippedNewer: 0 };
+  const gateImport = () => {
+    let release = () => {};
+    ex.importFromJSON.mockImplementation(() => new Promise((resolve) => { release = () => resolve(okResult); }));
+    return () => release();
+  };
+
+  it("导入途中被卸载再挂回来：按钮仍是「导入中...」且按住——同一份文件不许被导第二遍", async () => {
+    const release = gateImport();
+    const first = await mount();
+    pickFile();
+    expect(screen.getByRole("button", { name: /导入中/ })).toBeDisabled();
+
+    first.unmount();
+    cleanup();
+    await mount();
+
+    const back = screen.getByRole("button", { name: /导入中/ });
+    expect(back, "切回来还是「导入中」，不是让人再选一次文件").toBeDisabled();
+    expect(ex.importFromJSON).toHaveBeenCalledTimes(1);
+
+    await act(async () => { release(); });
+    await waitFor(() => expect(screen.getByText(/导入成功：1 本小说/)).toBeTruthy());
+    expect(screen.getByRole("button", { name: /选择文件/ })).not.toBeDisabled();
+    expect(ex.importFromJSON).toHaveBeenCalledTimes(1);
+  });
+
+  it("跑完时人不在这一页：切回来回执还在，按钮也恢复了", async () => {
+    const release = gateImport();
+    const first = await mount();
+    pickFile();
+    first.unmount();
+    cleanup();
+    await act(async () => { release(); });
+
+    await mount();
+    expect(screen.getByText(/导入成功：1 本小说/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /选择文件/ })).not.toBeDisabled();
+  });
+
+  it("切回来之后才跑完：这一份的书单要按导入后重读（挂载时读到的是导入前那份）", async () => {
+    const release = gateImport();
+    const first = await mount();
+    pickFile();
+    first.unmount();
+    cleanup();
+    await mount();
+    // 新挂载那一份读到的是导入前的空书架
+    expect(screen.queryByText("单本导出")).toBeNull();
+
+    db.loadAllNovelMeta.mockResolvedValue([novel("b1", "刚恢复的书", 3)]);
+    await act(async () => { release(); });
+    await waitFor(() => expect(screen.getByText("单本导出")).toBeTruthy());
   });
 });
 
@@ -349,7 +411,8 @@ describe("单本导出：没得选就不许画出可点的出口", () => {
  *  M15 `ignoredSettings > 0` → `> 2`（丢 2 条却不说）    必须说出来                    1
  *  M16 非 Error 的兜底换成 `String(e)`                   抛的不是 Error 也要有话说      1
  *  M17 删掉 `finally` 里的 `value = ""`                  下次选同一个文件还选得动       1
- *  M18 删掉导入成功后的 `loadAllNovelMeta()`              导入成功后重拉列表            1
+ *  M18 删掉导入成功后的 `loadAllNovelMeta()`（审计 11 之后这句挪成 effect 的一跳，见 M28）
+ *                                                      导入成功后重拉列表            1
  *  M19 成败颜色对调                                      回执颜色：成功绿、失败红       1
  *  M20 `novels.length > 0` → `>= 0`（空书架也画卡片）     空书架不出现卡片              1
  *  M21 下拉项去掉「(N 章)」                              下拉项标签 / 选书两格 / 作者行  3
@@ -360,6 +423,15 @@ describe("单本导出：没得选就不许画出可点的出口", () => {
  *  M26 摘掉 `SelectTrigger` 的 `aria-label`（2026-09-26 补名字那一格；基线换成
  *      `63f34c38e4fd7af27a8bcddef241763e88b0180851d657fecdf18f29663ecdb7`，8144 字节）
  *                                                      那只下拉有可访问名              1
+ *  M27 整只 `ExportPanel` 退回审计 11 之前的形状（importing/回执在组件 state）
+ *                                                      切走再回来三条新判据（含集成档两条）5
+ *  M28 摘掉"导入结束"那一跳的 `loadAllNovelMeta()` effect（`ExportPanel.tsx:27-34`）
+ *                                                      导入成功后重拉列表 + 切回来之后才跑完那条 2
+ *
+ * 审计 11（M27/M28）备注：M27 是**粗刀**——"状态必须活在组件外"这一条由它证；M28 单独证"活着的这一份
+ * 要重读书架"（旧实例里那句对已卸载组件是 no-op，光靠它救不了切回来那一份）。产品新基线
+ * sha256 前 8 位 `41af024f`（以备份还原后 `sha256sum` 为准）；两把实跑后还原、sha 一致。
+ * 测试自身新增 `__resetSettingsJobs()`（模块级状态跨用例会串），与 `__resetTTSSettingsCache` 同一套口径。
  *
  * 打废的两处（记下来，别当成"这格没判"）：
  * - 第一次 M2 把 `<=` 加在了 MB 那一行——测试值上行为完全没变，是**等价变异**，跑之前自己看出来的，未跑即撤。

@@ -6,7 +6,7 @@
  * - 嵌入模型：整类清空 transformers-cache，也可按模型删除其中的缓存文件
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
@@ -18,6 +18,7 @@ import { clearCache as clearRAGCache } from "@/rag/index";
 import { clearCache as clearTTSCache, cleanupOrphanFiles } from "@/tts/tts-cache";
 import { clearAllModelCache, deleteModelCache, getTransformersCacheInfo, type TransformersCacheInfo } from "@/rag/model-loader";
 import { useRAGStore } from "@/stores/rag-store";
+import { useSettingsJobs } from "@/stores/settings-jobs-store";
 import { getActiveTTSManager } from "@/tts/tts-manager";
 import { resetWorker } from "@/tts/zipvoice-engine";
 
@@ -33,8 +34,10 @@ const CATEGORY_ICONS: Record<string, React.ReactNode> = {
 export function StorageManager() {
   const [breakdown, setBreakdown] = useState<StorageBreakdown | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  // 清理不因切页而停：设置页切分类会把这一块整个卸载（`SettingsScreen.tsx:81-84`），
+  // 状态留在组件里，切回来转圈和回执就都没了、出口还亮着。状态与回执放模块级。
+  const busyAction = useSettingsJobs((s) => s.cleanupBusy);
+  const message = useSettingsJobs((s) => s.cleanupMessage);
   const [modelInfo, setModelInfo] = useState<TransformersCacheInfo | null>(null);
   const downloadedModels = useRAGStore((s) => s.downloadedModels);
 
@@ -44,6 +47,9 @@ export function StorageManager() {
       const [bd, info] = await Promise.all([getStorageBreakdown(), getTransformersCacheInfo()]);
       setBreakdown(bd);
       setModelInfo(info);
+    } catch (e) {
+      // 重算失败只影响读数：留在上一次那份数字上，别把清理回执顶掉，也别甩一个没人接的 rejection
+      console.warn("[storage] 重新统计占用失败:", e);
     } finally {
       setLoading(false);
     }
@@ -62,20 +68,28 @@ export function StorageManager() {
     return () => { cancelled = true; };
   }, []);
 
+  // 清理跑完就重算一次：跑完时人可能已经切走再切回来，这一份挂载时读到的是删之前那份，
+  // 旧实例里那句刷新已经没人看了——按"在飞→空闲"这一跳，由**活着的**这一份去重读。
+  const prevBusyRef = useRef(busyAction);
+  useEffect(() => {
+    const was = prevBusyRef.current;
+    prevBusyRef.current = busyAction;
+    if (was !== null && busyAction === null) void refresh();
+  }, [busyAction, refresh]);
+
   const runCleanup = async (id: string, confirmText: string, action: () => Promise<string | void>) => {
     if (!window.confirm(confirmText)) return;
-    setBusyAction(id);
-    setMessage(null);
+    const jobs = useSettingsJobs.getState();
+    jobs.beginCleanup(id);
     try {
       const note = await action();
       // 谁有信息谁说话：动作自己报得出数量就用它那句，报不出才回落到通用文案。
       // 反过来（通用文案无条件覆盖）会让"清理残留"的回执永远看不见。
-      setMessage({ type: "ok", text: typeof note === "string" && note ? note : "清理完成" });
-      await refresh();
+      jobs.setCleanupMessage({ type: "ok", text: typeof note === "string" && note ? note : "清理完成" });
     } catch (e) {
-      setMessage({ type: "err", text: `清理失败：${e instanceof Error ? e.message : String(e)}` });
+      jobs.setCleanupMessage({ type: "err", text: `清理失败：${e instanceof Error ? e.message : String(e)}` });
     } finally {
-      setBusyAction(null);
+      jobs.endCleanup();
     }
   };
 
