@@ -6,7 +6,7 @@
  * StorageManager 的组件测试把这一整只模块桩掉了，所以真实实现此前 0 次执行。
  */
 import "fake-indexeddb/auto";
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { computeTTSCacheSize, cleanupOrphanFiles, clearCache } from "../tts-cache";
 
 const DB = "tts-cache";
@@ -71,6 +71,32 @@ describe("cleanupOrphanFiles", () => {
 
     expect(await cleanupOrphanFiles()).toBe(0);
     expect(new Set(await keys())).toEqual(new Set([REQUIRED, "kokoro-v3/voices.bin", MANIFEST]));
+  });
+
+  /**
+   * 这条腿以前把"事务起不来 / 读不到键"一律 `resolve(0)`，面板再把 0 念成
+   * 「没有发现残留文件」——浏览器拒绝删除时，用户看到的是"干净"和原封不动的占用。
+   * 失败必须 reject，让面板说「清理失败：…」。
+   */
+  it("事务起不来：必须 reject，不许 resolve(0) 报成「没有发现残留文件」", async () => {
+    const spy = vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementationOnce((() => {
+      throw new Error("库被别的标签页锁住");
+    }) as never);
+    await expect(cleanupOrphanFiles()).rejects.toThrow("库被别的标签页锁住");
+    spy.mockRestore();
+  });
+
+  it("事务被中止（读键那发被掐掉）：也必须 reject", async () => {
+    const real = IDBObjectStore.prototype.getAllKeys;
+    const spy = vi.spyOn(IDBObjectStore.prototype, "getAllKeys").mockImplementationOnce(function (this: IDBObjectStore) {
+      // 真请求 + 当场 abort：模拟"读键失败/事务被中止"的真实形状。
+      // （上一版用假 request 才假绿：真事务因为没有请求，oncomplete 先落地把 reject 盖掉了）
+      const req = real.call(this);
+      this.transaction.abort();
+      return req;
+    });
+    await expect(cleanupOrphanFiles()).rejects.toBeTruthy();
+    spy.mockRestore();
   });
 });
 

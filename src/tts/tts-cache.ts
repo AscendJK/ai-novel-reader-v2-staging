@@ -465,26 +465,40 @@ export async function computeTTSCacheSize(): Promise<number> {
  */
 export async function cleanupOrphanFiles(): Promise<number> {
   const db = await openDB();
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let removed = 0;
+    const fail = (e: unknown) => {
+      if (done) return;
+      done = true;
+      reject(e instanceof Error ? e : new Error(String(e ?? "清理残留文件失败")));
+    };
     try {
       const tx = db.transaction(STORE_NAME, "readwrite");
+      // 删除失败要 reject：以前一律 resolve(0)，面板把 0 念成「没有发现残留文件」——
+      // 浏览器拒绝删除时，用户看到的是"干净"和原封不动的占用。
+      tx.oncomplete = () => {
+        if (done) return;
+        done = true;
+        resolve(removed);
+      };
+      tx.onabort = () => fail(tx.error ?? new Error("清理残留文件的事务被中止"));
+      tx.onerror = () => fail(tx.error ?? new Error("清理残留文件的事务失败"));
       const store = tx.objectStore(STORE_NAME);
       const keysReq = store.getAllKeys();
       keysReq.onsuccess = () => {
         const keys = keysReq.result as IDBValidKey[];
-        let removed = 0;
         for (const key of keys) {
           const k = String(key);
           // 清单不是资源文件，永远保留（删了就等于全体缓存重新走一轮 adoption）
           if (k === MANIFEST_KEY) continue;
           // 不在当前必需清单内的一律视为孤儿（含 kokoro-v1/v2 旧前缀、下载一半的残缺文件）
           if (!CACHE_FILES.includes(k)) {
-            try { store.delete(key); removed++; } catch { /* 忽略单条删除失败 */ }
+            try { store.delete(key); removed++; } catch { /* 单条删不掉会走事务 onerror/onabort */ }
           }
         }
-        resolve(removed);
       };
-      keysReq.onerror = () => resolve(0);
-    } catch { resolve(0); }
+      keysReq.onerror = () => fail(keysReq.error ?? new Error("读不到缓存键列表"));
+    } catch (e) { fail(e); }
   });
 }

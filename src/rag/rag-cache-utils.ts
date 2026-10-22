@@ -36,6 +36,16 @@ export async function updateRagCacheSize() {
   useRAGStore.getState().updateRagCacheSize(bytes);
 }
 
+/**
+ * 数 ragCache 还有几行。给"清理"那一趟验证**真的清干净了**用。
+ *
+ * 和 `computeRagCacheSize` 的读失败不一样：那个是显示口径，读不到就回 0；
+ * 这里是删除动作的判据，读不到必须抛——不然会把"没删掉"说成"清理完成"。
+ */
+export async function ragCacheRowCount(): Promise<number> {
+  return db.ragCache.count();
+}
+
 // ============================================================
 // 淘汰通知
 // ============================================================

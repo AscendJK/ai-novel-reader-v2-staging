@@ -46,6 +46,9 @@ const H = vi.hoisted(() => ({
   delGate: null as Promise<void> | null,
   allGate: null as Promise<void> | null,
   confirmReturn: true,
+  /** RAG 清理那一腿：清库失败 / 清完还能数到的行数 */
+  ragErr: null as unknown,
+  ragRows: 0,
 }));
 
 const stats = vi.hoisted(() => ({ breakdownCalls: 0, formatCalls: 0 }));
@@ -68,10 +71,14 @@ vi.mock("@/lib/storage-stats", async (importOriginal) => {
 });
 
 vi.mock("@/rag/index", () => ({
-  clearCache: vi.fn(() => { H.calls.push("rag"); }),
+  clearCache: vi.fn(() => {
+    if (H.ragErr) return Promise.reject(H.ragErr);
+    H.calls.push("rag");
+  }),
 }));
 vi.mock("@/rag/rag-cache-utils", () => ({
   updateRagCacheSize: vi.fn(async () => { H.calls.push("rag-size"); }),
+  ragCacheRowCount: vi.fn(async () => { H.calls.push("rag-rows"); return H.ragRows; }),
 }));
 vi.mock("@/tts/tts-cache", () => ({
   clearCache: vi.fn(async () => { H.calls.push("tts"); }),
@@ -174,6 +181,8 @@ beforeEach(async () => {
   H.delGate = null;
   H.allGate = null;
   H.confirmReturn = true;
+  H.ragErr = null;
+  H.ragRows = 0;
   vi.spyOn(window, "confirm").mockImplementation(() => H.confirmReturn);
 });
 
@@ -366,12 +375,12 @@ describe("三条清理腿各删各的：确认、分岔、顺序、并发闸", (
     expect(text).toContain("不影响小说正文");
   });
 
-  it("rag-index 那一腿：清索引 + 重算缓存大小，不碰 TTS 与模型", async () => {
+  it("rag-index 那一腿：等清库落地、数一遍没剩行、再重算大小；不碰 TTS 与模型", async () => {
     await mount();
     await settled();
     fireEvent.click(cleanBtn("RAG 索引缓存"));
     await settled();
-    expect(H.calls).toEqual(["rag", "rag-size"]);
+    expect(H.calls).toEqual(["rag", "rag-rows", "rag-size"]);
     expect(H.calls).not.toContain("tts");
     expect(H.calls).not.toContain("models-all");
   });
@@ -570,6 +579,41 @@ describe("回执：谁有信息谁说话", () => {
   });
 });
 
+// ================================================================ 底层失败不许报成成功
+describe("清理腿底层失败：不许报成「清理完成」", () => {
+  it("索引缓存清完还剩行 ⇒ 清理失败，并说清还剩几条", async () => {
+    H.ragRows = 3;
+    await mount();
+    await settled();
+    fireEvent.click(cleanBtn("RAG 索引缓存"));
+    await settled();
+    const p = screen.getByText(/清理失败/);
+    expect(p.textContent).toContain("还剩 3 条");
+    expect(screen.queryByText("清理完成"), "库里还有索引却说清理完成＝用户以为空间释放了").toBeNull();
+    expect(p.className).toContain("text-destructive");
+  });
+
+  it("清索引那一发直接抛 ⇒ 要上屏（以前没 await，异常成了没人接的 Promise）", async () => {
+    H.ragErr = new Error("数据库被锁住");
+    await mount();
+    await settled();
+    fireEvent.click(cleanBtn("RAG 索引缓存"));
+    await settled();
+    expect(screen.getByText(/清理失败/).textContent).toContain("数据库被锁住");
+    expect(screen.queryByText("清理完成")).toBeNull();
+  });
+
+  it("清干净（0 行）才轮到重算大小、报「清理完成」", async () => {
+    H.ragRows = 0;
+    await mount();
+    await settled();
+    fireEvent.click(cleanBtn("RAG 索引缓存"));
+    await settled();
+    expect(screen.getByText("清理完成")).toBeTruthy();
+    expect(H.calls).toEqual(["rag", "rag-rows", "rag-size"]);
+  });
+});
+
 // ================================================================ 已下载模型
 describe("已下载模型那一块：一只一行、缺文件要明说", () => {
   it("一只都没下载：整块不画", async () => {
@@ -695,6 +739,10 @@ describe("底部：统计耗时与那句「小说数据去书架删」", () => {
 产品代码基线：src/components/settings/StorageManager.tsx，sha256 前 8 位 `3a71da12`（12987 字节），
 全程一行未改。控制组 42 条全绿（无 act 警告）。每一刀 = 一次手改 + 一次全跑，跑完立刻按字节基线还原；
 36 轮全部 markers=1、还原后 diff_lines=0、SHA 当场核回 `3a71da12`。
+
+**2026-10-22 晚补注**：产品这一轮改了 RAG 那条腿（补 `await`＋行数闸，回执顺序跟着变），
+`3a71da12` 已不对应当前代码；下表 42 条按当时那份代码留档。本轮新增的 3 条判据
+（还剩行／清库抛／清干净才成功）与 K1/K2 两把刀记在 `docs/三端同步情形总表.md` §AC.6。
 
 | 刀 | 改了什么 | 红了什么 |
 | --- | --- | --- |

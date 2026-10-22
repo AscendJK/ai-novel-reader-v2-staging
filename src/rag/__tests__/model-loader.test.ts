@@ -363,6 +363,44 @@ describe("下载标记与实际缓存的账", () => {
   });
 });
 
+/**
+ * 清理失败必须 **reject**：这两只函数的返回值是"删了几个"，面板拿不到异常就会把
+ * `0` 念成「清理完成」。以前它们把 `open`/`keys`/`delete` 的错误一律 `console.warn` 之后
+ * `return 0` —— 浏览器拒绝删除时，用户看到的是一句"清理完成"和原封不动的占用。
+ */
+describe("清不干净要 reject，不许吞成 0", () => {
+  it("Cache Storage 打不开：整类清空与按模型删除都要 reject（带上原因）", async () => {
+    const { loader } = await boot();
+    Object.defineProperty(globalThis, "caches", {
+      configurable: true,
+      value: { open: async () => { throw new Error("Cache Storage 不可用"); } },
+    });
+    cachesInstalled = true;
+
+    await expect(loader.clearAllModelCache()).rejects.toThrow("Cache Storage 不可用");
+    await expect(loader.deleteModelCache(MODEL_A)).rejects.toThrow("Cache Storage 不可用");
+  });
+
+  it("keys() 抛错：不许吞成 0，也不许动下载标记", async () => {
+    const { loader, store } = await boot();
+    store.getState().addDownloadedModel(MODEL_A);
+    installCaches({
+      keys: async () => { throw new Error("读缓存失败"); },
+      delete: async () => true,
+    });
+
+    await expect(loader.clearAllModelCache()).rejects.toThrow("读缓存失败");
+    await expect(loader.deleteModelCache(MODEL_A)).rejects.toThrow("读缓存失败");
+    expect(store.getState().downloadedModels.has(MODEL_A), "没删成却把标记摘了＝面板说已下载的清单才是真的").toBe(true);
+  });
+
+  it("浏览器没有 Cache API：仍是 0（没有可清理的东西，不算失败）", async () => {
+    const { loader } = await boot();
+    await expect(loader.clearAllModelCache()).resolves.toBe(0);
+    await expect(loader.deleteModelCache(MODEL_A)).resolves.toBe(0);
+  });
+});
+
 /** 把"用户自己加过的模型"灌进 store（对账与孤儿判定要认它） */
 function useSaved(store: Store, keys: string[]): void {
   store.getState().setSavedCustomModels(keys.map((key) => ({ key, name: key, size: "~1 MB" })));

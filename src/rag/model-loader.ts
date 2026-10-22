@@ -305,6 +305,18 @@ async function openTransformersCache(): Promise<Cache | null> {
   } catch { return null; }
 }
 
+/**
+ * 删除动作用的打开方式：打不开就**抛**。
+ *
+ * 显示口径（上面的 `openTransformersCache`）读不到就安静地当"没有缓存"，
+ * 但删除不能这样——打不开＝删不了，吞成 null 会让面板把 `0` 念成「清理完成」。
+ * 浏览器压根没有 Cache API 时仍回 null（确实没有可删的东西）。
+ */
+async function openTransformersCacheForDelete(): Promise<Cache | null> {
+  if (typeof caches === "undefined") return null;
+  return caches.open(TRANSFORMERS_CACHE_NAME);
+}
+
 export interface TransformersCacheInfo {
   /** modelKey → { 文件数, 估算字节 } */
   modelFiles: Map<string, { count: number; bytes: number }>;
@@ -364,7 +376,7 @@ export async function getTransformersCacheInfo(): Promise<TransformersCacheInfo>
  * @returns 删除的文件数
  */
 export async function deleteModelCache(modelKey: string): Promise<number> {
-  const cache = await openTransformersCache();
+  const cache = await openTransformersCacheForDelete();
   if (!cache) return 0;
   try {
     const requests = await cache.keys();
@@ -383,7 +395,8 @@ export async function deleteModelCache(modelKey: string): Promise<number> {
     return removed;
   } catch (e) {
     console.warn(`[model-loader] 删除模型缓存失败: ${modelKey}`, e);
-    return 0;
+    // 删失败不能回 0：面板会把 0 念成「清理完成」
+    throw e instanceof Error ? e : new Error(String(e));
   }
 }
 
@@ -395,7 +408,7 @@ export async function deleteModelCache(modelKey: string): Promise<number> {
  * @returns 删除的条目数
  */
 export async function clearAllModelCache(): Promise<number> {
-  const cache = await openTransformersCache();
+  const cache = await openTransformersCacheForDelete();
   if (!cache) return 0;
   try {
     const requests = await cache.keys();
@@ -413,7 +426,8 @@ export async function clearAllModelCache(): Promise<number> {
     return removed;
   } catch (e) {
     console.warn("[model-loader] 清空模型缓存失败:", e);
-    return 0;
+    // 同上：删失败必须让调用方看见，不能回 0
+    throw e instanceof Error ? e : new Error(String(e));
   }
 }
 

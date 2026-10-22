@@ -443,6 +443,31 @@ test("D13 清理「嵌入模型」要真把缓存文件删掉，删完那一行�
   await expect(bytes).toHaveText("0 B");
 });
 
+test("D13b 浏览器拒绝删除时：必须说「清理失败」，不许报「清理完成」", async ({ page }) => {
+  // 以前 model-loader 把 Cache.delete 的错误吞成 `return 0`，面板再把 0 念成「清理完成」——
+  // 条目还在、占用没少，用户却以为已经释放。这条在真 Cache API 上把删除打坏，
+  // 判"屏幕上那句话"与"条目真的还在"两头（只判一句话可以靠文案蒙混）。
+  await seedTransformersCache(page, [
+    { url: "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/config.json", bytes: 4096 },
+  ]);
+  expect(await transformersCacheCount(page), "前提：缓存里真有一个条目").toBe(1);
+  await page.evaluate(() => {
+    Cache.prototype.delete = async () => {
+      throw new DOMException("模拟删除被拒", "UnknownError");
+    };
+  });
+
+  await openSettings(page);
+  await gotoSettingsPage(page, "data");
+  page.on("dialog", (d) => void d.accept());
+  await storageRow(page, "嵌入模型").getByRole("button", { name: "清理", exact: true }).click();
+
+  await expect(page.getByText(/清理失败/),
+    "删失败却一声不吭＝用户以为空间已经释放").toBeVisible();
+  await expect(page.getByText("清理完成"), "没删掉就不许说清理完成").toHaveCount(0);
+  expect(await transformersCacheCount(page), "报失败不是嘴上说说：条目必须原封不动").toBe(1);
+});
+
 test("D14 清理 TTS 残留：回执要报数，不许被一句「清理完成」盖掉", async ({ page }) => {
   // 全新浏览器上下文里 tts-cache 是空的 → 孤儿数 0，产品该说的是它自己那句
   // "没有发现残留文件"。用户点这枚按钮要的答案就是"清了几个"，通用文案盖掉它

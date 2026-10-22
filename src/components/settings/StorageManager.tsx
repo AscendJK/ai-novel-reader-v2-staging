@@ -84,8 +84,13 @@ export function StorageManager() {
     "rag-index",
     "确认清除所有 RAG 索引缓存？\n\n清除后打开小说时需要重新构建索引（较慢），不影响小说正文与 AI 分析结果。",
     async () => {
-      clearRAGCache();
-      const { updateRagCacheSize } = await import("@/rag/rag-cache-utils");
+      // 以前这一发没 await：清库还在飞，下面就去重算大小，异常也没人接。
+      await clearRAGCache();
+      const { updateRagCacheSize, ragCacheRowCount } = await import("@/rag/rag-cache-utils");
+      // clearCache 内部把 DB 错误吞成一条 warn（它还被删书/重导当 fire-and-forget 用），
+      // 所以这里用"还数得到行"当判据：没清干净就说失败，不许报"清理完成"。
+      const left = await ragCacheRowCount();
+      if (left > 0) throw new Error(`索引缓存没有清干净（还剩 ${left} 条）`);
       await updateRagCacheSize();
     },
   );
