@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { stubBackend, idleTtsStatus } from "../fixtures/backend";
 import { seedSession, openApp } from "../pages/app";
-import { importFiles, longNovel, navEntry, shelfCard, txtFile } from "../pages/shelf";
+import { backToShelf, importFiles, longNovel, navEntry, shelfCard, txtFile } from "../pages/shelf";
 
 /**
  * B3 组：阅读页的"翻页那一套"（`ChapterContent.tsx`）。
@@ -572,4 +572,59 @@ test("B33 分页模式改窗宽/旋屏：原来在读的那一段还在屏上（
     .poll(async () => visibleParagraphNumbers(page), { timeout: 10_000 })
     .toContain(anchor2);
   console.log(`[B33] 缩小后：${await pageLabel(page).textContent()}，锚在第 ${anchor2} 段`);
+});
+
+test("B34 恢复像素偏移要按当前版式重钳：字号/窗宽变了也不许被带进下一章", async ({ page }) => {
+  /**
+   * 审计第 9 条：进度里存的是"滚进本章多少像素"。换过字号/窗宽之后，这个像素在新版式里
+   * 可能已经超出本章末尾——`scrollToChapter` 直接按旧值跳，读者一开书就落进下一章
+   * （`useContinuousScroll.ts` 的 `want = -chapterOffset` 没有上限）。
+   * 判据：种一条"上一版式留下的过大偏移"（20 万像素，远超本章高度），恢复后目录高亮必须
+   * 仍是第一章。
+   */
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await seedReadingMode(page, "scroll");
+  await openApp(page);
+  await importFiles(page, [txtFile("像素锚.txt", pagedNovel(3, 40))]);
+  await expect(shelfCard(page, "像素锚")).toBeVisible();
+  await shelfCard(page, "像素锚").click();
+  await expect(page.locator(".chapter-section").first()).toBeVisible({ timeout: 20_000 });
+
+  const novelId = await page.evaluate(async (user) => {
+    return await new Promise<string | null>((resolve) => {
+      const req = indexedDB.open(`ai-novel-reader-${user}`);
+      req.onsuccess = () => {
+        const db = req.result;
+        const all = db.transaction("novels", "readonly").objectStore("novels").getAll();
+        all.onsuccess = () => { resolve((all.result?.[0] as { id?: string } | undefined)?.id ?? null); db.close(); };
+        all.onerror = () => { resolve(null); db.close(); };
+      };
+      req.onerror = () => resolve(null);
+    });
+  }, USER);
+  expect(novelId, "没读到 novelId，判据空转").toBeTruthy();
+
+  // 先回书架（让阅读页卸载、把当前进度写完），再种"旧版式的过大偏移"，然后重开应用
+  await backToShelf(page);
+  await page.evaluate(({ user, id }) => {
+    const key = `novel-reader-positions:${user}`;
+    const cur = JSON.parse(localStorage.getItem(key) || "{}");
+    cur[id] = {
+      chapterId: `${id}-ch0`, chapterIndex: 0,
+      scrollTop: 200000, chapterOffset: 200000, updatedAt: Date.now(),
+    };
+    localStorage.setItem(key, JSON.stringify(cur));
+  }, { user: USER, id: String(novelId) });
+
+  await page.reload();
+  await openApp(page);
+  await shelfCard(page, "像素锚").click();
+  // 越过跳章那 500ms 静默窗，等落点定下来
+  await page.waitForTimeout(1200);
+
+  const navFirst = page.locator(`button[data-chapter-id="${novelId}-ch0"]`);
+  const navSecond = page.locator(`button[data-chapter-id="${novelId}-ch1"]`);
+  await expect(navFirst, "恢复后当前章被 20 万像素的旧偏移带出了第一章").toHaveClass(/bg-primary\/10/);
+  await expect(navSecond, "第二章不该是高亮（对照臂：防止'全都高亮'式假绿）").not.toHaveClass(/bg-primary\/10/);
+  console.log(`[B34] 恢复后 scrollTop=${await page.evaluate(() => document.querySelector(".chapter-section")?.parentElement?.parentElement?.scrollTop ?? -1)}`);
 });

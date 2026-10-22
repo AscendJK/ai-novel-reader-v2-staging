@@ -274,14 +274,19 @@ export function useContinuousScroll({
         // 代价是这 500ms 里用户自己滚会被拽回去：刚点完目录，这一跳就是意图本身。
         // 保存的是“滚进本章多少像素”（正数）；落点要让章顶在容器上方同样距离，
         // 所以目标 edge 是负数。写成正数会把读者送到保存点之前 2×offset。
-        const want = -(chapterOffset ?? 0);
+        //
+        // 但这个像素是**按存下那一刻的版式**算的：换过字号/窗宽之后，同一个像素可能已经
+        // 超出本章末尾——直接按旧值跳，一开书就落进下一章（2026-10-22 审计第 9 条）。
+        // 在循环里按**当前**盒高钳一次（规则见 settle：只有长章才钳，短章不钳）。
+        // 必须先 scrollIntoView：章节盒带 content-visibility:auto，不在视口里时量到的是
+        // contain-intrinsic-size 的估算高度。
+        el.scrollIntoView({ behavior: "instant", block: "start" });
         const token = ++settleTokenRef.current;
         let startedAt = performance.now();
         let until = startedAt + SUPPRESS_RELEASE_MS;
         let live = false;
         // 硬顶到期把 scrollTop 交还给读者的那一刻（0＝还没交过手）
         let handedBackAt = 0;
-        el.scrollIntoView({ behavior: "instant", block: "start" });
 
         // 目标章"在滚动内容里的 y"（离容器顶的距离 + scrollTop）：读者自己滚不动它，
         // 容器自己在页面里挪位也动不了它，只有目标章上方的布局又长高/塌矮才会。
@@ -312,7 +317,17 @@ export function useContinuousScroll({
           }
           // 一帧一次几何读取，两个用途共用（各读一次会让每帧强制两次布局）
           const scrollTop = container.scrollTop;
-          const edge = el.getBoundingClientRect().top - container.getBoundingClientRect().top;
+          const rect = el.getBoundingClientRect();
+          const edge = rect.top - container.getBoundingClientRect().top;
+          // 落点上限**每帧重算**（章节盒带 content-visibility:auto，跳过去的第一帧可能还是
+          // 估算高度）。**只在章比容器高时才钳**：短章没有"章内"可言——偏移本来就可以跨过它
+          // 指向后面的章（实测长章 1 屏不到时，保存值 300 是读者真实视野的一部分，钳成 0 会把
+          // 人拽回章首，B3b 红过）。长章才有"旧版式下钻得太深"这一说，钳到章底贴容器底。
+          const maxOffset = rect.height - container.clientHeight;
+          const offset = maxOffset > 0
+            ? Math.min(Math.max(0, chapterOffset ?? 0), maxOffset)
+            : Math.max(0, chapterOffset ?? 0);
+          const want = -offset;
           // 收窗只看时间有个洞：上方章节的塌缩可以在 500ms 之后才落地（B24 整跑里红的那一发
           // 量到 203.7px 残差，纠正确实写过、写的是窗内那一次），落地点被顶下去而没人再核。
           // 哨兵发现"内容里的 y"变了就往后续窗；往视口下方补载不挪这个坐标，
