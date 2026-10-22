@@ -628,3 +628,49 @@ test("B34 恢复像素偏移要按当前版式重钳：字号/窗宽变了也不
   await expect(navSecond, "第二章不该是高亮（对照臂：防止'全都高亮'式假绿）").not.toHaveClass(/bg-primary\/10/);
   console.log(`[B34] 恢复后 scrollTop=${await page.evaluate(() => document.querySelector(".chapter-section")?.parentElement?.parentElement?.scrollTop ?? -1)}`);
 });
+
+test("B35 失效进度（记着的章号已经越界）：分页打开要自己把正文取回来，不许停在空白页", async ({ page }) => {
+  // 病根两半：`loadNovel` 按进度里的章号挑懒加载窗口，章号越界时 window 整个落空（DB 档判）；
+  // 分页模式又只有"点上/下章"才补正文，于是打开一本书就是空白页。这里在真浏览器里判合起来的效果：
+  // 书架把越界章号交进去，屏上仍要有正文、页码也要真的分出多页。
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await seedReadingMode(page, "single");
+  await openApp(page);
+  // 30 章才走懒加载窗口（≤21 章本来就全取，撞不到这一格）
+  await importFiles(page, [txtFile("失效进度.txt", longNovel(30))]);
+  await expect(shelfCard(page, "失效进度")).toBeVisible();
+
+  const novelId = await page.evaluate(async (user) => {
+    return await new Promise<string | null>((resolve) => {
+      const req = indexedDB.open(`ai-novel-reader-${user}`);
+      req.onsuccess = () => {
+        const db = req.result;
+        const all = db.transaction("novels", "readonly").objectStore("novels").getAll();
+        all.onsuccess = () => { resolve((all.result?.[0] as { id?: string } | undefined)?.id ?? null); db.close(); };
+        all.onerror = () => { resolve(null); db.close(); };
+      };
+      req.onerror = () => resolve(null);
+    });
+  }, USER);
+  expect(novelId, "没读到 novelId，判据空转").toBeTruthy();
+
+  await page.evaluate(({ user, id }) => {
+    const key = `novel-reader-positions:${user}`;
+    const cur = JSON.parse(localStorage.getItem(key) || "{}");
+    // 章号 999、章 id 也不存在：换过文件／章被删之后书架手里的就是这种进度
+    cur[id] = { chapterId: `${id}-ch999`, chapterIndex: 999, scrollTop: 0, chapterOffset: 0, updatedAt: Date.now() };
+    localStorage.setItem(key, JSON.stringify(cur));
+  }, { user: USER, id: String(novelId) });
+
+  await page.reload();
+  await openApp(page);
+  await shelfCard(page, "失效进度").click();
+
+  // 空章只有 0 段 ⇒ 正文区一片空白；正文回来了才画得出这一段。
+  // 样本一章只有 129 字、正好一页，所以这里判"正文上屏"，不判页数（页数是 1 / 1 也正常）。
+  const visiblePage = page.locator("div.auto-read-page-in");
+  await expect(
+    visiblePage.getByText(/渡口1这一站的第一句/),
+    "进度失效之后打开：第一章的正文必须自己取回来，屏上不许是空的",
+  ).toBeVisible({ timeout: 20_000 });
+});

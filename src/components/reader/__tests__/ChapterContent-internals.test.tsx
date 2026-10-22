@@ -623,6 +623,19 @@ describe("章节装载", () => {
     expect(vi.mocked(loadChapters)).not.toHaveBeenCalled();
     expect(useNovelStore.getState().selectedChapterId).toBe("ch-2");
   });
+
+  it("打开一本正文还没载进来的书（失效进度）：分页模式自己补回来，不许停在空白页", async () => {
+    // 书架那边把进度里的章号交给 loadNovel 挑窗口；进度失效时那一窗可能整段落空
+    // （DB 那一半在 `stale-progress-window.test.ts`）。这里判另一半：屏上这一章空了，
+    // 分页模式要自己去取——修前只有"点上/下章"才补，打开就一直是空白页。
+    const blank = novelOf(3, [false, false, false]);
+    vi.mocked(loadChapters).mockResolvedValue(novelOf(3, [true, true, true]).chapters as never);
+    mount({ novel: blank, chapterId: "ch-1" });
+    expect(screen.queryByText(/渡口那条船/), "先确认屏上真是空的").toBeNull();
+    expect(vi.mocked(loadChapters).mock.calls.map((c) => c.slice(0, 3))).toEqual([["n1", 0, 21]]);
+    await settle();
+    expect(screen.getAllByText(/渡口那条船/).length).toBeGreaterThan(0);
+  });
 });
 
 describe("阅读进度落盘", () => {

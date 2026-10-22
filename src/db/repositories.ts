@@ -206,8 +206,13 @@ export async function loadNovel(novelId: string, chapterIndex?: number, loadAllC
       chaptersToLoad = [];
     } else if (!loadAllContent && chapterIndex !== undefined && totalCount > 21) {
       // 懒加载：只加载当前章节及前后各10章的内容
-      const start = Math.max(0, chapterIndex - 10);
-      const end = Math.min(totalCount, chapterIndex + 11);
+      // 进度里记的"第几章"可能已经失效（章被删过／换过文件后再打开）。起点落在书尾之后
+      // 时 `slice(start, end)` 是空数组——**整本书一段正文都不取**，界面停在空白章。
+      // 钳进 [0, totalCount-1]：越界只影响从哪一段开始取，不再让整窗落空。
+      const wanted = Number.isFinite(chapterIndex) ? Math.trunc(chapterIndex) : 0;
+      const safeIndex = Math.min(Math.max(0, wanted), totalCount - 1);
+      const start = Math.max(0, safeIndex - 10);
+      const end = Math.min(totalCount, safeIndex + 11);
       chaptersToLoad = allChapterRecords.slice(start, end);
     }
 

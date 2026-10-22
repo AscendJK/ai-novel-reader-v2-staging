@@ -121,6 +121,30 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
   const isPaginated = effectiveMode !== "scroll";
   const isMobile = windowWidth < 768;
 
+  /**
+   * 分页模式下当前章没正文 ⇒ 自己把这一窗取回来。
+   *
+   * 滚动模式有 `useContinuousScroll` 的跳章分支兜底；分页模式以前只有"点上/下章"才补
+   * （`goToChapter`），打开一本**失效进度**的书（进度指向的章已不在／换过文件）就停在空白页，
+   * 一直等到用户手动换章。`loadNovel` 那边钳的是"窗口起点不能越界"，这里管另一半：
+   * 当前这一章不在那个窗口里时（比如钳到了书尾），它照样是空的。
+   */
+  const healedChapterRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isPaginated || !currentNovel || !chapter || chapter.content) return;
+    // 同一章只补一次：真·空章节取回来还是空，别让 effect 反复打库
+    if (healedChapterRef.current === chapter.id) return;
+    healedChapterRef.current = chapter.id;
+    let cancelled = false;
+    const start = Math.max(0, currentIndex - 10);
+    loadChapters(currentNovel.id, start, 21)
+      .then((loaded) => {
+        if (!cancelled && loaded.length > 0) addChapters(loaded);
+      })
+      .catch((err) => { console.error("Failed to load chapter content:", err); });
+    return () => { cancelled = true; };
+  }, [isPaginated, currentNovel, chapter, currentIndex, addChapters]);
+
   // ── 连续滚动 hook（仅滚动模式启用） ───────────────────────────
   const selectedChapterRef = useRef(selectedChapterId);
   useEffect(() => {
@@ -441,6 +465,9 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
           const start = Math.max(0, targetIndex - 10);
           const loaded = await loadChapters(currentNovel.id, start, 21);
           addChapters(loaded);
+          // 这一章刚为它取过一次：取回来仍是空（真·空章节）就由上面的自愈那一格认了，
+          // 不再打第二发（`healedChapterRef` 是两处共用的"已试过"标记）
+          healedChapterRef.current = chapterId;
           startTransition(() => {
             setSelectedChapter(chapterId, undefined, true);
             setCurrentPage(0);
