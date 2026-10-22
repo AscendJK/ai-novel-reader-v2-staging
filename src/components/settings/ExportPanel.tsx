@@ -6,15 +6,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { loadAllNovelMeta } from "@/db/repositories";
 import type { NovelMeta } from "@/parsers/types";
 import { exportNovelAsJSON, exportNovelAsTXT, exportAllAsJSON, importFromJSON } from "@/lib/export";
-import { useSettingsJobs } from "@/stores/settings-jobs-store";
+import { useSettingsJobs, selectImportBusy, selectImportResult } from "@/stores/settings-jobs-store";
 
 export function ExportPanel() {
   const [novels, setNovels] = useState<NovelMeta[]>([]);
   const [selectedNovelId, setSelectedNovelId] = useState<string>("");
   // 导入在飞不代表用户还停在这一页：设置页切分类会把这块整个卸载（`SettingsScreen.tsx:81-84`），
   // 而导入不会跟着停。状态与回执放模块级，切回来才接得上，也才挡得住第二遍。
-  const importing = useSettingsJobs((s) => s.importBusy);
-  const importResult = useSettingsJobs((s) => s.importResult);
+  // 读数过 owner 那一层：中途换了人，甲的回执与转圈都不该挂到乙脸上。
+  const importing = useSettingsJobs(selectImportBusy);
+  const importResult = useSettingsJobs(selectImportResult);
   const [storageUsage, setStorageUsage] = useState<{ usage: number; quota: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -51,7 +52,11 @@ export function ExportPanel() {
       const kept = result.skippedNewer > 0
         ? `；另有 ${result.skippedNewer} 条本机那份更新（或同期），没有用备份里的旧内容覆盖`
         : "";
-      useSettingsJobs.getState().setImportResult(`导入成功：${result.novels} 本小说，${result.chapters} 个章节，${result.summaries} 条摘要，${result.notes} 条笔记，${result.maps} 张地图，${result.graphs} 份人物图谱${ignored}${failed}${kept}`);
+      // 甲：补回来的缺章单列一句——"没盖掉本机更新的"与"补上了本机缺的"是两件事，混在一句里读不懂
+      const restored = result.restoredChapters > 0
+        ? `；另补回 ${result.restoredChapters} 章本机缺失的章节`
+        : "";
+      useSettingsJobs.getState().setImportResult(`导入成功：${result.novels} 本小说，${result.chapters} 个章节，${result.summaries} 条摘要，${result.notes} 条笔记，${result.maps} 张地图，${result.graphs} 份人物图谱${ignored}${failed}${restored}${kept}`);
     } catch (e) {
       useSettingsJobs.getState().setImportResult(`导入失败：${e instanceof Error ? e.message : "文件格式错误"}`);
     } finally {

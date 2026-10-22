@@ -25,6 +25,8 @@ const syncClient = vi.hoisted(() => ({
   syncOnce: vi.fn(async (opts?: { force?: boolean }) => { void opts; return undefined; }),
   pushNow: vi.fn(async () => undefined),
   start: vi.fn(),
+  // 忠实桩：真 `stop()` 只清两个 interval，不碰身份。删除失败那一格判的就是"只停钟、不拆会话"
+  stop: vi.fn(),
   setTimerSyncGate: vi.fn(),
   checkUserOnline: vi.fn(async () => null),
   resetAutoOffline: vi.fn(),
@@ -259,6 +261,36 @@ describe("删除本地用户", () => {
     expect((outcome as { message: string }).message).toContain(`没删掉「${USER_OLD}」`);
     expect(localStorage.getItem("sync-clientId"), "没删掉就不该走「设备标识一并清除」那一步").toBe("device-abc");
     expect(setLocalUsers, "删失败时刷新用户列表没有意义（列表本来就没变）").not.toHaveBeenCalled();
+  });
+
+  /**
+   * 旧形状在删除**之前**就 `logout()`：失败时屏上写着"本地数据还在，请再试一次"，
+   * 可这一台已经被登出、别的标签页也被广播登出——一句话里两件事都对不上。
+   * 现在只停定时器（心跳与同步的钟要停，不然空转报错），会话等真删掉了才收。
+   */
+  it("删库失败：只停定时器，不许先拆会话（logout 一次都不许发）", async () => {
+    localStorage.setItem("sync-username", USER_OLD);
+    syncClient.user = USER_OLD;
+    deleteUserData.mockRejectedValueOnce(new Error("UnknownError"));
+
+    const { result } = hook();
+    await act(async () => { await result.current.handleDeleteUser(USER_OLD); });
+
+    expect(syncClient.stop, "同步的钟要停下来，否则心跳对着一个正在被删的库空转").toHaveBeenCalled();
+    expect(syncClient.logout, "没删成就不许登出——那句「数据还在，请再试一次」讲的是登录着的人").not.toHaveBeenCalled();
+    expect(localStorage.getItem("sync-username"), "会话被拆了还叫人家「再试一次」＝假话").toBe(USER_OLD);
+  });
+
+  /** 对照臂：真删掉了才收会话（把这条挪到成功之后，不能顺手把登出也一起删掉） */
+  it("删成功才登出：logout 发一次", async () => {
+    localStorage.setItem("sync-username", USER_OLD);
+    syncClient.user = USER_OLD;
+
+    const { result } = hook();
+    await act(async () => { await result.current.handleDeleteUser(USER_OLD); });
+
+    expect(syncClient.logout).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem("sync-username")).toBeNull();
   });
 
   /**

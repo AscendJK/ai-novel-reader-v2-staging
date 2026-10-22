@@ -636,6 +636,33 @@ describe("章节装载", () => {
     await settle();
     expect(screen.getAllByText(/渡口那条船/).length).toBeGreaterThan(0);
   });
+  it("自愈那一发取回空的：不许就此永久放弃（下一趟还要再试一次）", async () => {
+    // 空取回＝IDB 抖了一下、事务没起来。旧写法把"已试过"标记留在原地 ⇒ 这一章在本会话里永远空白，
+    // 读者只能靠换一章再换回来碰运气（而换章那条路走的是 `goToChapter`，它也会写这枚标记）。
+    const blank = novelOf(3, [false, false, false]);
+    vi.mocked(loadChapters).mockResolvedValue([]);
+    mount({ novel: blank, chapterId: "ch-1" });
+    await settle();
+    expect(vi.mocked(loadChapters).mock.calls.map((c) => c.slice(0, 3))).toEqual([["n1", 0, 21]]);
+
+    // 任意一次 store 更新都会让这个 effect 再跑一遍：这里用"别的章补上了正文"当触发
+    const before = vi.mocked(loadChapters).mock.calls.length;
+    useNovelStore.getState().addChapters(novelOf(3, [false, false, true]).chapters.slice(2));
+    await settle();
+    expect(vi.mocked(loadChapters).mock.calls.length - before, "空取回要把「已试过」撤掉").toBe(1);
+  });
+
+  it("对照臂：真取回了行（哪怕这一章就是空的）就不再重复打库", async () => {
+    // 判的是别把"空章节"变成打库风暴：取回的是行、正文仍是空 ⇒ 标记保留，同一次停留里不许多打
+    const blank = novelOf(3, [false, false, false]);
+    vi.mocked(loadChapters).mockResolvedValue(novelOf(3, [false, true, true]).chapters);
+    mount({ novel: blank, chapterId: "ch-1" });
+    await settle();
+    const before = vi.mocked(loadChapters).mock.calls.length;
+    useNovelStore.getState().addChapters(novelOf(3, [false, false, true]).chapters.slice(2));
+    await settle();
+    expect(vi.mocked(loadChapters).mock.calls.length).toBe(before);
+  });
 });
 
 describe("阅读进度落盘", () => {

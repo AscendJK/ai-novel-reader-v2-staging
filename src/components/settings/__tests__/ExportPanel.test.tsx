@@ -191,6 +191,20 @@ describe("导入备份：回执说什么、说完之后回到什么状态", () =
     await waitFor(() => expect(screen.getByText("导入成功：3 本小说，120 个章节，40 条摘要，7 条笔记，2 张地图，2 份人物图谱")).toBeTruthy());
   });
 
+  it("甲补回了缺章就要说出来；一格都没补就不许凭空加这句", async () => {
+    const base = { novels: 1, chapters: 0, summaries: 0, notes: 0, maps: 0, graphs: 0, ignoredSettings: 0, failedSettings: 0, skippedNewer: 1 };
+    ex.importFromJSON.mockResolvedValue({ ...base, restoredChapters: 2 });
+    await mount();
+    pickFile();
+    await waitFor(() => expect(screen.getByText(/另补回 2 章本机缺失的章节/)).toBeTruthy());
+    cleanup();
+    ex.importFromJSON.mockResolvedValue({ ...base, restoredChapters: 0 });
+    await mount();
+    pickFile();
+    await waitFor(() => expect(screen.getByText(/导入成功/)).toBeTruthy());
+    expect(screen.queryByText(/另补回/)).toBeNull();
+  });
+
   it("备份里带来的 API 配置被丢弃时必须说出来；一条都没丢就不许凭空加这句", async () => {
     const base = { novels: 1, chapters: 1, summaries: 0, notes: 0, maps: 0, graphs: 0 };
     ex.importFromJSON.mockResolvedValue({ ...base, ignoredSettings: 2 });
@@ -312,6 +326,38 @@ describe("设置页切走再回来：导入不会变成「没发生过」", () =
     db.loadAllNovelMeta.mockResolvedValue([novel("b1", "刚恢复的书", 3)]);
     await act(async () => { release(); });
     await waitFor(() => expect(screen.getByText("单本导出")).toBeTruthy());
+  });
+});
+
+describe("换身份：甲那一趟不许挂到乙脸上", () => {
+  const okResult = { novels: 1, chapters: 2, summaries: 0, notes: 0, maps: 0, graphs: 0, ignoredSettings: 0, failedSettings: 0, skippedNewer: 0, restoredChapters: 0 };
+
+  it("导入途中换成别人：乙看得见「选择文件」并可点，也不会收到甲那句「导入成功」", async () => {
+    localStorage.setItem("sync-username", "alice");
+    let release = () => {};
+    ex.importFromJSON.mockImplementation(() => new Promise((resolve) => { release = () => resolve(okResult); }));
+
+    const first = await mount();
+    pickFile();
+    expect(screen.getByRole("button", { name: /导入中/ }), "同一位还在飞时要按住（第 11 格那一格）").toBeDisabled();
+
+    // 甲的手续还在跑，人已经换成乙
+    localStorage.setItem("sync-username", "bob");
+    first.unmount();
+    cleanup();
+    await mount();
+
+    const bob = screen.getByRole("button", { name: /选择文件/ });
+    expect(bob, "乙没点过导入，不该被一个别人发起的「导入中」挡住键").not.toBeDisabled();
+    await act(async () => { release(); });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText(/导入成功/), "甲的回执不许说给乙听").toBeNull();
+
+    // 换回甲：那一句还是他的（状态没被"别人的身份"清掉，只是不给他看）
+    localStorage.setItem("sync-username", "alice");
+    cleanup();
+    await mount();
+    expect(screen.getByText(/导入成功：1 本小说/)).toBeTruthy();
   });
 });
 

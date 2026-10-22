@@ -134,7 +134,7 @@ describe("备份导入：坏输入不许留下半成品库", () => {
     );
     // 整份返回形状钉死（toEqual 不是 matchObject）：新加一个计数字段时这里必须一起改，
     // 否则"界面拿不到那个字段"会静默通过
-    expect(counts).toEqual({ novels: 1, chapters: 1, summaries: 1, notes: 1, maps: 1, graphs: 1, ignoredSettings: 0, failedSettings: 0, skippedNewer: 0 });
+    expect(counts).toEqual({ novels: 1, chapters: 1, summaries: 1, notes: 1, maps: 1, graphs: 1, ignoredSettings: 0, failedSettings: 0, skippedNewer: 0, restoredChapters: 0 });
     for (const [table, id] of [["summaries", "s1"], ["notes", "n1"], ["maps", "m1"], ["graphs", "g1"]] as const) {
       const row = await udb[table].get(id);
       expect(typeof row?.updatedAt, `${table} 的 updatedAt`).toBe("number");
@@ -465,5 +465,123 @@ describe("恢复备份不许把本机更新的东西回滚（㉛ 戳新者赢）
     }));
     expect(r.notes).toBe(1);
     expect((await getUserDB().notes.get("n-only"))?.content).toBe("只补笔记");
+  });
+});
+
+/**
+ * 甲（制作人 2026-10-22 拍）：㉛ 那一版把"书被跳过 ⇒ 整本章节不写"一起带进来了，
+ * 于是留下一个补不回来的洞——本机书名行的戳更新、可**正文那几格是缺的**（重导过、
+ * 只同步到目录的新设备、GC 误删正文），手里唯一能补的就是这份备份，旧形状一格都不写，
+ * 回执还写着"没有用旧内容覆盖"。
+ * 现在的规则：书名行照旧不盖（㉛ 一字不动），章节按 **`(novelId, index)`** 判存在——缺的补、有的一个字不碰。
+ * ⚠ 判存在**绝不能按章 id**：id 是导入那一刻现造的 UUID，按 id 补会把同一章插成两行
+ * （目录里出现两遍、笔记与进度挂错章），比它要治的洞严重一个数量级。
+ */
+describe("甲：书名行被跳过时，缺的章节要补得回来", () => {
+  const BOOK = hex64("ad01");
+  const localChapter = (index: number) => ({
+    id: `local-${index}`, novelId: BOOK, index, title: `本机第${index + 1}章`, startOffset: 0, endOffset: 4,
+  });
+  const backupChapter = (index: number) => ({
+    id: `bk-${index}`, novelId: BOOK, index, title: `备份第${index + 1}章`, content: `备份第${index + 1}章的正文`,
+  });
+
+  /** 本机：书名行的戳（5000）比备份（3000）新，且只有第 1、2 章 */
+  const seedTwoChapters = async () => {
+    const udb = getUserDB();
+    await udb.novels.put({ id: BOOK, title: "本机这一版", chapterCount: 2, createdAt: 1, updatedAt: 5_000 } as never);
+    for (const i of [0, 1]) {
+      await udb.chapters.put(localChapter(i) as never);
+      await udb.chapterBodies.put({ id: `local-${i}`, novelId: BOOK, content: `本机第${i + 1}章的正文` } as never);
+    }
+  };
+
+  it("本机两章、备份三章（书名行被跳过）⇒ 只补第 3 章，已有两章一行不许多、正文一行不许盖", async () => {
+    await seedTwoChapters();
+    const udb = getUserDB();
+    const r = await importFromJSON(jsonFile({
+      novels: [{ id: BOOK, title: "备份那一版", createdAt: 1, updatedAt: 3_000 }],
+      chapters: [backupChapter(0), backupChapter(1), backupChapter(2)],
+    }));
+
+    expect(r.novels, "书名行是旧的，不许盖").toBe(0);
+    expect(r.skippedNewer, "书名行那一格照旧算「本机更新、没被盖」").toBe(1);
+    expect(r.restoredChapters, "本机缺的第 3 章要补进来（修前这一发整本不写）").toBe(1);
+
+    const rows = await udb.chapters.where("novelId").equals(BOOK).sortBy("index");
+    // 备份那两章的 id 与本机不同，可 index 0/1 本机已有 ⇒ 一行都不许多插
+    expect(rows.map((x) => x.id), "按章 id 判存在会把同一章插成两行").toEqual(["local-0", "local-1", "bk-2"]);
+    expect((await udb.chapterBodies.get("local-0"))?.content).toBe("本机第1章的正文");
+    expect(await udb.chapterBodies.get("bk-0"), "备份那一章的正文不许另起一行").toBeFalsy();
+
+    const fresh = await loadNovel(BOOK, undefined, true);
+    expect(fresh?.chapters[2].title).toBe("备份第3章");
+    expect(fresh?.chapters[2].content, "补回来的那一章要真读得出正文").toBe("备份第3章的正文");
+  });
+
+  it("对照臂：备份的章节本机全都有 ⇒ 一行不许多，回执也不许谎称补过", async () => {
+    await seedTwoChapters();
+    const r = await importFromJSON(jsonFile({
+      novels: [{ id: BOOK, title: "备份那一版", createdAt: 1, updatedAt: 3_000 }],
+      chapters: [backupChapter(0), backupChapter(1)],
+    }));
+    expect(r.restoredChapters).toBe(0);
+    expect(await getUserDB().chapters.where("novelId").equals(BOOK).toArray()).toHaveLength(2);
+  });
+
+  it("`novels: []` + 章节（本机已有书名行）：缺的那几章补得回来，不再静默写 0 章", async () => {
+    await seedTwoChapters();
+    const r = await importFromJSON(jsonFile({ novels: [], chapters: [backupChapter(1), backupChapter(2)] }));
+    expect(r.restoredChapters, "index 1 本机已有 ⇒ 只有 index 2 是补的").toBe(1);
+    const fresh = await loadNovel(BOOK, undefined, true);
+    expect(fresh?.chapters.map((c) => c.title)).toEqual(["本机第1章", "本机第2章", "备份第3章"]);
+  });
+
+  it("同一份备份里同一章重了两遍 ⇒ 只补一次（回执也只数一遍）", async () => {
+    await seedTwoChapters();
+    const r = await importFromJSON(jsonFile({ novels: [], chapters: [backupChapter(2), backupChapter(2)] }));
+    expect(r.restoredChapters).toBe(1);
+    const rows = await getUserDB().chapters.where("novelId").equals(BOOK).toArray();
+    expect(rows.filter((x) => x.index === 2)).toHaveLength(1);
+  });
+});
+
+/**
+ * 导入这只手横跨"读文件 → 六表事务 → 逐条设置 → 进度回写"，中途身份可能被换掉
+ * （退登录／被踢／换人登进来）。库句柄早就冻在入口，而 localStorage 那两把键以前是**出口现取**
+ * ⇒ 甲备份里的阅读进度灌进乙的键、还随乙上云（与 B1 在 `unsent.ts` 那一族同形）。
+ */
+describe("导入在飞时换身份：出口那两把键不许跟着漂", () => {
+  it("进度与「最后打开」仍落在按下那一刻那位名下，乙的键一个字节都不许多", async () => {
+    localStorage.setItem(`novel-reader-positions:${ME}`, JSON.stringify({ mine: { chapter: 1 } }));
+    const realPut = sharedDB.settings.put.bind(sharedDB.settings);
+    const spy = vi.spyOn(sharedDB.settings, "put").mockImplementation((async (row: { key: string; value: unknown }) => {
+      // 六表事务已提交、正在逐条写设置：这一刻换人（真浏览器里就是"导入中"的几秒钟里退了登录）
+      localStorage.setItem("sync-username", OTHER);
+      setCurrentUser(OTHER);
+      return realPut(row as never);
+    }) as never);
+
+    const swapBook = hex64("a5");
+    try {
+      const r = await importFromJSON(jsonFile({
+        novels: [{ id: swapBook, title: "甲的书" }],
+        settings: [{ key: "theme", value: "dark" }],
+        readingPositions: { fromBackup: { chapter: 9 } },
+        lastOpened: { [swapBook]: 1 },
+      }));
+      expect(r.novels).toBe(1);
+    } finally {
+      spy.mockRestore();
+      setCurrentUser(ME);
+      localStorage.setItem("sync-username", ME);
+    }
+
+    expect(
+      JSON.parse(localStorage.getItem(`novel-reader-positions:${ME}`) ?? "{}"),
+      "甲按下的那一下，进度就该落在甲名下",
+    ).toEqual({ mine: { chapter: 1 }, fromBackup: { chapter: 9 } });
+    expect(localStorage.getItem(`novel-reader-positions:${OTHER}`), "乙的键被甲的备份灌了").toBeNull();
+    expect(localStorage.getItem(`novel-reader-last-opened:${OTHER}`), "「最后打开」同理").toBeNull();
   });
 });

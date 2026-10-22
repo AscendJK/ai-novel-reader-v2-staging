@@ -899,13 +899,17 @@ const applySyncData = useCallback(async (data: SyncData) => {
   }, [clearLocalData, prepareSync, startSync, syncJoinedNovels, migrateUserData, addNovel, onSyncReady, setLocalUsers]);
 
   const handleDeleteUser = useCallback(async (username: string): Promise<{ ok: true } | { ok: false; message: string }> => {
-    // 先捕获判断依据：syncClient.logout() 会清掉 localStorage 的 sync-username，
+    // 先捕获判断依据：logout() 会清掉 localStorage 的 sync-username，
     // 之后再按 localStorage 判断"是否当前用户"恒为 false，清理分支失活
     const wasCurrentUser = localStorage.getItem("sync-username") === username;
-    // 删除的是当前登录用户：先停同步客户端（否则心跳/定时器继续空转报错，
-    // 服务器 session 不断开还会显示该用户"仍在线"几分钟）
+    // 删除的是当前登录用户：**先只停定时器，不拆会话**。
+    // 以前这里直接 `logout()`，于是删除失败时界面写着"本地数据还在，请再试一次"，
+    // 而这一台其实已经被登出、别的标签页也被广播登出——一句话里两件事都对不上。
+    // 心跳/定时器的空转报错由 `stop()` 挡掉；服务器 session 晚几分钟断开无害，
+    // 会话的收摊挪到"真删掉了"之后。
+    const wasSyncing = syncStarted.current;
     if (syncClient.user === username) {
-      syncClient.logout();
+      syncClient.stop();
       syncStarted.current = false;
     }
     // 别的标签页还开着这个库时 deleteDatabase 会悬着，等它放手才真删。blocked 可能几毫秒就解除，
@@ -920,6 +924,9 @@ const applySyncData = useCallback(async (data: SyncData) => {
       });
     } catch (e) {
       console.warn("[handleDeleteUser] 删除用户失败:", e);
+      // 没删成就把同步的钟拧回去：数据还在、会话也还在，静默停在"定时器没了"那一档
+      // 比原来更难查（下一次改动要等到重新登录才会上云）
+      if (wasSyncing && syncClient.user === username) startSync();
       return {
         ok: false,
         message: `没删掉「${username}」：本地数据还在。请再试一次；如果一直删不掉，先关掉其他打开本应用的标签页。`,
@@ -930,13 +937,15 @@ const applySyncData = useCallback(async (data: SyncData) => {
     }
     setLocalUsers(getLocalUsers());
     if (wasCurrentUser) {
+      // 真删掉了才收会话（清 token／广播给别的标签页），顺带把这条绑定留下的尾巴扫干净
+      syncClient.logout();
       // logout 刻意保留 clientId（已知设备复用），但用户已被删除，设备标识一并清除
       localStorage.removeItem("sync-clientId");
       localStorage.removeItem(`novel-reader-last-sync-time:${username}`);
       localStorage.removeItem("sync-auto-offline");
     }
     return { ok: true };
-  }, [setLocalUsers]);
+  }, [setLocalUsers, startSync]);
 
   return {
     handleLogin,

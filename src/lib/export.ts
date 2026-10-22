@@ -136,8 +136,18 @@ export async function importFromJSON(file: File): Promise<{
    * 口径㉛「戳新者赢」：一份旧备份不许把这台机器上更新的东西回滚掉。界面要把这个数说给用户听。
    */
   skippedNewer: number;
+  /**
+   * 甲：书名行没被写（本机更新或备份没带书名行）时，按 `(novelId,index)` **补回来的缺章数**。
+   * 与 `skippedNewer` 分两格说：一个是"没盖掉本机更新的"，一个是"补上了本机缺的"，混在一句里用户读不懂。
+   */
+  restoredChapters: number;
 }> {
   const udb = getUserDB();
+  // 与 `unsent.ts` 的 B1 同一族病：这一只手横跨"读文件 → 六表事务 → 逐条设置 → 进度回写"，
+  // 中途身份可能被换掉（退登录／被踢／换人登进来）。库句柄早就冻在 `udb`，而下面那两把 localStorage 键
+  // 以前是**出口现取** ⇒ 甲备份里的阅读进度会灌进乙的键，还随乙上云。入口一次冻死，出口只认这两个值。
+  const positionsKey = userKey("novel-reader-positions");
+  const lastOpenedKey = userKey("novel-reader-last-opened");
   const text = await file.text();
   let data: ImportData;
   try {
@@ -240,6 +250,9 @@ export async function importFromJSON(file: File): Promise<{
 
   let novelCount = 0, chapterCount = 0, summaryCount = 0, noteCount = 0, mapCount = 0, graphCount = 0;
   let skippedNewer = 0;
+  // 甲：书名行没写（被跳过或备份没带）时，按 `(novelId,index)` 补进来的缺章数——回执要单列一句，
+  // 不混进 `skippedNewer`（那一格数的仍是"本机更新、没被盖掉"的行）
+  let restoredCount = 0;
 
   // Dexie 的 TS 重载最多支持 4 个表参数（运行时支持更多），与 repositories.ts
   // 里的处理保持一致用断言绕过
@@ -247,6 +260,17 @@ export async function importFromJSON(file: File): Promise<{
     udb.novels, udb.chapters, udb.chapterBodies, udb.summaries, udb.notes, udb.maps, udb.graphs,
     async () => {
       const importedNovelIds = new Set<string>();
+      // 本机某本书**已有的章节序号**（甲的存在性判据）。只读目录行——A5 之后正文在另一张表，
+      // 这一发搬不进正文，一本 3000 章的书读回来的也是 3000 条小记录。
+      const indexesCache = new Map<string, Set<number>>();
+      const existingIndexesOf = async (novelId: string): Promise<Set<number>> => {
+        const hit = indexesCache.get(novelId);
+        if (hit) return hit;
+        const rows = await udb.chapters.where("novelId").equals(novelId).toArray();
+        const set = new Set(rows.filter((r) => !r.deleted).map((r) => r.index));
+        indexesCache.set(novelId, set);
+        return set;
+      };
       for (const n of novelsToImport) {
         // createdAt 是书架查询的排序索引：缺了就补当前时刻，否则 orderBy 会跳过这一行
         const createdAt = typeof n.createdAt === "number" && Number.isFinite(n.createdAt) ? n.createdAt : Date.now();
@@ -262,18 +286,31 @@ export async function importFromJSON(file: File): Promise<{
         novelCount++;
       }
       for (const [i, ch] of (data.chapters ?? []).entries()) {
-        // 只有"这本书这次真的写进去了"才写它的章节：书被跳过（本机更新）时章节跟着本机走，
-        // 否则就成了"书名行是新的、章节被旧备份盖回去"的半吞半吐。
-        if (!importedNovelIds.has(String(ch.novelId))) continue;
+        const novelId = String(ch.novelId);
         // index 缺了就按备份里出现的顺序补：至少章节还在、顺序确定
         const index = typeof ch.index === "number" && Number.isFinite(ch.index) ? ch.index : i;
         // A5：备份里那一份 `content` 拆回正文表（**备份的形状没变**，老备份照样能导入）
         const { content, ...meta } = ch as { content?: unknown };
+        const body = { id: String(ch.id), novelId, content: typeof content === "string" ? content : "" };
+        if (importedNovelIds.has(novelId)) {
+          // 书名行这次真被写进去了（本机没有这本，或备份那一份更新）⇒ 章节照备份整本落
+          await udb.chapters.put({ ...meta, index } as unknown as Parameters<typeof udb.chapters.put>[0]);
+          await udb.chapterBodies.put(body);
+          chapterCount++;
+          continue;
+        }
+        // 甲（制作人 2026-10-22 拍）：书名行被跳过（本机那份更新）**或压根没带书名行**时，
+        // 旧的"整本不写"会把真缺的那几格永远补不回来——本机重导过而备份来自章节切得更细的那一版、
+        // A5 之后目录在而正文行丢、新设备只同步到目录，都是这一形。
+        // 现在按 `(novelId, index)` 判存在：本机有这一格就一个字都不动，只补真缺的。
+        // ⚠ **绝不按章 id 判**：id 是导入那一刻现造的 UUID，按 id 补会把同一章插成两行
+        // （目录重复、笔记与进度挂错章），那比它要治的洞严重一个数量级。
+        const have = await existingIndexesOf(novelId);
+        if (have.has(index)) continue;
+        have.add(index); // 同一份备份里重复的 (novelId,index) 只补第一遍
         await udb.chapters.put({ ...meta, index } as unknown as Parameters<typeof udb.chapters.put>[0]);
-        await udb.chapterBodies.put({
-          id: String(ch.id), novelId: String(ch.novelId), content: typeof content === "string" ? content : "",
-        });
-        chapterCount++;
+        await udb.chapterBodies.put(body);
+        restoredCount++;
       }
       for (const s of data.summaries ?? []) {
         const existing = await udb.summaries.get(s.id);
@@ -354,13 +391,12 @@ export async function importFromJSON(file: File): Promise<{
     }
   }
 
-  // 阅读进度写回当前用户的 localStorage 键（备份里的 username 只做提示，
-  // 一律落在"当前登录用户"名下，避免把别人的进度灌进本账号）
+  // 阅读进度写回**按下那一刻那位**名下的 localStorage 键（键在入口冻死，见上面 `positionsKey`）；
+  // 备份里的 username 只做提示，不许按它落格——那是把别人的进度灌进本账号。
   if (data.readingPositions && typeof data.readingPositions === "object") {
     try {
-      const key = userKey("novel-reader-positions");
-      const existing = JSON.parse(localStorage.getItem(key) || "{}");
-      localStorage.setItem(key, JSON.stringify({ ...existing, ...data.readingPositions }));
+      const existing = JSON.parse(localStorage.getItem(positionsKey) || "{}");
+      localStorage.setItem(positionsKey, JSON.stringify({ ...existing, ...data.readingPositions }));
       useNovelStore.getState().reloadReadingPositions();
     } catch (e) {
       console.warn("[export] 阅读进度恢复失败:", e);
@@ -368,9 +404,9 @@ export async function importFromJSON(file: File): Promise<{
   }
   if (data.lastOpened && typeof data.lastOpened === "object") {
     try {
-      localStorage.setItem(userKey("novel-reader-last-opened"), JSON.stringify(data.lastOpened));
+      localStorage.setItem(lastOpenedKey, JSON.stringify(data.lastOpened));
     } catch { /* 配额满时忽略，不影响主数据 */ }
   }
 
-  return { novels: novelCount, chapters: chapterCount, summaries: summaryCount, notes: noteCount, maps: mapCount, graphs: graphCount, ignoredSettings, failedSettings, skippedNewer };
+  return { novels: novelCount, chapters: chapterCount, summaries: summaryCount, notes: noteCount, maps: mapCount, graphs: graphCount, ignoredSettings, failedSettings, skippedNewer, restoredChapters: restoredCount };
 }

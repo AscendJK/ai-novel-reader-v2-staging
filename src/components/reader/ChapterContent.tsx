@@ -139,9 +139,16 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
     const start = Math.max(0, currentIndex - 10);
     loadChapters(currentNovel.id, start, 21)
       .then((loaded) => {
-        if (!cancelled && loaded.length > 0) addChapters(loaded);
+        if (cancelled) return;
+        if (loaded.length > 0) addChapters(loaded);
+        // 取回空的（IDB 抖了一下、事务没起来）⇒ 把"已试过"标记撤了：这一章下次再被走到时还要试一次。
+        // 不撤就是"一次失败＝本会话永久空白页"。停留期间不重复打库（effect 只跟依赖变化跑）。
+        else healedChapterRef.current = null;
       })
-      .catch((err) => { console.error("Failed to load chapter content:", err); });
+      .catch((err) => {
+        console.error("Failed to load chapter content:", err);
+        healedChapterRef.current = null;
+      });
     return () => { cancelled = true; };
   }, [isPaginated, currentNovel, chapter, currentIndex, addChapters]);
 
