@@ -225,7 +225,7 @@ test.describe.serial("真后端：模型真下载、SSE 真逐帧、音频真出
     await page.getByRole("button", { name: "启用浏览器推理（下载模型）" }).click();
     await expect(page.getByText("语音资源已就绪，可离线使用")).toBeVisible({ timeout: 14 * 60_000 });
 
-    const cached = await page.evaluate(async () => {
+    const countCache = () => page.evaluate(async () => {
       const dbs = await indexedDB.databases();
       const hit = dbs.find((d) => /tts/i.test(d.name ?? ""));
       if (!hit) return { dbs: dbs.map((d) => d.name), store: 0 };
@@ -243,7 +243,12 @@ test.describe.serial("真后端：模型真下载、SSE 真逐帧、音频真出
       db.close();
       return { dbs: dbs.map((d) => d.name), store: count };
     });
-    expect(cached.store, `浏览器本地库里没有语音资源（库名：${JSON.stringify(cached.dbs)}）`).toBeGreaterThan(3);
+    // 界面那句"已就绪"**不是**"每条记录都写完了"的栅栏：2026-10-22 实测它先亮，那一刻库里只有 3 条。
+    // 而 380MB 是一个文件一个文件写的（13MB 的 wasm、310MB 的 model 各自要几十秒），轮询期间计数本来就不动
+    // ⇒ 预算给到 5 分钟（用例自身 15 分钟），但钉的仍是"真的多于一页记录"，不是放宽结论。
+    await expect
+      .poll(async () => (await countCache()).store, { timeout: 5 * 60_000, message: "浏览器本地库里没有语音资源（5 分钟内记录数没超过 3）" })
+      .toBeGreaterThan(3);
 
     // 出声：这一腿不需要服务器参与（离线推理），所以先把 R-D2 那句"服务端回的真音频"隔开——
     // 这里能推进只可能是 wasm 算出来的
