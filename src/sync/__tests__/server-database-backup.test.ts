@@ -92,7 +92,17 @@ describe("cleanOldBackups（超龄＋超量双规则）", () => {
     db.setBackupConfig({ maxCount: 2, retainDays: 7, intervalHours: 24 });
     const dir = path.join(TMP, "backups");
     fs.mkdirSync(dir, { recursive: true });
-    for (const f of ["b1.db", "b2.db", "b3.db"]) fs.writeFileSync(path.join(dir, f), "x");
+    // **三只的 mtime 必须显式拉开**：`mtimeMs` 只到毫秒，三连写会撞同一毫秒；
+    // 一旦相等，`sort((a,b) => b.mtime - a.mtime)` 的次序就退化成 `readdir` 的顺序
+    // （Windows 是创建序、Linux 是目录哈希序）——2026-10-22 在 WSL 上就是这一格红：
+    // 留下的成了 b1/b2、最新那只 b3 反被当成最旧删掉。判据要判的是规则，不是文件系统的时戳粒度。
+    const now = Date.now();
+    ["b1.db", "b2.db", "b3.db"].forEach((f, i) => {
+      const p = path.join(dir, f);
+      fs.writeFileSync(p, "x");
+      const t = (now - (3 - i) * 1000) / 1000; // b1 最旧、b3 最新
+      fs.utimesSync(p, t, t);
+    });
     db.cleanOldBackups();
     const left = fs.readdirSync(dir).filter((f) => f.endsWith(".db"));
     expect(left).toHaveLength(2); // 最新的两只留下（b1 最旧被超量规则删）
