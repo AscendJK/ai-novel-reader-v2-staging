@@ -160,6 +160,7 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
     enabled: !isPaginated,
     initialChapterId: selectedChapterId,
     initialChapterOffset: savedChapterOffset,
+    currentChapterId: selectedChapterId,
   });
 
   // 滚动模式是否还有未加载的后续章节：自动阅读"到底"判定用——

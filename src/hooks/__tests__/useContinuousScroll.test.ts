@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
-import { useContinuousScroll, pickChapterInZone } from "../useContinuousScroll";
+import { useContinuousScroll, pickChapterInZone, contiguousRun } from "../useContinuousScroll";
 
 // 模拟 loadChapters
 vi.mock("@/db/repositories", () => ({
@@ -285,5 +285,27 @@ describe("useContinuousScroll", () => {
     it("空列表返回 null", () => {
       expect(pickChapterInZone([], ZONE_TOP, ZONE_BOTTOM)).toBeNull();
     });
+  });
+});
+describe("contiguousRun：只渲染包含当前章的那一段连续窗口", () => {
+  const ch = (index: number) => ({ id: `n1-ch${index}`, novelId: "n1", index, title: `第${index + 1}章`, content: "正文" }) as never;
+
+  it("远跳之后有两段窗口：只保留当前章所在那一段（另一段隐藏，但数据还在）", () => {
+    const list = [...Array.from({ length: 11 }, (_, i) => ch(i)), ...Array.from({ length: 21 }, (_, i) => ch(39 + i))];
+    const run = contiguousRun(list, "n1-ch49");
+    expect(run.map((c: { index: number }) => c.index)).toEqual(Array.from({ length: 21 }, (_, i) => 39 + i));
+    // 另一段没有被丢掉——只是不渲染（数据还在 `chapters` 里，往上补载接得上）
+    expect(list.length).toBe(32);
+  });
+
+  it("本就连续：原样返回", () => {
+    const list = Array.from({ length: 21 }, (_, i) => ch(i));
+    expect(contiguousRun(list, "n1-ch10").length).toBe(21);
+  });
+
+  it("当前章不在列表里（还没加载）：退回全量，不许把已有窗口藏起来", () => {
+    const list = [ch(0), ch(5)];
+    expect(contiguousRun(list, "n1-ch99").length).toBe(2);
+    expect(contiguousRun(list, undefined).length).toBe(2);
   });
 });

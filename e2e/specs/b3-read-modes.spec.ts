@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { stubBackend, idleTtsStatus } from "../fixtures/backend";
 import { seedSession, openApp } from "../pages/app";
-import { importFiles, shelfCard, txtFile } from "../pages/shelf";
+import { importFiles, longNovel, navEntry, shelfCard, txtFile } from "../pages/shelf";
 
 /**
  * B3 组：阅读页的"翻页那一套"（`ChapterContent.tsx`）。
@@ -472,4 +472,37 @@ test.describe("桌面宽度 + 鼠标：点正文两侧不接管", () => {
     await canvas.click({ position: at(0.06) });
     await expect(pageLabel(page), "桌面宽度 + 鼠标：点左缘不该翻回去").toHaveText(`2 / ${total}`);
   });
+});
+
+test("B32 滚动模式远跳目录之后：渲染出来的章节必须是一段连续的窗口", async ({ page }) => {
+  /**
+   * 2026-10-22 审计（阅读页那一路）发现的接缝：`loadedChapters = chapters.filter(content)` 把**所有**
+   * 带正文的章一起渲染，而远跳只把目标附近那 21 章加载进来、旧的窗口不丢 ⇒ DOM 里"第 11 章下面直接
+   * 接着第 40 章"。更要命的是向上补载锚在 `loaded[0]`（最老那章）：`startIndex = max(0, 0-10) = 0`
+   * 直接早退，**中间那几十章永远补不回来**——用户往回滚一下，章节检测就把进度改成第 11 章。
+   *
+   * 判据只钉"渲染出来的是一段连续窗口"这一条（不钉实现）：中间要么全在、要么整段不渲染，
+   * 不许出现两段拼接。修复方向见本轮台账。
+   */
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await seedReadingMode(page, "scroll");
+  await openApp(page);
+  await importFiles(page, [txtFile("窗口接缝.txt", longNovel(60))]);
+  await expect(shelfCard(page, "窗口接缝")).toBeVisible({ timeout: 30_000 });
+  await shelfCard(page, "窗口接缝").click();
+  await page.waitForTimeout(900); // 越过开书时那次"恢复位置"的静默窗
+
+  await navEntry(page, 50).click();
+  // 不用 toBeVisible：这一块的章节挂着 `content-visibility: auto`，屏幕外的盒子高度是 0，
+  // Playwright 会判"不可见"——那不是产品坏了。判"在不在 DOM 里"才是这条要的。
+  await expect(page.locator(`.chapter-section[data-chapter-id$="-ch49"]`)).toHaveCount(1, { timeout: 20_000 });
+
+  const ids = await page.$$eval(".chapter-section", (els) =>
+    els.map((e) => String(e.getAttribute("data-chapter-id"))));
+  const indices = ids.map((id) => Number(id.split("-ch")[1]));
+  const breaks = indices.filter((v, i) => i > 0 && v !== indices[i - 1] + 1);
+  console.log(`[B32] 渲染 ${indices.length} 章：${indices[0]}..${indices[indices.length - 1]}，断在 ${JSON.stringify(breaks)}`);
+  expect(breaks, `渲染出来的章节不连续（断点 ${JSON.stringify(breaks)}）——两段窗口被拼在一起，中间那段永远补不回来`).toEqual([]);
+  // 对照臂：目标章必须真在 DOM 里，否则"连续"这个判据会在空列表上恒真
+  expect(indices, "目标章没渲染出来，这条判据是空转的").toContain(49);
 });

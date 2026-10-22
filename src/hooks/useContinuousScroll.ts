@@ -16,6 +16,28 @@ interface UseContinuousScrollOptions {
   enabled: boolean; // 仅在滚动模式下启用
   initialChapterId?: string | null; // 初始章节 ID（用于恢复位置）
   initialChapterOffset?: number; // 恢复时的章节内偏移量（像素）
+  /** 当前选中的章（store 里那一把）。**只用来挑"渲染哪一段连续窗口"**，见 `contiguousRun` */
+  currentChapterId?: string | null;
+}
+
+/**
+ * 只保留**包含当前章的那一段连续窗口**。
+ *
+ * 为什么要有这一手：远跳目录只把目标附近那 21 章加载进来、旧窗口不丢，于是"带正文的章"是两段
+ * 互不相接的窗口。全渲染出去就是"第 11 章下面直接接第 40 章"——而且向上补载锚在最老那章
+ * （`loaded[0]`）上，`startIndex = max(0, 0-10) = 0` 直接早退，中间那几十章**永远补不回来**
+ * （2026-10-22 B32 实测：渲染 32 章、断在第 39 章）。取连续段之后，补载锚就是这一段的头，
+ * 缺口会一段段接上，直到全书连成一片。
+ */
+export function contiguousRun(list: Chapter[], currentId?: string | null): Chapter[] {
+  if (!currentId) return list;
+  const at = list.findIndex((ch) => ch.id === currentId);
+  if (at < 0) return list;
+  let lo = at;
+  let hi = at;
+  while (lo > 0 && list[lo - 1].index === list[lo].index - 1) lo--;
+  while (hi < list.length - 1 && list[hi + 1].index === list[hi].index + 1) hi++;
+  return list.slice(lo, hi + 1);
 }
 
 interface UseContinuousScrollReturn {
@@ -82,6 +104,7 @@ export function useContinuousScroll({
   enabled,
   initialChapterId,
   initialChapterOffset,
+  currentChapterId,
 }: UseContinuousScrollOptions): UseContinuousScrollReturn {
   const containerRef = useRef<HTMLDivElement>(null);
   const topSentinelRef = useRef<HTMLDivElement>(null);
@@ -94,10 +117,12 @@ export function useContinuousScroll({
   const chaptersRef = useRef(chapters);
   useEffect(() => { chaptersRef.current = chapters; }, [chapters]);
 
-  // 已加载内容的章节
+  // 已加载内容的章节：只渲染**包含当前章的那一段连续窗口**（见 `contiguousRun` 的注释）
+  const currentChapterIdRef = useRef<string | null | undefined>(currentChapterId);
+  useEffect(() => { currentChapterIdRef.current = currentChapterId; }, [currentChapterId]);
   const loadedChapters = useMemo(
-    () => chapters.filter((ch) => ch.content),
-    [chapters]
+    () => contiguousRun(chapters.filter((ch) => ch.content), currentChapterId),
+    [chapters, currentChapterId]
   );
 
   // 章节索引映射
@@ -158,7 +183,9 @@ export function useContinuousScroll({
 
       // 从 ref 读取最新 chapters
       const currentChapters = chaptersRef.current;
-      const loaded = currentChapters.filter((ch) => ch.content);
+      // 补载的锚必须是**当前这一段连续窗口**的头/尾，不是"所有带正文的章"的头/尾：
+      // 否则远跳之后向上补载永远锚在全书最老那章，缺口补不进来（B32）
+      const loaded = contiguousRun(currentChapters.filter((ch) => ch.content), currentChapterIdRef.current);
       if (loaded.length === 0) return;
 
       const container = containerRef.current;
