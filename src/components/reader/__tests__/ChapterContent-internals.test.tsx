@@ -409,6 +409,22 @@ describe("到底判定", () => {
     expect(pageLabel().textContent).toBe("3 / 3");
     expect(handed().isAtEnd()).toBe(true);
   });
+
+  it("点目录换章（不经过底栏 goToChapter）也要落回本章第一页", async () => {
+    mount({ novel: novelOf(2, [true, true]), chapterId: "ch-1" });
+    await settle();
+    await toLastPage();
+    expect(pageLabel().textContent).toBe("3 / 3");
+
+    // 目录（`ChapterNav`）走的是 `setSelectedChapter(id, undefined, true)` ＋ 自己滚过去，
+    // 与底栏那枚跨章按钮**不是同一个入口**。分页渲染用的是**夹紧后**的页码，所以这里不归零，
+    // 用户点第 2 章就会停在第 2 章的末页（2026-10-22 审计：旧判据只测了底栏那条替代路径）。
+    await act(async () => {
+      useNovelStore.getState().setSelectedChapter("ch-2", undefined, true);
+    });
+    await settle();
+    expect(pageLabel().textContent, "点目录换章要落回本章第一页").toBe("1 / 3");
+  });
 });
 
 describe("翻页手势", () => {

@@ -106,6 +106,30 @@ test("B18 分页模式：末页那一下点下去要真的进下一章并回到�
   await expect(bottomNav(page).getByRole("button", { name: "第一章 阅读页1" })).toBeVisible();
 });
 
+test("B31 分页模式点左侧目录换章：要落回本章第 1 页", async ({ page }) => {
+  /**
+   * 真实路径：用户点的是**目录**（`ChapterNav.handleChapterClick` → `setSelectedChapter` + 自己滚过去），
+   * 它**不经过**底栏那枚跨章按钮（`goToChapter`）。B18/B19 走的都是底栏，所以"跨章要回第 1 页"
+   * 在目录这条路上一直没人钉 —— 2026-10-22 审计发现它确实不归零：分页渲染用的是夹紧后的页码，
+   * 于是"点第 2 章、停在第 2 章末页"。修法在 `ChapterContent` 的 `selectedChapterId` 那个 effect 里统一归零。
+   */
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await seedReadingMode(page, "single");
+  await openApp(page);
+  await openPagedBook(page, "阅读页");
+
+  const total = await settledTotal(page);
+  const next = bottomNav(page).getByRole("button", { name: "下一页" });
+  for (let i = 1; i < total; i++) await next.click();
+  await expect(pageLabel(page)).toHaveText(`${total} / ${total}`);
+
+  // 左侧目录里的第二章（宽屏才有这条侧栏；移动端是抽屉，那条路在 G 组）
+  await page.locator('[data-sidebar="chapter-nav"]').getByRole("button", { name: "第二章 阅读页2" }).click();
+
+  await expect(pageLabel(page), "点目录换章之后必须落回本章第 1 页").toHaveText(/^1 \/ \d+$/);
+  await expect(page.getByRole("heading", { name: "第二章 阅读页2" }).last()).toBeVisible();
+});
+
 test("B19 两头的边界要改口：第一章第一页没有「回上一页」，最后一章末页没有「下一页」", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await seedReadingMode(page, "single");

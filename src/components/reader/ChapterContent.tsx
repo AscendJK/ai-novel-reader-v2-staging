@@ -123,7 +123,13 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
 
   // ── 连续滚动 hook（仅滚动模式启用） ───────────────────────────
   const selectedChapterRef = useRef(selectedChapterId);
-  useEffect(() => { selectedChapterRef.current = selectedChapterId; }, [selectedChapterId]);
+  useEffect(() => {
+    selectedChapterRef.current = selectedChapterId;
+    // 换章一律回到第一页。分页渲染用的是**夹紧后**的 `currentPage`（见 `safePage`），所以不归零就会出现
+    // "点目录第 3 章、停在第 3 章的末页"——底栏 `goToChapter` 自己归零过，但目录（`ChapterNav`）、
+    // 朗读跨章、自动阅读这三条路都不经过它（2026-10-22 审计：真实路径漏了，判据只测了底栏那条替代路径）。
+    setCurrentPage(0);
+  }, [selectedChapterId]);
 
   const handleChapterChange = useCallback((chapterId: string) => {
     if (chapterId !== selectedChapterRef.current) {
