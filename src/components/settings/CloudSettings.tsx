@@ -143,10 +143,14 @@ export function CloudSettings() {
     }
     setBusy("login");
     try {
-      const effective: CloudConfig = { ...cfg, baseUrl: draftUrl || cfg.baseUrl, publishableKey: draftKey || cfg.publishableKey };
       // 登录这一步顺手把地址与钥匙落盘：不然登录成功后刷新一次状态，
       // 输入框会被"已保存的配置"（空的）盖回去，用户刚填的那格凭空没了。
-      const saved = await saveCloudConfig(effective);
+      // **不带 `enabled`**：这发在飞的时候用户可能把开关关掉，登录只关心地址与钥匙，
+      // 不许拿点登录那一刻的旧开关值去覆盖（2026-10-22 审计第 8 条）。
+      const saved = await saveCloudConfig({
+        baseUrl: draftUrl || cfg.baseUrl,
+        publishableKey: draftKey || cfg.publishableKey,
+      });
       setCfg(saved);
       const res = await signInCloud(saved, email, password);
       if (!res.ok) {

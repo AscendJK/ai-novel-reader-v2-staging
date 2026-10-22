@@ -269,3 +269,50 @@ describe("表在、但登录角色没被授权（真云实测 401 42501，文档
     expect(screen.queryByText(/地址或钥匙不对/)).toBeNull();
   });
 });
+
+/**
+ * 审计第 8 条：**云端登录进行中关开关，被旧 `cfg` 写回 `enabled:true`**。
+ *
+ * `handleLogin` 开头用点登录那一刻的 `cfg` 组 `effective`（其中 `enabled:true`）落盘；这发
+ * read-modify-write 还在飞的时候用户把开关关掉，两发交错、登录那发晚落地 ⇒ 用户明明关了，
+ * 界面/库里又变成开着。这条把"写 enabled:true 的那次落盘"拖慢 60ms，让关开关那发先写。
+ * 登录故意用错密码（后面会失败）：旧路径失败时直接 return、不再 refresh，界面就停在旧值上。
+ */
+describe("登录途中关掉开关：旧配置不许把它写回去", () => {
+  it("登录那发被拖慢、用户中途关掉 ⇒ 库里与界面都必须是「关」（登录失败也不许弹回来）", async () => {
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    fireEvent.change(screen.getByLabelText("云端邮箱"), { target: { value: EMAIL } });
+    fireEvent.change(screen.getByLabelText("云端密码"), { target: { value: "错的密码" } });
+
+    const realPut = sharedDB.settings.put.bind(sharedDB.settings);
+    const spy = vi.spyOn(sharedDB.settings, "put").mockImplementation((async (row: { key: string; value: { enabled?: boolean } }) => {
+      // 登录那发带着 enabled:true；把它拖慢，模拟"读到旧快照、落盘却晚到"
+      if (row.value?.enabled === true) await new Promise((r) => setTimeout(r, 60));
+      return realPut(row as never);
+    }) as never);
+
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /登录云端/ }));
+      // 登录那发还在飞（被拖慢），用户中途关开关
+      fireEvent.click(toggle);
+      await screen.findByText("未开启");
+      // 登录这一发会失败（密码不对）：旧路径失败时直接 return、不再 refresh
+      await screen.findByRole("alert");
+
+      expect(
+        (await sharedDB.settings.get("cloud-config:_anonymous"))?.value,
+        "库里被登录那发写回 enabled:true 了：刷新/重开又变成开着",
+      ).toMatchObject({ enabled: false });
+      expect(
+        (screen.getByRole("checkbox", { name: /启用云端书库/ }) as HTMLInputElement).checked,
+        "用户中途关掉的开关在界面上被旧配置弹回开了",
+      ).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

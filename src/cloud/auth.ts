@@ -63,18 +63,33 @@ export async function loadCloudConfig(): Promise<CloudConfig> {
   }
 }
 
+/**
+ * 配置写入的串行队列。
+ *
+ * `saveCloudConfig` 是**整条记录**的 read-modify-write。两次并发（典型：登录那一发带着点登录
+ * 那一刻的 `enabled:true` 在飞，用户中途把开关关掉）交错时，晚落地的旧快照会把开关写回去 ——
+ * 用户明明关了，刷新/重开又变成开着（2026-10-22 审计第 8 条）。整条记录没法只写一格，
+ * 所以按**调用顺序**排队：后发起的那个最后写，语义才跟用户动作一致。
+ */
+let configWriteQueue: Promise<unknown> = Promise.resolve();
+
 /** 存之前先规范化：地址一律以 `normalizeCloudUrl` 的结果为准，免得两处各拼各的 */
 export async function saveCloudConfig(patch: Partial<CloudConfig>): Promise<CloudConfig> {
-  const current = await loadCloudConfig();
-  const next: CloudConfig = {
-    baseUrl: normalizeCloudUrl(patch.baseUrl ?? current.baseUrl),
-    publishableKey: (patch.publishableKey ?? current.publishableKey).trim(),
-    enabled: patch.enabled ?? current.enabled ?? false,
-  };
-  await sharedDB.settings.put({ key: cloudScopedKey(CONFIG_PREFIX), value: next });
-  // 顶栏那一格的前置变了（开了/关了云）：探针订阅它，立刻重探一发，不必等下一个 3 分钟
-  notifyCloudGateChanged();
-  return next;
+  const run = configWriteQueue.then(async () => {
+    const current = await loadCloudConfig();
+    const next: CloudConfig = {
+      baseUrl: normalizeCloudUrl(patch.baseUrl ?? current.baseUrl),
+      publishableKey: (patch.publishableKey ?? current.publishableKey).trim(),
+      enabled: patch.enabled ?? current.enabled ?? false,
+    };
+    await sharedDB.settings.put({ key: cloudScopedKey(CONFIG_PREFIX), value: next });
+    // 顶栏那一格的前置变了（开了/关了云）：探针订阅它，立刻重探一发，不必等下一个 3 分钟
+    notifyCloudGateChanged();
+    return next;
+  });
+  // 失败不堵队：这一发的 reject 交给调用方，下一发继续排在后面
+  configWriteQueue = run.catch(() => { /* 见上一行 */ });
+  return run;
 }
 
 /** `user` 只由 `getLiveSession` 传（它把身份在入口定死，见上面 `cloudScopedKey` 的注释） */
