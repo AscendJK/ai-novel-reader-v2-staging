@@ -6,9 +6,13 @@
  * ① 用户专属库真删 ② RAG 缓存：无他人共享→删、有他人共享→留 ③ 逐枚 localStorage 账键清掉
  * ④ 口味键清（老那把设备级的不动）⑤ 云钥匙五枚清 ⑥ 本地名单摘除、别人的名单不动
  * ⑦ map-data-<novelId> 那把地图留手清掉
+ *
+ * **2026-10-22 他拍丙：钥匙优先、失败全不动**——清云钥匙挪到删用户库之前；钥匙删不掉就按快照
+ * 放回去并抛，用户库/名单/进度/地图留手一个都不动。RAG 缓存是纯空间，失败仍不拦路。
  */
 import "fake-indexeddb/auto";
-import { describe, it, expect, beforeEach } from "vitest";
+import Dexie from "dexie";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { sharedDB, setCurrentUser } from "../database";
 import {
   deleteUserData, addLocalUser, getLocalUsers, saveNovel, setNovelContentHash,
@@ -122,5 +126,79 @@ describe("deleteUserData（删用户全部数据）", () => {
     await sharedDB.ragCache.put({ id: "rag-shared", novelId: "shared-novel", engine: "tfidf", vectorsBuffer: new ArrayBuffer(8), chunks: [], dim: 4, chunkCount: 1, createdAt: 1, lastAccessed: 1, accessCount: 1 });
     await deleteUserData(VICTIM);
     expect(await sharedDB.ragCache.get("rag-shared")).toBeTruthy();
+  });
+
+  /**
+   * 丙（2026-10-22 他拍）：钥匙优先。
+   * 病：清钥匙那一腿失败只 `console.warn`，正文库已经删了、名字也被摘掉 ⇒ 云令牌/API Key
+   * 留给下一个同名登录的人，而用户再没有重试的入口。
+   * 判据：钥匙删不掉 ⇒ 整趟 reject，且**正文库、名单、进度键、地图留手、RAG 缓存一个都没动**；
+   * 失败前已经删掉的那几把要按快照放回。
+   */
+  it("钥匙删不掉 ⇒ 整趟停下、一个字节都不动，已删的钥匙按快照放回", async () => {
+    addLocalUser(VICTIM);
+    addLocalUser(KEEPER);
+    await seedUserNovel(VICTIM, "nv-fail", HASH_V);
+    await sharedDB.settings.bulkPut([
+      { key: `api-providers:${VICTIM}`, value: "secret" },
+      { key: `cloud-auth:${VICTIM}`, value: "token" },
+      { key: `cloud-config:${VICTIM}`, value: "url" },
+    ]);
+    localStorage.setItem(`novel-reader-positions:${VICTIM}`, "账");
+    localStorage.setItem("map-data-nv-fail", "{}");
+    await sharedDB.ragCache.put({ id: "rag-fail", novelId: "nv-fail", engine: "tfidf", vectorsBuffer: new ArrayBuffer(8), chunks: [], dim: 4, chunkCount: 1, createdAt: 1, lastAccessed: 1, accessCount: 1 });
+
+    const realDelete = sharedDB.settings.delete.bind(sharedDB.settings);
+    const spy = vi.spyOn(sharedDB.settings, "delete").mockImplementation(((key: string) => {
+      if (String(key).startsWith("cloud-auth:")) return Promise.reject(new Error("钥匙库被锁"));
+      return realDelete(key);
+    }) as never);
+    try {
+      await expect(deleteUserData(VICTIM), "钥匙没清掉还说删完了＝令牌留给下一个人")
+        .rejects.toThrow("云钥匙没清掉");
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 正文库还在（钥匙失败时删库就是半截状态）
+    setCurrentUser(VICTIM);
+    const { getUserDB } = await import("../database");
+    expect(await getUserDB().novels.count(), "钥匙没清掉却把正文库删了＝半截状态").toBe(1);
+    // 名单还在（用户能再点一次）
+    expect(getLocalUsers()).toContain(VICTIM);
+    // 失败前已删掉的那几把必须按快照放回
+    expect((await sharedDB.settings.get(`api-providers:${VICTIM}`))?.value,
+      "先删掉的钥匙没放回去＝失败也留下了半截").toBe("secret");
+    expect((await sharedDB.settings.get(`cloud-auth:${VICTIM}`))?.value).toBe("token");
+    expect((await sharedDB.settings.get(`cloud-config:${VICTIM}`))?.value).toBe("url");
+    // 其他一律不动
+    expect(localStorage.getItem(`novel-reader-positions:${VICTIM}`)).toBe("账");
+    expect(localStorage.getItem("map-data-nv-fail")).toBe("{}");
+    expect(await sharedDB.ragCache.get("rag-fail")).toBeTruthy();
+  });
+
+  /**
+   * 反向一刀的护栏：钥匙清完、用户库却删不掉（例如被别的连接占着）。
+   * 这时把钥匙按快照放回去——不留"数据还在、钥匙没了"的半截状态。
+   */
+  it("钥匙清完但用户库删不掉 ⇒ 钥匙按快照放回、名单留着", async () => {
+    addLocalUser(VICTIM);
+    await seedUserNovel(VICTIM, "nv-dbfail", HASH_V);
+    await sharedDB.settings.bulkPut([
+      { key: `api-providers:${VICTIM}`, value: "secret" },
+      { key: `cloud-auth:${VICTIM}`, value: "token" },
+    ]);
+
+    const spy = vi.spyOn(Dexie.prototype, "delete").mockRejectedValueOnce(new Error("库被占着"));
+    try {
+      await expect(deleteUserData(VICTIM)).rejects.toThrow("库被占着");
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect((await sharedDB.settings.get(`api-providers:${VICTIM}`))?.value,
+      "库还在、钥匙没了＝半截状态").toBe("secret");
+    expect((await sharedDB.settings.get(`cloud-auth:${VICTIM}`))?.value).toBe("token");
+    expect(getLocalUsers()).toContain(VICTIM);
   });
 });

@@ -2,12 +2,12 @@ import { sharedDB, getUserDB, deleteUserDB } from "./database";
 import type { Table } from "dexie";
 import type { Novel, NovelMeta } from "@/parsers/types";
 import type { SummaryItem } from "@/stores/summary-store";
-import type { ChapterRecord, MapRecord, GraphRecord } from "./database";
+import type { ChapterRecord, MapRecord, GraphRecord, SettingsRecord } from "./database";
 import { useRAGStore } from "@/stores/rag-store";
 import { clearCache } from "@/rag/index";
 import { withQuotaRetry } from "@/lib/quota-guard";
 import { userKey, userKeyFor, getCurrentUsername } from "@/lib/user-utils";
-// 期末③甲之后口味也是按人一把键，删用户那一趟要按名带走（名单见 `deleteUserData` 第 5 步）
+// 期末③甲之后口味也是按人一把键，删用户那一趟要按名带走（名单见 `deleteUserData` 第 6 步）
 import { prefsUserKeys } from "@/lib/prefs";
 // 只拿云端水位那一格（`cloud/marks.ts` 不 import 库，起不成循环依赖）
 import { cloudCellMarks, CLOUD_CELL_MARK_KEY, dropCellMarks } from "@/cloud/marks";
@@ -970,18 +970,36 @@ function readUserNovelIds(dbName: string): Promise<{ id: string }[]> {
   });
 }
 
+/** 共享库里跟这个用户绑定的钥匙（云端会话令牌／API Key／云端配置／待传账） */
+function userSecretKeys(username: string): string[] {
+  return [
+    `api-providers:${username}`,
+    `api-active-provider:${username}`,
+    `cloud-config:${username}`,
+    `cloud-auth:${username}`,
+    `cloud-pending:${username}`,
+  ];
+}
+
+/** 钥匙清理失败时的回滚：按快照原样写回（回填失败只警告，不再抛第二条把原因盖掉） */
+async function restoreSettings(rows: SettingsRecord[]): Promise<void> {
+  if (rows.length === 0) return;
+  try {
+    await sharedDB.settings.bulkPut(rows);
+  } catch (e) {
+    console.warn("[deleteUserData] 回填云钥匙失败:", e);
+  }
+}
+
 /** Delete a user's entire database and remove from local users list */
 export async function deleteUserData(username: string, hooks?: { onBlocked?: () => void }) {
-  // 1. 删除前先获取用户的 novelId 列表
+  // 1. 删除前先获取用户的 novelId 列表（读失败不拦：只影响下面 RAG 缓存清得准不准）
   const deletedUserNovelIds: string[] = [];
   try {
     const dbName = `ai-novel-reader-${username}`;
     const novels = await readUserNovelIds(dbName);
     for (const novel of novels) {
-      if (novel.id) {
-        deletedUserNovelIds.push(novel.id);
-        localStorage.removeItem(`map-data-${novel.id}`);
-      }
+      if (novel.id) deletedUserNovelIds.push(novel.id);
     }
   } catch (e) { console.warn("[deleteUserData] 读取待删小说列表失败:", e); }
 
@@ -995,10 +1013,30 @@ export async function deleteUserData(username: string, hooks?: { onBlocked?: () 
     for (const id of ids) otherUsersNovelIds.add(id);
   }
 
-  // 3. 删除用户专属 IndexedDB 数据库
-  await deleteUserDB(username, hooks);
+  // 3. 钥匙优先（他 10-22 拍丙）：先拍快照再删；删不掉就按快照放回并抛。
+  //    走到这里之前用户库/名单/进度键/地图留手全都没动 ⇒ 失败＝什么都没发生，用户能再点一次。
+  //    旧顺序把这一步放在删库之后、且把错误吞成一条 warn：正文库没了、名字摘了，云令牌与
+  //    API Key 却留给下一个同名登录的人，而用户再没有重试入口。
+  const secretKeys = userSecretKeys(username);
+  const secretSnapshot = (await Promise.all(secretKeys.map((key) => sharedDB.settings.get(key))))
+    .filter((row): row is SettingsRecord => !!row);
+  try {
+    // 逐把删（不用 Promise.all）：失败时要保证"已经删掉的那几把"都落定了，回填才不会被晚到的删除打穿
+    for (const key of secretKeys) await sharedDB.settings.delete(key);
+  } catch (e) {
+    await restoreSettings(secretSnapshot);
+    throw new Error(`云钥匙没清掉（${e instanceof Error ? e.message : String(e)}）`, { cause: e });
+  }
 
-  // 4. 删除 sharedDB 中其他用户都没有的小说的 RAG 缓存
+  // 4. 删除用户专属 IndexedDB 数据库。失败 → 钥匙按快照放回，再抛（不留"数据还在、钥匙没了"的半截）
+  try {
+    await deleteUserDB(username, hooks);
+  } catch (e) {
+    await restoreSettings(secretSnapshot);
+    throw e;
+  }
+
+  // 5. 删用户独占的 RAG 缓存（纯空间，失败不拦路）
   try {
     const allCacheEntries = await sharedDB.ragCache.toArray();
     for (const entry of allCacheEntries) {
@@ -1008,7 +1046,8 @@ export async function deleteUserData(username: string, hooks?: { onBlocked?: () 
     }
   } catch (e) { console.warn("[deleteUserData] 删除 RAG 缓存失败:", e); }
 
-  // 5. 删除用户专属 localStorage 数据
+  // 6. 删除用户专属 localStorage 数据（含地图留手：纯派生缓存，放在库删成功之后）
+  for (const id of deletedUserNovelIds) localStorage.removeItem(`map-data-${id}`);
   const userKeys = [
     `novel-reader-positions:${username}`,
     `novel-reader-last-opened:${username}`,
@@ -1040,24 +1079,12 @@ export async function deleteUserData(username: string, hooks?: { onBlocked?: () 
     localStorage.removeItem(key);
   }
 
-  // 6. 删除 sharedDB 中用户的 API 配置与云端配置（会话令牌留在机器上＝下一个人能读走那个人的藏书）
-  try {
-    await Promise.all([
-      sharedDB.settings.delete(`api-providers:${username}`),
-      sharedDB.settings.delete(`api-active-provider:${username}`),
-      sharedDB.settings.delete(`cloud-config:${username}`),
-      sharedDB.settings.delete(`cloud-auth:${username}`),
-      // 还没上云的那几本的账（原文字节在本用户库里，跟着 `deleteUserDB` 一整库消失）
-      sharedDB.settings.delete(`cloud-pending:${username}`),
-    ]);
-  } catch (e) { console.warn("[deleteUserData] 删除钥匙类配置失败:", e); }
-
   // 7. 从本地用户列表移除
   removeLocalUser(username);
 }
 
 /**
- * 改名时把 sharedDB 里按用户名分键的 API 配置搬过去，与 deleteUserData 的第 6 步成对。
+ * 改名时把 sharedDB 里按用户名分键的 API 配置搬过去，与 deleteUserData 的第 3 步成对。
  *
  * 只列白名单不做后缀扫描：用户名允许出现 ":"，`key.endsWith(":" + user)` 会把
  * "api-providers:甲:乙" 这类键错认成用户"乙"的。这两只键也正好是应用自己按名写的，

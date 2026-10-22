@@ -23,7 +23,7 @@ export const PREFS_TTS_KEY = "novel-reader-tts-settings";
 
 /**
  * 口味那几枚**按用户名分键**的键名（12 枚）。
- * 用途只剩一处：`deleteUserData` 删这位用户时按名一起清掉（`db/repositories.ts` 第 5 步）。
+ * 用途只剩一处：`deleteUserData` 删这位用户时按名一起清掉（`db/repositories.ts` 第 6 步）。
  * 界面上改这些键走 `writePref`；**没有任何一只手把它送出去**。
  */
 export const PREFS_SCOPED_KEYS = [

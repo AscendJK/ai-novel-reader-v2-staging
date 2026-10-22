@@ -17,6 +17,7 @@ import { openApp, sel } from "../pages/app";
 
 const BLOCKED_USER = "e2e-blocked-user";
 const FAILED_USER = "e2e-failed-user";
+const KEYFAIL_USER = "e2e-keyfail-user";
 
 async function seedLocalUser(page: Page, username: string): Promise<void> {
   await page.addInitScript((u) => {
@@ -103,4 +104,51 @@ test("D3 删库失败：屏上说出没删掉，选中项留着能再点一次",
   await page.getByTitle("删除用户").click();
   await expect(page.locator("#user-select option", { hasText: FAILED_USER })).toHaveCount(0, { timeout: 10_000 });
   await expect(page.getByText(`没删掉「${FAILED_USER}」`), "重试成功了那句失败还挂着").toHaveCount(0);
+});
+
+/**
+ * 他 2026-10-22 拍丙：**钥匙优先、失败全不动**。
+ *
+ * 清云钥匙（`cloud-auth`／`api-providers` 那五枚，在共享库的 `settings` 里）挪到删正文库之前；
+ * 钥匙删不掉就整趟停下、一个字节都不动，名字留着能再试。
+ * 这条臂把共享库里 `settings` 的 `delete` 打坏 ⇒ 判三件事：屏上说"没删掉"、名字还在下拉里、
+ * **正文库也还在**（旧顺序会让正文库先被删、名字被摘，云令牌留给下一个同名登录的人）。
+ */
+test("D2b 清钥匙失败：整趟停下——名字还在、正文库还在，屏上说没删掉", async ({ page }) => {
+  const dbName = `ai-novel-reader-${KEYFAIL_USER}`;
+  await page.addInitScript((u) => {
+    localStorage.setItem("novel-reader-local-users", JSON.stringify([u]));
+    const realDelete = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (this: IDBObjectStore, key: IDBValidKey) {
+      if (this.name === "settings") throw new DOMException("钥匙库被锁", "UnknownError");
+      return realDelete.call(this, key);
+    };
+  }, KEYFAIL_USER);
+
+  // 造一个带 `novels` 表的同名库：readUserNovelIds 见到没有 novels 表会把它当孤儿空库删掉，
+  // 那样"正文库还在"这条判据就测不到东西。**必须在 goto 之后造**：about:blank 里没有 origin，
+  // indexedDB.open 会抛 SecurityError（第一版就红在这里）。
+  await openApp(page);
+  await expect(sel.loginGate(page)).toBeVisible();
+  await page.evaluate(async (name) => {
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open(name, 1);
+      req.onupgradeneeded = () => { req.result.createObjectStore("novels", { keyPath: "id" }); };
+      req.onsuccess = () => { req.result.close(); resolve(); };
+      req.onerror = () => reject(req.error);
+    });
+  }, dbName);
+
+  page.on("dialog", (d) => void d.accept());
+  await page.selectOption("#user-select", KEYFAIL_USER);
+  await page.getByTitle("删除用户").click();
+
+  await expect(page.getByText(`没删掉「${KEYFAIL_USER}」`),
+    "钥匙没清掉还说删完了＝云令牌留给下一个同名登录的人").toBeVisible({ timeout: 10_000 });
+  await expect(page.locator("#user-select")).toHaveValue(KEYFAIL_USER);
+  const stillThere = await page.evaluate(async (name) => {
+    const all = await indexedDB.databases();
+    return all.some((d) => d.name === name);
+  }, dbName);
+  expect(stillThere, "钥匙失败却把正文库删了＝半截状态").toBe(true);
 });
