@@ -27,6 +27,12 @@ export const REAL_BASE_URL = process.env.ANR_REAL_BASE ?? `${REAL_ORIGIN}/ai-nov
 
 const artifactsOff = process.env.ANR_REAL_ARTIFACTS === "off";
 
+// 第七轮 P1#10：测试失败时 Playwright 自动写的 `error-context.md`（页面 ARIA 快照）不归
+// 上面三个开关管，快照里**输入框现值照收**（password 类型也在）——设置屏带着真厂商 key
+// 失败时它就明文落 test-results/real/。这个闸只认进程环境变量，config 配不了，只能在
+// 模块顶层自己塞；`specs-real/preflight.ts` 有对应的硬检查当运行期锚。
+process.env.PLAYWRIGHT_NO_COPY_PROMPT = process.env.PLAYWRIGHT_NO_COPY_PROMPT ?? "1";
+
 export default defineConfig({
   testDir: "./specs-real",
   // 放在 `test-results/` 底下而不是并列一只 `test-results-real/`：`.gitignore:92` 只写着

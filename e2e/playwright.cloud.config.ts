@@ -14,6 +14,11 @@ const repoRoot = path.resolve(here, "..");
 const PORT = Number(process.env.E2E_CLOUD_PORT ?? 5277);
 const BASE_URL = `http://127.0.0.1:${PORT}/ai-novel-reader-v2/`;
 
+// 第七轮 P1#10 同款闸：这一档的云端设置屏填的是用户自己的 Supabase 地址与密钥，
+// 失败快照（error-context.md）同样照收输入框现值——与真机档同一刀（那边还有
+// preflight 硬检查，这边手动跑，靠这行本身）。
+process.env.PLAYWRIGHT_NO_COPY_PROMPT = process.env.PLAYWRIGHT_NO_COPY_PROMPT ?? "1";
+
 export default defineConfig({
   testDir: "./specs-cloud",
   timeout: 180_000,

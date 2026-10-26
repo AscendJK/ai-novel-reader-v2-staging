@@ -85,6 +85,15 @@ function killOwn(child: ReturnType<typeof spawn>, log: string): void {
 export default async function preflight(): Promise<() => void> {
   const want = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).version as string;
 
+  // 第七轮 P1#10：error-context 快照闸必须先于一切就位。Playwright 测试失败时自动写的
+  // `error-context.md`（页面 ARIA 快照，**输入框现值照收**，password 类型不在排除表）不受
+  // trace/screenshot/video 三个开关管——这是 `ANR_REAL_ARTIFACTS=off` 唯一拦不住的产物，
+  // 快照落在设置屏时真厂商 key 就明文进 test-results/real/。这个闸只认进程环境变量，
+  // config 模块先于 globalSetup 求值：这里读不到＝有人把 config 顶层那一行删了。
+  if (process.env.PLAYWRIGHT_NO_COPY_PROMPT !== "1") {
+    fail("PLAYWRIGHT_NO_COPY_PROMPT 未就位：先在 e2e/playwright.real.config.ts 顶层设 1，否则失败快照会把设置屏输入框现值（真厂商 key）明文落盘");
+  }
+
   if (!DATA_DIR) fail("没设 ANR_REAL_DATA_DIR：这一档必须指向包外的一次性数据目录，不许落在仓库的 server/data 上");
   if (!existsSync(DATA_DIR)) fail(`ANR_REAL_DATA_DIR=${DATA_DIR} 不存在`);
   if (path.resolve(DATA_DIR).startsWith(repoRoot)) fail(`ANR_REAL_DATA_DIR 在仓库里（${DATA_DIR}）：换成仓库外的目录`);
