@@ -20,6 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { PROBE_FOR } from "./lib/probe-map.mjs";
+import { STRING_REF_COVERED } from "./lib/string-ref-covered.mjs";
 
 const args = process.argv.slice(2);
 const getArg = (n, d) => { const i = args.indexOf(`--${n}`); return i >= 0 && args[i + 1] ? args[i + 1] : d; };
@@ -163,6 +164,19 @@ for (const n of naked) console.log(`  ${n.file}`);
 if (closed.length) {
   console.log(`\n已结案（结构上写不出判据，不算欠账也不算覆盖，理由见脚本里的名单注释）：${closed.length}`);
   for (const n of closed) console.log(`  ${n.file}`);
+}
+// 字符串引用型覆盖（名单制，2026-10-26 低强度区方案三）：.html/.sql 这类文件没有 import 边，
+// 上面的图与地板读数都看不见它们；它们由读源码型判据盯着（readFileSync＋断言内容形状），
+// 名单在 lib/string-ref-covered.mjs，自检臂在 src/lib/__tests__/string-ref-covered.test.ts。
+// 这些文件**不并进**上面任何一档计数（口径同 CLOSED_TIER3：可见、不充数）。
+if (STRING_REF_COVERED.size) {
+  let guardTotal = 0;
+  console.log(`\n字符串引用型覆盖（名单制，不并入上面任何一档）：${STRING_REF_COVERED.size} 只`);
+  for (const [target, guards] of STRING_REF_COVERED) {
+    guardTotal += guards.length;
+    console.log(`  ${target} ← 看门测试 ${guards.length} 只：${guards.map((g) => g.split("/").pop()).join("、")}`);
+  }
+  console.log(`  （看门测试合计 ${guardTotal} 只；名单与事实由那只自检臂钉着，谁摘了测试当场红）`);
 }
 if (naked.some((n) => n.file.startsWith("server/"))) {
   // 走到这里还没被算进"有人看着"的 server 文件，意味着三件事同时成立：没有测试静态 import 到它、
