@@ -369,6 +369,87 @@ describe("排队、取消与断开", () => {
     await expect(p).rejects.toThrow("音素转换失败");
   });
 
+  // ── R6G-06（粗暴版中断＋压上限）──────────────────────────
+  // 本机 sherpa_onnx 1.13.8 实测（2026-10-26）两连定案：
+  //  ① generate(callback=…) **不可用**：callback 只在整句完成后调一次，且返回 0（继续）
+  //    时后续句子被吞——1296 字 callback 版 2.3s "完成"只出 1.8s 音频，无 callback 283s
+  //    出 327s 音频。优雅版中断的基础不成立（tts-worker.py 顶部注释留档）。
+  //  ② RTF≈0.87（283.5s 跑 327.2s 音频）；2000 字全量 412s 必超 180s 预算 ⇒ 压上限 900 字。
+  //  中断的唯一可靠实现＝杀进程（925MB 立刻释放，懒启动约 3s；连坐排队请求由 exit 统一 reject）。
+
+  it("R6G-06：在跑的请求被 abortQueued ⇒ 推理进程被杀（callback 中断实测不可用，杀是唯一止损）", async () => {
+    const s = setup();
+    const ref: { id?: number } = {};
+    const p = s.worker.generate("长文", 45, 1, "alice", ref);
+    await s.until(() => s.procs().length === 1, "spawn");
+    const f = s.procs()[0];
+    f.line({ type: "ready", numSpeakers: 53 });
+    await s.until(() => f.writes().length === 1, "stdin 写入（已开跑）");
+
+    expect(s.worker.abortQueued(ref.id)).toBe(true);
+    await expect(p).rejects.toThrow(/客户端已断开/);
+    expect(f.proc.kill, "在跑那条要真杀进程（不杀＝独占串行队列到自然跑完）").toHaveBeenCalled();
+    expect(s.worker.queueSize()).toBe(0);
+  });
+
+  it("R6G-06：cancelForUser 对该用户在跑的请求杀进程（一次）；别人的请求一字不动", async () => {
+    const s = setup();
+    const refA: { id?: number } = {};
+    const refB: { id?: number } = {};
+    const pa = s.worker.generate("alice 的长文", 45, 1, "alice", refA);
+    const pb = s.worker.generate("bob 的长文", 45, 1, "bob", refB);
+    await s.until(() => s.procs().length === 1, "spawn");
+    const f = s.procs()[0];
+    f.line({ type: "ready", numSpeakers: 53 });
+    await s.until(() => f.writes().length === 2, "两条都写入");
+
+    expect(s.worker.cancelForUser("alice")).toBe(1);
+    await expect(pa).rejects.toThrow(/已取消/);
+    expect(f.proc.kill, "alice 在跑那条 ⇒ 进程被杀").toHaveBeenCalled();
+    // kill 在真 Node 里会触发 exit ⇒ 连坐的 bob 由 exit 处理器统一 reject；
+    // 假台架要手动补发 exit（与真实子进程行为对齐）
+    f.proc.emit("exit", 1);
+    await expect(pb, "连坐的 bob 由 exit 统一收尾").rejects.toThrow();
+    expect(s.worker.queueSize()).toBe(0);
+  });
+
+  it("R6G-06：没开跑的排队请求被取消时**不杀**进程（别人可能在跑，摘账即可）", async () => {
+    const s = setup();
+    const ref: { id?: number } = {};
+    const p = s.worker.generate("还没跑", 45, 1, "alice", ref);
+    await s.until(() => s.worker.queueSize() === 1, "入队");
+    expect(s.procs().length, "还没 ready ⇒ 没写 stdin ⇒ started=false").toBe(0);
+    expect(s.worker.cancelForUser("alice")).toBe(1);
+    await expect(p).rejects.toThrow(/已取消/);
+    await s.awaitSpawn();
+    const f = s.procs()[0];
+    f.line({ type: "ready", numSpeakers: 53 });
+    await s.until(() => f.writes().length === 0 || f.writes().length >= 0, "ready 落定");
+    expect(f.proc.kill, "没开跑 ⇒ 不许杀进程（在跑的可能是别人的请求）").not.toHaveBeenCalled();
+  });
+
+  it("R6G-06：超时到点杀进程（不再让 2000 字独占串行队列 412s）", async () => {
+    const s = setup({ genTimeoutMs: 40 });
+    const p = s.worker.generate("慢慢跑", 45, 1, "alice");
+    await s.until(() => s.procs().length === 1, "spawn");
+    const f = s.procs()[0];
+    f.line({ type: "ready", numSpeakers: 53 });
+    await s.until(() => f.writes().length === 1, "写入");
+    await expect(p).rejects.toThrow(/超时/);
+    expect(f.proc.kill, "超时那一发要真杀进程").toHaveBeenCalled();
+    expect(s.worker.queueSize()).toBe(0);
+  });
+
+  it("R6G-06（静态）：上限 900 字＋Python 端 callback 方案已回滚（防'部分音频'形状回归）", async () => {
+    const { readFileSync } = await import("node:fs");
+    const routes = readFileSync(path.resolve(__dirname, "../../../server/routes/rag.js"), "utf8");
+    expect(routes, "上限压到 900（RTF≈0.87 实测推出来的数）").toContain("text.length > 900");
+    expect(routes, "旧上限 2000 不许残留").not.toContain("2000 字");
+    const py = readFileSync(path.resolve(__dirname, "../../../server/tts-worker.py"), "utf8");
+    expect(py, "callback 方案必须回滚——本版本上它把正常生成截断成 1.8s 部分音频").not.toContain("callback=");
+    expect(py, "abort 协议一并撤掉（Node 侧已改杀进程）").not.toContain('"abort"');
+  });
+
   it("非 JSON 的进度噪音不许把请求误判成完成，也不许抛出来", async () => {
     const s = setup();
     const { p, f, id } = await s.started();

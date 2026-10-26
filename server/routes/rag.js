@@ -184,7 +184,11 @@ router.post("/tts/synthesize", requireAuth, rateLimit(60), async (req, res) => {
     if (!text || text.length === 0) {
       return res.status(400).json({ error: "text required" });
     }
-    if (text.length > 2000) return res.status(400).json({ error: "单次最多 2000 字" });
+    // R6G-06（2026-10-26 实测定案）：本机 RTF≈0.87（283.5s 跑 327.2s 音频），180s 预算
+    // 最坏情况 ≈ 200s 音频 ≈ 870 字；旧上限（两倍于 900）全量实测 412s，必超时且独占串行队列
+    // 把后面的请求连环拖死。callback 中断实测不可用（tts-worker.py 顶部注释），压上限
+    // 是唯一稳妥腿：900 字给最坏情况留出余量。客户端分发本来就是按句/段，切细即可。
+    if (text.length > 900) return res.status(400).json({ error: "单次最多 900 字（过长会占死推理队列），请分句朗读" });
     // 队列上限：防止大量前端同时朗读导致排队无限堆积
     if (pyWorker.isQueueFull()) {
       return res.status(503).json({ error: "服务器推理繁忙，请稍后再试" });

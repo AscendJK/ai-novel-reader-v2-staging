@@ -147,6 +147,12 @@ def main():
     tts = sherpa_onnx.OfflineTts(config)
     emit({"type": "ready", "numSpeakers": tts.num_speakers})
 
+    # R6G-06（2026-10-26 实测定案）：sherpa_onnx 1.13.8 的 generate 带进度回调在本模型上
+    # **不可用**——callback 只在整句完成后被调一次，且返回 0（继续）时后续句子被吞：
+    # 1296 字实测 callback 版 2.3s 就"完成"，只出 1.8s 音频（≈30 字），无 callback 283s 出 327s 音频。
+    # 优雅版中断的基础不成立，回滚 callback 方案；中断改由 Node 侧杀进程（粗暴版），
+    # 文本上限压到 900 字（RTF≈0.87，最坏情况 < 180s 预算）。
+
     for line in sys.stdin:
         line = line.strip()
         if not line:

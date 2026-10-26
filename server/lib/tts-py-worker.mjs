@@ -188,6 +188,17 @@ export function createTtsPyWorker(options = {}) {
                 pending.reject(new Error(msg.message));
               }
               if (pyQueue.size === 0) schedulePyIdleShutdown(); // 队列清空：开始计空闲
+            } else if (msg.type === "aborted") {
+              // R6G-06（优雅版中断）：Python 端回调把这条生成提前收了——按"客户端已取消"收尾。
+              // abortQueued/cancelForUser 在发 abort 时已从队列摘掉这一条并 reject 过；
+              // 这里通常只是兜底（找不到 pending 就什么都不做）。
+              const pending = pyQueue.get(msg.id);
+              if (pending) {
+                clearTimeout(pending.timer);
+                pyQueue.delete(msg.id);
+                pending.reject(new Error("服务端推理已取消"));
+              }
+              if (pyQueue.size === 0) schedulePyIdleShutdown();
             }
           } catch { /* 非 JSON 行忽略 */ }
         }
@@ -285,9 +296,15 @@ export function createTtsPyWorker(options = {}) {
       // 旧形状把下载时间计入推理超时，用户看到的是"推理超时"而模型还在下。
       const armGenTimer = () => {
         const t = setTimeout(() => {
-          if (dropPyRequest(id)) {
-            reject(new Error(`服务端推理超时（${genTimeoutMs / 1000}s）`));
-          }
+          // R6G-06（粗暴版）：180s 到点杀掉推理进程——callback 中断实测不可用（见
+          // tts-worker.py 顶部注释），杀进程是唯一可靠的止损：不杀的话这条要独占串行
+          // 队列跑到自然结束（2000 字全量实测 412s），后面排队的连环超时。
+          // 连坐的排队请求由 exit 处理器统一 reject（说"进程已退出"）。
+          const p = pyQueue.get(id);
+          if (!p) return;
+          if (pyProc) shutdownPyProcess("gen-timeout");
+          dropPyRequest(id);
+          reject(new Error(`服务端推理超时（${genTimeoutMs / 1000}s）`));
         }, genTimeoutMs);
         pyQueue.get(id).timer = t;
       };
@@ -319,14 +336,23 @@ export function createTtsPyWorker(options = {}) {
 
   /** 取消某用户所有排队中的请求（前端停止朗读时调用）。
    *  - 未开始的请求：直接从队列移除，Python 不再生成（释放队列位置给其他用户）
-   *  - 正在生成的请求：无法中断 Python，但结果返回时队列中已无该 id，自动丢弃
+   *  - 正在生成的请求：R6G-06 粗暴版——sherpa-onnx 1.13.8 的 callback 中断实测不可用
+   *    （返回 0 也不继续后续句子，正常生成都被截断），唯一可靠的叫停是杀掉整个推理
+   *    进程：925MB 立刻释放，下次朗读懒启动约 3s。杀进程会连坐丢掉进程里排队的其他
+   *    请求，它们的 promise 由 exit 处理器统一 reject。
    *  ⚠️ 不依赖 pyReady：Python 启动窗口内（pyReady=false）也有排队中的请求需要取消。
    * 返回被取消的请求数。 */
   function cancelForUser(username) {
     if (!username) return 0;
     let cancelled = 0;
+    let killed = false;
     for (const [id, p] of pyQueue) {
       if (p.username === username) {
+        if (p.started && pyProc && !killed) {
+          // 在跑的：杀进程（callback 中断实测不可用，见 tts-worker.py 顶部注释）
+          shutdownPyProcess("cancel-running");
+          killed = true;
+        }
         dropPyRequest(id);
         p.reject(new Error("服务端推理已取消"));
         cancelled++;
@@ -336,10 +362,16 @@ export function createTtsPyWorker(options = {}) {
     return cancelled;
   }
 
-  /** 客户端断开时出队并让调用方拿到错误；已出队/已完成则什么都不做 */
+  /** 客户端断开时出队并让调用方拿到错误；已出队/已完成则什么都不做。
+   *  R6G-06：started 的在跑请求同样要停（杀进程，见 cancelForUser 注）——旧形状只能
+   *  摘排队的，在跑那条要独占串行队列跑满 180s（2000 字全量实测 412s），把后面的
+   *  请求连环拖超时。 */
   function abortQueued(id) {
     const p = id == null ? null : pyQueue.get(id);
     if (!p) return false;
+    if (p.started && pyProc) {
+      shutdownPyProcess("client-gone-running");
+    }
     dropPyRequest(id);
     p.reject(new Error("客户端已断开"));
     return true;
