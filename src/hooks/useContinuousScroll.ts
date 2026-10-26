@@ -551,12 +551,17 @@ export function useContinuousScroll({
 
     const detectCurrentChapter = () => {
       if (suppressChapterDetectionRef.current) return;
-      // marker 缓存失效判断必须用数量比对：懒加载只补章节内容、不增总章数，
-      // 检测 effect 不会重建；React 又会复用 DOM 节点（旧 marker 永远 isConnected），
-      // 新章节的 marker 只能靠 DOM 数量与 loadedChapters.length 的差异发现。
-      // 此前的 isConnected 判断会让缓存冻结在挂载时的章节窗口上——滚出窗口后
-      // 章节检测永久卡住（当前章标题/进度/目录高亮全部不再更新）。
-      if (markerCount !== loadedCountRef.current) {
+      // marker 缓存失效判断：数量比对为主，首节点 isConnected 为辅。
+      // ① 数量比对：懒加载只补章节内容、不增总章数，检测 effect 不会重建；React 又会
+      //    复用 DOM 节点（旧 marker 永远 isConnected），新章节的 marker 只能靠 DOM 数量
+      //    与 loadedChapters.length 的差异发现——单独用 isConnected 会让缓存冻结在挂载
+      //    时的窗口上（滚出窗口后章节检测永久卡住，R6 前的旧病）。
+      // ② isConnected 兜底（第七轮 P1#3）：目录远跳的兜底加载会把窗口**整体换成另一个
+      //    等长窗口**（15→15）——数量相同、节点全换，缓存的旧 marker 全部脱离文档，
+      //    rect 全零，检测从此拿不到任何真实章节。数量比对看不见这一形；换窗时旧首
+      //    节点必已 disconnected，而同 key 补内容场景节点复用、isConnected 恒真，
+      //    不会退回①的旧病。
+      if (markerCount !== loadedCountRef.current || (markerCount > 0 && !cachedMarkers[0].isConnected)) {
         refreshMarkers();
       }
       if (markerCount === 0) return;
