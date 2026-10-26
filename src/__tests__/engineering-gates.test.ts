@@ -50,7 +50,6 @@ describe("probe-server-boot 的硬编码 data 目录判据", () => {
     const src = read("scripts/probe-server-boot.mjs");
     const m = src.match(/const DATA_HARDCODE = (\/.+\/[a-z]*)/);
     expect(m, "探针里必须还有 DATA_HARDCODE 正则").toBeTruthy();
-    // eslint-disable-next-line no-new-func
     return new Function(`return ${m![1]}`)() as RegExp;
   }
 
