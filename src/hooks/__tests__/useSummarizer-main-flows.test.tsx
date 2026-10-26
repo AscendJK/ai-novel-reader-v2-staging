@@ -216,6 +216,43 @@ describe("批量总结所有章节", () => {
     expect(m.statusCalls).toContain("所有章节已有总结");
   });
 
+  it("R6B-1：软删墓碑不算「已有」——删光之后批量重建要动手", async () => {
+    // DataMgr 的删除是软删（墓碑行留在库里，只从界面收走）。批量总结的"跳过已有"
+    // 直接查裸表，把墓碑章也数成"已有" ⇒ 用户删光总结后点批量，永远回"所有章节已有总结"。
+    m.summaryToArray.mockResolvedValue(CHAPTERS.map((c) => ({ chapterId: c.id, deleted: 123 })));
+
+    const hook = setup();
+    await act(async () => { await hook.result.current.summarizeAllChapters(); });
+
+    expect(m.summarizerRun).toHaveBeenCalledTimes(3);
+    expect(m.saveSummary).toHaveBeenCalledTimes(3);
+    expect(m.statusCalls).not.toContain("所有章节已有总结");
+  });
+
+  it("R6B-3：失败占位不落库——agent 回包里的「总结生成失败:」行按该章失败计，不许存成正文", async () => {
+    // 多章形状下 agent 一章失败整包 success:true（hasAnySuccess）；占位行混在
+    // data.summaries 里，旧代码原样 saveSummary ⇒ 错误文案被当成该章总结入库并上云。
+    m.summaryToArray.mockResolvedValue([]);
+    m.summarizerRun.mockImplementation(async (ctx: { chapterIds: string[] }) => {
+      const id = ctx.chapterIds[0];
+      if (id === "c2") {
+        return {
+          success: true,
+          data: { summaries: [{ chapterTitle: "第二章", content: "总结生成失败: 网络炸了", tokens: 0 }] },
+          tokensUsed: 0,
+        };
+      }
+      return chapterResult(id);
+    });
+
+    const hook = setup();
+    await act(async () => { await hook.result.current.summarizeAllChapters(); });
+
+    const savedChapterIds = m.saveSummary.mock.calls.map((c) => (c[0] as { chapterId: string }).chapterId);
+    expect(savedChapterIds, "占位行不许进库（c2 跳过，c1/c3 照旧）").toEqual(["c1", "c3"]);
+    expect(useAiTaskStore.getState().errorByNovel[NOVEL], "占位＝该章失败，回执要说出来").toBe("批量总结完成，1 章失败");
+  });
+
   it("skipExisting=false ⇒ 已经有总结的章也重跑", async () => {
     m.summaryToArray.mockResolvedValue(CHAPTERS.map((c) => ({ chapterId: c.id })));
 

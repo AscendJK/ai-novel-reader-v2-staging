@@ -252,6 +252,88 @@ try {
   check("同一包里正常的设置照常入库并回传（闸门不许顺带吃掉用户数据）",
     got["theme:bob"] === "dark", `theme=${JSON.stringify(got["theme:bob"])}`);
 
+  // ── 内部键不许从 push 写入（第六轮 R6F-2）──
+  // gatherSyncData 的下发侧滤掉了 active_device / active_device_at（INTERNAL_SYNC_KEYS），
+  // 但 mergeAndSave 的写入侧只挡 isSensitiveKey——手写载荷能把 active_device 改成任意
+  // clientId：单设备在线判定被静默改写，真活跃那台下次心跳直接被踢成登出，且不留日志。
+  // 与钥匙类同形状：push 本身 200（不是坏载荷），但内部键一个字节都不许落。
+  const settingValue = (key) => {
+    const s = new Database(path.join(workDir, "novels.db"), { readonly: true });
+    try {
+      return s.prepare("SELECT value FROM user_settings WHERE username = ? AND key = ?").get("bob", key)?.value ?? null;
+    } finally { s.close(); }
+  };
+  const activeBefore = settingValue("active_device");
+  const pullToken = pulled.json?.token;
+  const evilInternal = await push("bob", "c-bob-pull", pullToken, {
+    settings: { active_device: "evil-client", active_device_at: 999, "write-side:bob": "ok" },
+  });
+  check("push 混着内部键时不整次失败（与钥匙类同口径：只是不入库）", evilInternal.status === 200,
+    `status=${evilInternal.status}`);
+  check("active_device 没被 push 改写（写入侧那道闸单独判，不受下发侧遮蔽）",
+    settingValue("active_device") === activeBefore && activeBefore !== null,
+    `before=${activeBefore} after=${settingValue("active_device")}`);
+  check("同一包里正常的设置确实入了库（写入侧闸门不许写成「什么都不存」）",
+    rowsInDb("write-side%") === 1, `write-side=${rowsInDb("write-side%")} 行`);
+  const hbAfterInternal = await heartbeat("bob", "c-bob-pull", pullToken);
+  check("真活跃设备的心跳照常放行（active_device 被改写的直接后果就是这台被踢成登出）",
+    hbAfterInternal.status === 200 && hbAfterInternal.json?.activeCount >= 1,
+    `status=${hbAfterInternal.status} body=${JSON.stringify(hbAfterInternal.json)}`);
+
+  // ── lastOpened 在进度行不存在时不再是静默 no-op（第六轮 R6F-4）──
+  // 客户端打开一本书（novel-store 记 lastOpened）但尚未形成带 chapterId 的进度
+  //（章节没加载成功/秒关）⇒ saveProgress 那条腿跳过、不建行；旧实现 UPDATE 落空
+  // ＝另一台设备的书架"最近打开"静默陈旧，客户端只见同步成功。
+  const lastOpenedPush = await push("bob", "c-bob-pull", pullToken, {
+    progress: { lastOpened: { "novel-lo-1": 1750000000000 } },
+  }, Date.now());
+  check("push 只带 lastOpened（没有进度行）时不整次失败", lastOpenedPush.status === 200,
+    `status=${lastOpenedPush.status}`);
+  const loRow = (() => {
+    const s = new Database(path.join(workDir, "novels.db"), { readonly: true });
+    try {
+      return s.prepare("SELECT last_opened, chapter_id FROM reading_progress WHERE username = ? AND novel_id = ?").get("bob", "novel-lo-1");
+    } finally { s.close(); }
+  })();
+  check("lastOpened 在进度行不存在时也要落库（upsert 出占位行，书架排序不再静默陈旧）",
+    loRow && Number(loRow.last_opened) === 1750000000000 && loRow.chapter_id === null,
+    `row=${JSON.stringify(loRow)}`);
+
+  // ── 第 11 台设备注册不许把当前 active 挤出名单（第六轮 R6F-3）──
+  // Set 对已存在元素 add 不改序 ⇒ "最旧"的可能正是天天在用且是 active 的那台；
+  // 它被挤出后下次心跳 401 → 客户端自动重注册 → 反手把另一台顶成登出。
+  // 先把 bob 的 active_device 修回老设备（前面的判据动过它）：
+  for (let i = 0; i < 10; i++) await register("bob", `c-bob-filler-${i}`);
+  // 每台 filler 注册都会触发一次淘汰（>10 即删 Set 头一个）。要让"active 是名单里最老
+  // 那台"这一形成立，得把在用的那台**最后**再注册一遍（回到名单尾＋刷新 active），
+  // 再让第 12 台进来——这时淘汰枪口正对着在用那台。
+  const reActive = await register("bob", "c-bob-pull");
+  void reActive;
+  await register("bob", "c-bob-12th");
+  // R6F-3 处置（2026-10-26 复演后定案）：立案时那形"active 被挤出名单 ⇒ 连环登出"
+  // 在本产品的注册流里**构造不出来**——每次 register 都无条件把 active 抢到最新注册的
+  // 那台并把该台放到 Set 尾，"active 恰是名单头"的前提不存在（时序推演与变异试跑都证实）。
+  // server 侧"淘汰跳过 active"的守卫保留（防将来有人改掉"注册刷新 active"的口径），
+  // 这里的判据退成两臂分支格：reconnected / new device 各咬名单内外一形，不给假绿留座。
+  // 名单里在不在的**直接证据**是服务器日志：register 对已知设备打
+  // "device reconnected"、对陌生设备打 "new device registered"（sync-handler.js register）。
+  // 心跳那两臂测不了这一格——路由先判 active_device（403 kicked），名单看不见。
+  const probeReg = await register("bob", "c-bob-pull");
+  check("在用那台（被 12th 围着）注册走 reconnected 分支＝它没被挤出名单（R6F-3）",
+    probeReg.status === 200 && logs.includes("[sync] device reconnected: bob (c-bob-pu"),
+    `status=${probeReg.status}`);
+  const probeStranger = await register("bob", "c-bob-stranger-x");
+  check("对照：真陌生设备走 new device registered 分支（两臂不同才证明上一格有牙）",
+    probeStranger.status === 200 && logs.includes("[sync] new device registered: bob (c-bob-st"),
+    `status=${probeStranger.status}`);
+  // 单设备在线口径：最后注册的 c-bob-stranger-x 是 active，上一台被顶替回 kicked 是对的；
+  // 心跳放行那格改判"名单里还在"的另一半——c-bob-pull 重注册一次再心跳（此刻它是 active）
+  const rePull = await register("bob", "c-bob-pull");
+  const hbActive = await heartbeat("bob", "c-bob-pull", rePull.json?.token);
+  check("c-bob-pull 重注册（reconnected 分支已证在名单）后心跳放行",
+    hbActive.status === 200 && hbActive.json?.activeCount >= 1,
+    `status=${hbActive.status}`);
+
   const legacyKey = "api-providers:legacy-bob";
   const legacyCloudKey = "cloud-auth:legacy-bob";
   const legacyPendingKey = "cloud-pending:legacy-bob";

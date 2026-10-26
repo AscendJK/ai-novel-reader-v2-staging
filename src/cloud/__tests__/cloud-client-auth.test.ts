@@ -260,6 +260,21 @@ describe("㉒ 会话：存哪、什么时候续、续不上怎么说", () => {
     expect(fake.calls.length).toBe(callsAfterFirst);
   });
 
+  it("R6A-3：断网撞上续期窗 ⇒ 会话保留（不清盘），如实说 offline", async () => {
+    const session = await signIn(fake, cfg);
+    await saveCloudSession({ ...session, expiresAt: Date.now() + 10_000 });
+    const netDown = async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("grant_type=refresh_token")) throw new TypeError("fetch failed");
+      return fake.fetchImpl(input as never, init);
+    };
+    const live = await getLiveSession(cfg, { cloudFetch: netDown as never });
+    expect(live).toMatchObject({ ok: false, kind: "offline" });
+    // 断网是一时性的：会话（含 refresh token）必须还在盘上，下一次云操作自然会再试一发。
+    // 清盘等于把一次断网变成"云端要重新登录"——每小时一次的续期窗总有一天撞上断网。
+    const kept = await loadCloudSession();
+    expect(kept?.refreshToken, "断网把会话清了（用户被静默登出云端）").toBe(session.refreshToken);
+  });
+
   it("登出只删本机那一条记录（能证的是「令牌没留在库里」）", async () => {
     const session = await signIn(fake, cfg);
     await saveCloudSession(session);

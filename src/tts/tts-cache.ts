@@ -300,6 +300,15 @@ let downloadPromise: Promise<void> | null = null;
  * 长度必须等于 content-length，写库失败即整体失败——不再"warn 一下继续"
  * 并把残缺缓存宣告为就绪。
  */
+/**
+ * 下载闲置看门狗（R6D-1）：模型下载这条腿**不能**带总超时——380MB 在慢链路上会被
+ * 总闸掐死（server/routes/rag.js #354 的同一条教训）。要防的是另一形：TCP 半开静默
+ * 断流（电梯/地铁/WiFi↔蜂窝切换）时 `reader.read()` 永不落定 ⇒ downloadPromise 永不
+ * 收尾（finally 不跑、锁不放），重试拿到的还是同一只挂死的 promise，唯一出口是刷新页面。
+ * 口径＝**闲置超时**：60 秒一个字节都没到就判死（活着的慢链路每一块都会喂狗）。
+ */
+const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
+
 export function downloadAndCache(
   onProgress?: (filename: string, loaded: number, total: number) => void
 ): Promise<void> {
@@ -337,25 +346,50 @@ export function downloadAndCache(
       }
       // 版本参数：URL 变化绕开浏览器 HTTP 强缓存（引擎/模型升级时同步递增 CACHE_URL_VERSION）
       apiPath += `?v=${CACHE_URL_VERSION}`;
-      const response = await apiFetch(apiPath);
-      if (!response.ok) throw new Error(`下载 ${file} 失败: HTTP ${response.status}`);
 
-      // M12 fix: 防御 body 为 null 的情况
-      if (!response.body) {
-        throw new Error(`下载 ${file} 失败: 响应 body 为空`);
-      }
+      const downloadController = new AbortController();
+      const idleRef: { timer: ReturnType<typeof setTimeout> | null } = { timer: null };
+      // 每一次 await 都配一把新狗：上一把先清掉，它的 promise 永不落定（无 unhandled rejection）
+      const armIdle = (): Promise<never> => {
+        if (idleRef.timer !== null) clearTimeout(idleRef.timer);
+        return new Promise((_, rej) => {
+          idleRef.timer = setTimeout(() => {
+            downloadController.abort();
+            rej(new Error(`下载 ${name} 中断：${DOWNLOAD_IDLE_TIMEOUT_MS / 1000} 秒没有收到数据（网络断流），稍后再点朗读会自动重新下载`));
+          }, DOWNLOAD_IDLE_TIMEOUT_MS);
+        });
+      };
 
-      const contentLength = parseInt(response.headers.get("content-length") || "0");
-      const reader = response.body.getReader();
+      let response: Response;
+      let contentLength: number;
+      let reader: ReadableStreamDefaultReader<Uint8Array>;
       const chunks: Uint8Array[] = [];
       let received = 0;
+      try {
+        // 连响应头都等不到的那一形同样归狗管：活链路的响应头远快于 60 秒
+        response = await Promise.race([apiFetch(apiPath, { signal: downloadController.signal }), armIdle()]);
+        if (!response.ok) throw new Error(`下载 ${file} 失败: HTTP ${response.status}`);
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        received += value.length;
-        onProgress?.(file, received, contentLength);
+        // M12 fix: 防御 body 为 null 的情况
+        if (!response.body) {
+          throw new Error(`下载 ${file} 失败: 响应 body 为空`);
+        }
+
+        contentLength = parseInt(response.headers.get("content-length") || "0");
+        reader = response.body.getReader();
+
+        while (true) {
+          const { done, value } = await Promise.race([reader.read(), armIdle()]);
+          if (done) break;
+          chunks.push(value);
+          received += value.length;
+          onProgress?.(file, received, contentLength);
+        }
+      } finally {
+        if (idleRef.timer !== null) {
+          clearTimeout(idleRef.timer);
+          idleRef.timer = null;
+        }
       }
 
       // 截断检测：连接被中途掐断时 reader 只会安静地 done，不报错。

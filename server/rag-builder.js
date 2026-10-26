@@ -70,15 +70,17 @@ export function buildIndex(novelId, engine = "Xenova/bge-small-zh-v1.5") {
 
   // Check DB status
   const existing = db.db.prepare("SELECT status, chunk_count, dim, source_fingerprint FROM rag_indices WHERE novel_id = ? AND engine = ?").get(novelId, engine);
+  let staleReady = false;
   if (existing && existing.status === "ready") {
     const fingerprint = chapterFingerprint(novelId);
     if (existing.source_fingerprint === fingerprint) {
       return { status: "ready", chunkCount: existing.chunk_count, dim: existing.dim };
     }
-    // 正文已经变了（重传/改章）：旧向量和现在的文字不再对应，留着会把错误的
-    // 检索结果一路发给用户，而且永远不会自愈（round 2 R-09）
-    console.log(`[rag] 章节指纹变化，索引作废重建: ${key} ${existing.source_fingerprint ?? "NULL"} → ${fingerprint}`);
-    db.db.prepare("DELETE FROM rag_indices WHERE novel_id = ? AND engine = ?").run(novelId, engine);
+    // 正文已经变了（重传/改章）：旧向量和现在的文字不再对应（round 2 R-09）。
+    // 作废动作放在**接单之后**（R6G-01）：队满回 busy 时旧 ready 行还活着，
+    // 查询能继续用它撑到重建真正接单为止——先删后拒会让这本书当场 404。
+    staleReady = true;
+    console.log(`[rag] 章节指纹变化，索引作废重建: ${key} ${existing.source_fingerprint ?? "NULL"} → ${chapterFingerprint(novelId)}`);
   }
 
   // Don't allow duplicate
@@ -91,6 +93,10 @@ export function buildIndex(novelId, engine = "Xenova/bge-small-zh-v1.5") {
   // Check queue limit (include currently running task)
   const total = queue.length + (running ? 1 : 0);
   if (total >= MAX_QUEUE) return { status: "busy", message: "服务器繁忙，请稍后再试" };
+
+  if (staleReady) {
+    db.db.prepare("DELETE FROM rag_indices WHERE novel_id = ? AND engine = ?").run(novelId, engine);
+  }
 
   const pos = total + 1;
   buildProgress.set(key, { status: "queued", current: 0, total: 0, queuePosition: pos });

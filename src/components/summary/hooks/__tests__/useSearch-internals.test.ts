@@ -15,11 +15,13 @@ const rag = vi.hoisted(() => ({
   buildIndex: vi.fn(),
   retrieve: vi.fn(),
   loadNovel: vi.fn(),
+  checkDownload: vi.fn(),
 }));
 
 vi.mock("@/rag/index", () => ({
   buildIndex: rag.buildIndex,
   retrieveRelevantWithDetails: rag.retrieve,
+  checkAndDownloadIfReady: rag.checkDownload,
 }));
 vi.mock("@/db/repositories", () => ({ loadNovel: rag.loadNovel }));
 vi.mock("@/stores/rag-store", () => ({
@@ -97,6 +99,7 @@ beforeEach(() => {
   rag.buildIndex.mockResolvedValue({} as never);
   rag.retrieve.mockResolvedValue({ text: "", results: [], engine: "tfidf" } as never);
   rag.loadNovel.mockResolvedValue(null as never);
+  rag.checkDownload.mockResolvedValue(null as never);
 });
 
 describe("useSearch · 该不该发这一趟", () => {
@@ -152,6 +155,79 @@ describe("useSearch · 引擎与索引", () => {
       SIGNAL,
     );
     expect(hook.result.current.searchError, "降级是设计好的路，不该报错吓用户").toBeNull();
+  });
+
+  it("R6C-2：本机没索引（cacheOnly 失败）⇒ 先问云端那一发，云端有（engine=cloud）就直接用、不落 TF-IDF", async () => {
+    const { hook, type, fire } = setup({ engine: "Xenova/bge-small-zh-v1.5" });
+    rag.buildIndex.mockRejectedValueOnce(new Error("索引未缓存，需要先构建"));
+    // 云端那一路命中：真实现（index.ts）在 entry 缺失时返回 engine "cloud"
+    rag.retrieve.mockResolvedValueOnce({
+      text: "[相关度: 0.900] 云块",
+      results: [{ content: "云块", score: 0.9 }],
+      engine: "cloud",
+    } as never);
+    await type("剑修");
+    fire();
+    await flush();
+    // 先问的是云端：带嵌入引擎名与同一趟的取消信号
+    expect(rag.retrieve).toHaveBeenCalledTimes(1);
+    expect(rag.retrieve).toHaveBeenCalledWith("book-1", "剑修", 10, "Xenova/bge-small-zh-v1.5", SIGNAL);
+    // 云端有 ⇒ 不许再落 TF-IDF（不建 tfidf 索引、不发第二发检索）
+    expect(rag.buildIndex, "云端命中还去建 TF-IDF＝件三又白接了").not.toHaveBeenCalledWith("book-1", CHAPTERS, "tfidf");
+    expect(hook.result.current.searchResults).toEqual([{ content: "云块", score: 0.9 }]);
+    expect(hook.result.current.searchEngine).toBe("cloud");
+  });
+
+  it("R6C-3：云端也没有 ⇒ 问服务器有没有现成索引；下载成功就用嵌入检索，不落 TF-IDF", async () => {
+    const { hook, type, fire } = setup({ engine: "Xenova/bge-small-zh-v1.5" });
+    rag.buildIndex
+      .mockRejectedValueOnce(new Error("索引未缓存，需要先构建")) // 第一发 cacheOnly 失败
+      .mockResolvedValueOnce({} as never);                        // 下载后重试 cacheOnly 成功
+    rag.retrieve
+      .mockResolvedValueOnce({ text: "", results: [], engine: "none" } as never) // 云端没有
+      .mockResolvedValueOnce({
+        text: "[相关度: 0.500] 服务器块",
+        results: [{ content: "服务器块", score: 0.5 }],
+        engine: "Xenova/bge-small-zh-v1.5",
+      } as never);
+    rag.checkDownload.mockResolvedValue({ cacheKey: "book-1-e", chunkCount: 2, dim: 4 } as never);
+
+    await type("剑修");
+    fire();
+    await flush();
+    expect(rag.checkDownload).toHaveBeenCalledWith("book-1", "Xenova/bge-small-zh-v1.5");
+    // 下载成功 ⇒ 重试一次 cacheOnly（装填），检索仍按嵌入引擎走
+    expect(rag.buildIndex).toHaveBeenCalledWith("book-1", CHAPTERS, "Xenova/bge-small-zh-v1.5", undefined, { cacheOnly: true });
+    expect(rag.buildIndex, "服务器有现成索引还去建 TF-IDF＝活路白接").not.toHaveBeenCalledWith("book-1", CHAPTERS, "tfidf");
+    expect(hook.result.current.searchResults).toEqual([{ content: "服务器块", score: 0.5 }]);
+  });
+
+  it("R6C-3：服务器也没有现成索引 ⇒ 照旧落 TF-IDF（与修复前同一条路）", async () => {
+    const { hook, type, fire } = setup({ engine: "Xenova/bge-small-zh-v1.5" });
+    rag.buildIndex.mockRejectedValueOnce(new Error("索引未缓存，需要先构建"));
+    rag.retrieve.mockResolvedValueOnce({ text: "", results: [], engine: "none" } as never);
+    rag.checkDownload.mockResolvedValue(null as never);
+
+    await type("剑修");
+    fire();
+    await flush();
+    expect(rag.checkDownload).toHaveBeenCalledTimes(1);
+    expect(rag.buildIndex).toHaveBeenCalledWith("book-1", CHAPTERS, "tfidf");
+    expect(rag.retrieve).toHaveBeenLastCalledWith("book-1", "剑修", 10, "tfidf", SIGNAL);
+    expect(hook.result.current.searchEngine).toBe("tfidf");
+  });
+
+  it("R6C-2：云端也没有（engine=none）⇒ 照旧落 TF-IDF（先建 tfidf 索引再检索）", async () => {
+    const { hook, type, fire } = setup({ engine: "Xenova/bge-small-zh-v1.5" });
+    rag.buildIndex.mockRejectedValueOnce(new Error("索引未缓存，需要先构建"));
+    rag.retrieve.mockResolvedValueOnce({ text: "", results: [], engine: "none" } as never);
+    await type("剑修");
+    fire();
+    await flush();
+    expect(rag.buildIndex).toHaveBeenCalledWith("book-1", CHAPTERS, "tfidf");
+    expect(rag.retrieve).toHaveBeenCalledTimes(2);
+    expect(rag.retrieve).toHaveBeenLastCalledWith("book-1", "剑修", 10, "tfidf", SIGNAL);
+    expect(hook.result.current.searchEngine).toBe("tfidf");
   });
 
   it("tfidf：章节正文都在 → 不许再回读全书", async () => {

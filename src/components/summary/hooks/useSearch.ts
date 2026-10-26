@@ -4,7 +4,7 @@
  */
 
 import { useState, useCallback, useRef } from "react";
-import { buildIndex, retrieveRelevantWithDetails } from "@/rag/index";
+import { buildIndex, retrieveRelevantWithDetails, checkAndDownloadIfReady } from "@/rag/index";
 import { isEmbeddingEngine } from "@/rag/engines";
 import { useRAGStore } from "@/stores/rag-store";
 import { loadNovel } from "@/db/repositories";
@@ -70,7 +70,37 @@ export function useSearch({
         try {
           await buildIndex(novelId, chapters, searchEngine, undefined, { cacheOnly: true });
         } catch {
-          searchEngine = "tfidf";
+          // R6C-2：本机没索引先问云端有没有这本书的向量（"件三"）。那一路原先挂在
+          // retrieveRelevantWithDetails 的 `!entry` 分支上，而所有调用方检索前都先建好了
+          // entry ⇒ 生产上不可达。这里接进真实链路：云端有（engine "cloud"）就直接用；
+          // 也没有/失败才落 TF-IDF。abort 要如实返回，不许把"取消了"当"云端也没有"。
+          try {
+            const fromCloud = await retrieveRelevantWithDetails(novelId, searchQuery.trim(), 10, searchEngine, {
+              signal: controller.signal,
+            });
+            if (fromCloud.engine === "cloud") {
+              if (controller.signal.aborted) return;
+              setSearchResults(fromCloud.results);
+              setSearchEngine(fromCloud.engine);
+              return;
+            }
+          } catch {
+            if (controller.signal.aborted) return;
+            // 云端那一路也失败：问服务器有没有现成索引（R6C-3）
+          }
+          // R6C-3：本机没索引、云端也没有 ⇒ 最后问一次服务器有没有**已构建好**的索引；
+          // 有就下载装填、检索仍走嵌入引擎。只下载、不触发构建——搜索那一下不该
+          // 背起一次分钟级的服务器构建（那是面板「立即构建」的活）。
+          try {
+            const downloaded = await checkAndDownloadIfReady(novelId, searchEngine);
+            if (downloaded) {
+              await buildIndex(novelId, chapters, searchEngine, undefined, { cacheOnly: true });
+            } else {
+              searchEngine = "tfidf";
+            }
+          } catch {
+            searchEngine = "tfidf";
+          }
         }
       }
 

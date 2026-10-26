@@ -37,7 +37,7 @@ import {
 } from "./client";
 import { getLiveSession, loadCloudConfig } from "./auth";
 import { markCellSynced } from "./marks";
-import { effectiveProgressTime } from "./progress";
+import { effectiveProgressTime, CLOUD_CLOCK_ABSURD_MS } from "./progress";
 import { clearUnsent, noteUnsent } from "./unsent";
 
 /** 只收这两枚：给 `CLOUD_MAPS_KIND` 戴回 `: CloudDataKind` 那顶帽子，下面那张标签表就悄悄变成六类都收 */
@@ -285,7 +285,15 @@ export async function pullCloudStacks(kind: CloudStackKind, deps: StackDeps = {}
       // ㉛：这一行的设备钟不可信 ⇒ 整叠改用云端到达时刻那把
       const eff = effectiveProgressTime(row, nowMs);
       if (eff.clock === "arrived") s.absurd += 1;
-      const remoteMs = eff.clock === "arrived" ? (eff.ms || nowMs) : stack.updatedAt;
+      // R6A-1：叠内那把设备戳（json.updatedAt）可能被钟快的设备写到未来——SQL CAS 只钳
+      // 列戳不钳 json。比戳、落库、水位三处一律用钳后的有效时刻：叠内戳跑到 24h 窗外
+      // 就降级成这一行的有效时刻（列戳可信时是它，被钳过时是到达时刻），别让 2099 顺着
+      // `remoteMs`／`rec.updatedAt`／GC 水位任何一条缝进来。
+      const clampFuture = (ms: number, fallback: number): number =>
+        ms - nowMs <= CLOUD_CLOCK_ABSURD_MS ? ms : fallback;
+      const remoteMs = eff.clock === "arrived"
+        ? (eff.ms || nowMs)
+        : clampFuture(stack.updatedAt, eff.ms || nowMs);
       const cellDeleted = row.deleted === true;
       const local = (await table.get(novelId)) as StackRow | undefined;
       if (local && remoteMs <= (Number(local.updatedAt) || 0)) {
@@ -298,14 +306,16 @@ export async function pullCloudStacks(kind: CloudStackKind, deps: StackDeps = {}
         continue;
       }
 
-      const deleted = cellDeleted ? (typeof stack.deleted === "number" ? stack.deleted : eff.ms || nowMs) : stack.deleted;
+      const rawDeleted = cellDeleted ? (typeof stack.deleted === "number" ? stack.deleted : eff.ms || nowMs) : stack.deleted;
+      const deleted = typeof rawDeleted === "number" ? clampFuture(rawDeleted, remoteMs) : rawDeleted;
       const rec: Record<string, unknown> = {
         id: novelId,
         novelId,
         data: stack.data,
-        createdAt: local?.createdAt || stack.updatedAt,
-        // 不刷成"现在"：刷新会把刚取回的那叠当成本机最新，下一发推回去会盖掉另一台更新的编辑
-        updatedAt: stack.updatedAt,
+        createdAt: local?.createdAt || remoteMs,
+        // 不刷成"现在"：刷新会把刚取回的那叠当成本机最新，下一发推回去会盖掉另一台更新的编辑。
+        // 也不刷成叠内原戳：钟快设备的那把 2099 落进本机行，这台从此比谁都是"旧"的（R6A-1）。
+        updatedAt: remoteMs,
       };
       if (deleted !== undefined) rec.deleted = deleted;
       if (local && !deleted) {
@@ -331,8 +341,9 @@ export async function pullCloudStacks(kind: CloudStackKind, deps: StackDeps = {}
       await table.put(rec as never);
       if (rec.superseded) s.superseded += 1;
       // 取回这一侧也要盖水位（同 `cell.ts`）：云上那一格装的内容本机已经拿到了，
-      // 更老的墓碑从此可以被 GC 抹掉而**不会**让那一叠在对面上复活——风险由云上那一行担着，不是由这台担
-      markCellSynced(kind, novelId, Math.max(stack.updatedAt, typeof deleted === "number" ? deleted : 0));
+      // 更老的墓碑从此可以被 GC 抹掉而**不会**让那一叠在对面上复活——风险由云上那一行担着，不是由这台担。
+      // 水位用钳后的时刻：2099 的水位会让墓碑永远轮不到 GC（R6A-1）。
+      markCellSynced(kind, novelId, Math.max(remoteMs, typeof deleted === "number" ? deleted : 0));
     }
     return { ...s, status: "done" };
   } catch {

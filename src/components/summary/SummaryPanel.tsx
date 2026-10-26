@@ -127,12 +127,20 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
     const preloadKey = `${currentNovel.id}-${engine}`;
     addIndexLoadingKey(preloadKey);
 
+    // R6C-1：本地索引可用这一格要在**本趟 effect 里**记住——下面那发服务器状态
+    // 回 401/none/building 时，不许把"本地明明能用"翻成"索引未构建"的假话。
+    let localIndexOk = false;
+
     // Preload index into memory and determine actual engine
     (async () => {
       if (isEmbeddingEngine(engine)) {
         try {
           await buildIndex(currentNovel.id, currentNovel.chapters, engine, undefined, { cacheOnly: true });
-          if (!cancelled) setActualEngine(engine);
+          if (!cancelled) {
+            setActualEngine(engine);
+            localIndexOk = true;
+            setIndexReady(true);
+          }
         } catch {
           if (!cancelled) setActualEngine("tfidf");
         }
@@ -148,10 +156,10 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
     if (isEmbeddingEngine(engine)) {
       apiFetch(`/api/rag/${currentNovel.id}/status?engine=${encodeURIComponent(engine)}`)
         .then(r => r.json())
-        .then(st => { if (!cancelled) setIndexReady(st.status === "ready"); })
+        .then(st => { if (!cancelled && !localIndexOk) setIndexReady(st.status === "ready"); })
         .catch((e) => {
           console.warn("[SummaryPanel] check index status failed:", e);
-          if (!cancelled) setIndexReady(null);
+          if (!cancelled && !localIndexOk) setIndexReady(null);
         });
     } else {
       const raf = requestAnimationFrame(() => setIndexReady(null));

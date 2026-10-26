@@ -14,11 +14,37 @@ const BYTES_BIG = 9 * 1024 * 1024;   // > SHA_VERIFY_MAX_BYTES(8MB)：只校尺�
 
 const apiCalls: string[] = [];
 let truncateOnce = false;
+// R6D-1 判据用：hangBig＝大文件的字节流永不 enqueue（TCP 半开静默断流）；
+// dripFirst＝第一个文件改成"每 10 秒来一块"的活链路（喂狗对照臂）
+let hangBig = false;
+let dripFirst = false;
+let dripServed = false;
+let dripController: ReadableStreamDefaultController<Uint8Array> | null = null;
 
 const fakeApiFetch = vi.fn(async (path: string) => {
   apiCalls.push(path);
   const name = decodeURIComponent(path.replace(/^.*\/(wasm|model)\//, "").split("?")[0]);
   const isBig = name.endsWith("model.onnx");
+  if (dripFirst && !dripServed) {
+    dripServed = true;
+    const total = 7 * 1024;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) { dripController = controller; },
+    });
+    return {
+      ok: true,
+      headers: { get: (h: string) => (h.toLowerCase() === "content-length" ? String(total) : null) },
+      body: stream,
+    };
+  }
+  if (hangBig && isBig) {
+    // 永不 enqueue、永不 close：模拟半开的 TCP（read() 永不落定）
+    return {
+      ok: true,
+      headers: { get: (h: string) => (h.toLowerCase() === "content-length" ? String(BYTES_BIG) : null) },
+      body: new ReadableStream<Uint8Array>({ start() { /* 挂死 */ } }),
+    };
+  }
   const total = isBig ? BYTES_BIG : BYTES_SMALL;
   const willTruncate = truncateOnce && isBig;
   if (willTruncate) truncateOnce = false;   // 只在真的用上时消耗一次性开关
@@ -71,8 +97,55 @@ function rawPut(key: string, data: ArrayBuffer): Promise<void> {
 beforeEach(async () => {
   apiCalls.length = 0;
   truncateOnce = false;
+  hangBig = false;
+  dripFirst = false;
+  dripServed = false;
+  dripController = null;
   quotaGate.allowWrite = true;
   await clearCache();
+});
+
+describe("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死）", () => {
+  it("字节流静默断流 ⇒ 60 秒后下载失败并放开锁；重试要能重新走真下载", async () => {
+    vi.useFakeTimers();
+    hangBig = true;
+    let settled = false;
+    let failure: unknown = null;
+    const attempt = downloadAndCache();
+    attempt.then(() => { settled = true; }, (e) => { settled = true; failure = e; });
+    for (let i = 0; i < 10 && !settled; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+    expect(settled, "断流的下载永不落定＝锁被挂死，重试拿到的还是同一只 promise").toBe(true);
+    await expect(attempt).rejects.toThrow(/秒没有收到数据/);
+    expect((failure as Error)?.message, "错误要说得出下一步怎么办").toContain("重新下载");
+
+    // 锁已放开：流恢复正常再试一次，要走真下载并成功（不再拿上一只挂死的 promise）
+    hangBig = false;
+    vi.useRealTimers();
+    await expect(downloadAndCache()).resolves.toBeUndefined();
+  });
+
+  it("慢但在动（每 10 秒来一块）⇒ 看门狗不许掐活链路", async () => {
+    vi.useFakeTimers();
+    dripFirst = true;
+    let settled = false;
+    let failure: unknown = null;
+    const attempt = downloadAndCache();
+    attempt.then(() => { settled = true; }, (e) => { settled = true; failure = e; });
+    let fed = 0;
+    for (let i = 0; i < 20 && !settled; i++) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      if (dripController && fed < 7) {
+        dripController.enqueue(new Uint8Array(1024));
+        fed++;
+        if (fed === 7) dripController.close(); // 7×1024=contentLength：喂满即收口
+      }
+    }
+    expect(settled, "喂着狗的下载没跑完（判据自己坏了）").toBe(true);
+    expect(failure, "活着的慢链路被 60 秒闲置闸掐死了").toBeNull();
+    vi.useRealTimers();
+  });
 });
 
 describe("TTS 缓存清单", () => {

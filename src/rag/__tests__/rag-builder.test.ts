@@ -256,4 +256,18 @@ describe("队列上限", () => {
     expect(rag.getQueueLength()).toBe(10);
     expect(rag.buildIndex("q10", ENG)).toMatchObject({ status: "busy" });
   });
+
+  it("指纹失效＋队满 ⇒ 回 busy 且旧 ready 行保留（不许先删后拒——R6G-01）", () => {
+    for (let i = 0; i < 11; i++) seed(`busy${i}`, 1);
+    for (let i = 0; i < 10; i++) rag.buildIndex(`busy${i}`, ENG);
+    expect(rag.getQueueLength()).toBe(10);
+    seed("victim", 1);
+    seedReady("victim", "old-fingerprint");
+    const r = rag.buildIndex("victim", ENG);
+    expect(r.status).toBe("busy");
+    // 拒单不许顺手毁掉还在服役的旧索引：busy 只说明"现在排不进"，
+    // 旧向量要一直撑到重建真正接单为止，否则这本书的查询当场 404。
+    expect(dbRow("victim")?.status).toBe("ready");
+    expect(dbRow("victim")?.source_fingerprint).toBe("old-fingerprint");
+  });
 });

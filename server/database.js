@@ -17,6 +17,12 @@ db.pragma("foreign_keys = ON");
 db.pragma("defensive = ON");
 export { db };
 
+// 内部键：active_device 仅服务端用于单设备在线判定——不随同步下发（gatherSyncData 的
+// 读取侧）、也不许从 push 写入（sync-handler mergeAndSave 的写入侧）。两边共用这一份，
+// 别再各写一套（第六轮 R6F-2：写入侧原先只挡 isSensitiveKey，手写载荷能改写在线判定）。
+const INTERNAL_SYNC_KEYS = new Set(["active_device", "active_device_at"]);
+export { INTERNAL_SYNC_KEYS };
+
 // ── Schema ──────────────────────────────────────────────────
 
 const SCHEMA_SQL = `
@@ -661,7 +667,6 @@ export function gatherSyncData(username, since = 0) {
   // Never return API key / cloud credential settings to clients (prefix match for user-specific keys)
   const SENSITIVE_PREFIXES = ["api-providers", "api-active-provider", "cloud-config", "cloud-auth", "cloud-pending"];
   // 内部键：不随同步下发给客户端（active_device 仅服务端用于单设备在线判定）
-  const INTERNAL_SYNC_KEYS = new Set(["active_device", "active_device_at"]);
   const settingRows = db.prepare("SELECT key, value FROM user_settings WHERE username = ?").all(username);
   const settings = {};
   for (const s of settingRows) {

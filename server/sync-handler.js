@@ -1,4 +1,5 @@
 import * as db from "./database.js";
+import { INTERNAL_SYNC_KEYS } from "./database.js";
 import crypto from "node:crypto";
 
 // Active connections: one clientId per username (primary device)
@@ -79,9 +80,17 @@ export function register(username, clientId, token) {
   // 无论是否已知设备，都踢掉其他 session（单设备在线策略）
   devices.add(clientId);
   // 限制已知设备数量：超出上限时淘汰最旧的设备（按注册顺序，Set 迭代序）
-  // 防止异常/恶意客户端用随机 clientId 无限注册导致内存膨胀
+  // 防止异常/恶意客户端用随机 clientId 无限注册导致内存膨胀。
+  // R6F-3：淘汰必须跳过当前 active_device——Set 对已存在元素 add 不改序，
+  // "最旧"的可能正是天天在用、且是 active 的那台；它被删出名单后下次心跳
+  // 直接 session_expired → 客户端自动重注册 → 反手把**另一台**顶成登出，
+  // 而用户手里明明只有一台设备在用。
   if (devices.size > MAX_KNOWN_DEVICES_PER_USER) {
-    const oldest = devices.values().next().value;
+    const activeNow = db.getSetting(username, "active_device");
+    let oldest = null;
+    for (const d of devices) {
+      if (d !== activeNow) { oldest = d; break; }
+    }
     if (oldest) devices.delete(oldest);
   }
   for (const [t, s] of sessions) {
@@ -333,7 +342,9 @@ export function mergeAndSave(username, changes, lastSyncTime = 0) {
     }
     if (changes.settings && Object.keys(changes.settings).length > 0) {
       for (const [key, value] of Object.entries(changes.settings)) {
-        if (value !== undefined && value !== null && !isSensitiveKey(key)) {
+        // 内部键与下发侧同一份清单（R6F-2）：active_device 只归 register/heartbeat 管，
+        // 从 push 进来的那一格一个字节都不落——落了就是把单设备在线判定改写成任意值。
+        if (value !== undefined && value !== null && !isSensitiveKey(key) && !INTERNAL_SYNC_KEYS.has(key)) {
           db.setSetting(username, key, value);
         }
       }
@@ -349,14 +360,19 @@ export function mergeAndSave(username, changes, lastSyncTime = 0) {
         }
       }
     }
-    // 修复根因4：同步 lastOpened（最后打开时间），仅更新该字段，不覆盖已有 chapterId/chapterIndex
+    // 修复根因4：同步 lastOpened（最后打开时间），仅更新该字段，不覆盖已有 chapterId/chapterIndex。
+    // R6F-4：进度行不存在时 UPDATE 是静默 no-op（changes=0、无日志）——另一台的书架
+    // "最近打开"静默陈旧，客户端只见同步成功。改成 upsert：只占行、不带章（chapter_id
+    // 落 NULL），已存在的行照旧只动 last_opened。
     if (changes.progress?.lastOpened && Object.keys(changes.progress.lastOpened).length > 0) {
       for (const [novelId, openedAt] of Object.entries(changes.progress.lastOpened)) {
         if (openedAt) {
           try {
             db.db.prepare(
-              `UPDATE reading_progress SET last_opened = ? WHERE username = ? AND novel_id = ?`
-            ).run(toNum(openedAt), username, novelId);
+              `INSERT INTO reading_progress (username, novel_id, chapter_id, chapter_index, last_opened, updated_at)
+               VALUES (?, ?, NULL, NULL, ?, 0)
+               ON CONFLICT(username, novel_id) DO UPDATE SET last_opened = excluded.last_opened`
+            ).run(username, novelId, toNum(openedAt));
           } catch (e) {
             console.error("[sync] skip bad lastOpened record:", novelId, e?.message ?? e);
           }

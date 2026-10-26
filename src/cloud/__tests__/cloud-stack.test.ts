@@ -272,6 +272,43 @@ describe("判据 S3｜下云整叠落：甲那一记要看得见、也要留得�
     expect((await localMap())?.data).toEqual(MAP_DATA_CLOUD);
   });
 
+  // R6A-1：SQL CAS 只钳列戳不钳 json 戳——钟快一年的设备推过图后，列上两戳一致
+  // （看着"可信"），叠里那把 2099 却顺着 `remoteMs = stack.updatedAt` 与
+  // `rec.updatedAt = stack.updatedAt` 两条缝进来：本机行被盖上 2099，此后这台
+  // 对这张图的每次编辑都会在下一轮拉取里被同一行反复盖回（realtime 即拉）。
+  it("R6A-1：json 戳跑到未来 24 小时外 ⇒ 比戳与落库都用钳后的有效时刻，不把 2099 写进本机行", async () => {
+    await seedNovel(HASH);
+    await seedLocal("maps", NOW - 3600_000, MAP_DATA);
+    fake.putData({
+      kind: "maps", key: HASH,
+      json: { v: 1, data: MAP_DATA_CLOUD, updatedAt: NOW + 365 * 24 * 3600_000 },
+      updated_at: new Date(NOW - 600_000).toISOString(),
+      arrived_at: new Date(NOW - 600_000).toISOString(),
+    } as never);
+    const s = await pullCloudStacks("maps", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s.replaced).toBe(1);
+    const row = await localMap();
+    expect(row?.data).toEqual(MAP_DATA_CLOUD);
+    expect(row?.updatedAt).toBe(NOW - 600_000);
+  });
+
+  it("R6A-1：中毒拉取之后本机的新编辑不再被同一行反复盖回", async () => {
+    await seedNovel(HASH);
+    await seedLocal("maps", NOW - 3600_000, MAP_DATA);
+    fake.putData({
+      kind: "maps", key: HASH,
+      json: { v: 1, data: MAP_DATA_CLOUD, updatedAt: NOW + 365 * 24 * 3600_000 },
+      updated_at: new Date(NOW - 600_000).toISOString(),
+      arrived_at: new Date(NOW - 600_000).toISOString(),
+    } as never);
+    await pullCloudStacks("maps", { cloudFetch: fake.fetchImpl, now: NOW });
+    // 用户在拉取之后编辑了这张图（比云上那一行新）
+    await seedLocal("maps", NOW, MAP_DATA);
+    const s2 = await pullCloudStacks("maps", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(s2.kept).toBe(1);
+    expect((await localMap())?.data).toEqual(MAP_DATA);
+  });
+
   it("指纹对不上任何一本 ⇒ 一格都不许动（不许把地图并到别本书上）", async () => {
     await seedNovel("hash-OTHER");
     seedCloud("maps", HASH, NOW - 1000);

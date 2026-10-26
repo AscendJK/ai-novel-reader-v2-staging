@@ -19,7 +19,7 @@ import { getUserDB } from "@/db/database";
 import { APIError } from "@/api/error-handler";
 import { getTokenBudget, requireUsableInput, resolveOutputReserve, estimateTokens } from "@/api/token-manager";
 import { sampleChapterTitles, askWithThinkingFallback } from "@/agents/utils";
-import { buildIndex, retrieveRelevantWithDetails } from "@/rag/index";
+import { buildIndex, retrieveRelevantWithDetails, checkAndDownloadIfReady } from "@/rag/index";
 import { invalidateQaContext, qaContextCache } from "@/rag/qa-context-cache";
 import { useRAGStore } from "@/stores/rag-store";
 import { syncClient } from "@/sync/sync-client";
@@ -168,9 +168,38 @@ export function useSummarizer() {
             await buildIndex(novel.id, novel.chapters, engine, undefined, { cacheOnly: true });
             ragLog(`索引从缓存加载成功 (${engine})`);
           } catch {
-            ragLog(`索引未缓存 (${engine}), 降级为 TF-IDF`);
-            engine = "tfidf";
-            degraded = true;
+            // R6C-2：本机没索引先问云端有没有这本书的向量（"件三"接进真实链路，
+            // 与 useSearch 同一接线）。云端有（engine "cloud"）就直接用它的检索文本；
+            // 也没有/失败才落 TF-IDF。
+            try {
+              const t0 = performance.now();
+              const fromCloud = await retrieveRelevantWithDetails(novel.id, query, undefined, engine, { signal });
+              if (fromCloud.engine === "cloud") {
+                ctx.usedEngine("cloud");
+                addDebugEntry({ query, duration: (performance.now() - t0) / 1000, results: fromCloud.results, engine: "cloud" });
+                ragLog(`云端检索: "${query}" → ${fromCloud.results.length}段 ${fromCloud.text.length}字`);
+                return fromCloud.text;
+              }
+            } catch {
+              if (signal.aborted) { ragLog("getRelevantText: 云端检索后被取消"); return ""; }
+              // 云端那一路也失败：问服务器有没有现成索引（R6C-3）
+            }
+            // R6C-3：最后问一次服务器有没有**已构建好**的索引；有就下载装填、不降级。
+            // 只下载、不触发构建——检索那一下不背分钟级的构建（那是面板「立即构建」的活）。
+            let recovered = false;
+            try {
+              const downloaded = await checkAndDownloadIfReady(novel.id, engine);
+              if (downloaded) {
+                await buildIndex(novel.id, novel.chapters, engine, undefined, { cacheOnly: true });
+                recovered = true;
+                ragLog(`服务器索引下载完成 (${engine})`);
+              }
+            } catch { /* 下载或装填失败：照旧降级 */ }
+            if (!recovered) {
+              ragLog(`索引未缓存 (${engine}), 降级为 TF-IDF`);
+              engine = "tfidf";
+              degraded = true;
+            }
           }
         }
 
@@ -233,13 +262,18 @@ export function useSummarizer() {
   // novelId 由调用方显式传入（任务启动时锚定的 id），不读 currentNovel：
   // 任务运行中用户可能切换小说，读 store 会把旧书生成的总结写进新书的 novelId 下
   const saveChapterSummary = useCallback(
-    async (novelId: string, chapterId: string, result: { success: boolean; data?: unknown; error?: string; tokensUsed?: number; metadata?: AnalysisMetadata }) => {
-      if (!result.success || !result.data) return;
+    async (novelId: string, chapterId: string, result: { success: boolean; data?: unknown; error?: string; tokensUsed?: number; metadata?: AnalysisMetadata }): Promise<number> => {
+      if (!result.success || !result.data) return 0;
       const data = result.data as { summaries: { chapterTitle: string; content: string; tokens: number }[] };
       // agent 算出来的两个降级标记必须跟着落库：卡片上那行"本分析使用了精简模式"以前对
       // 章节总结是死代码，就是因为这里整个丢掉了 metadata（全书总结反而一直在传）。
       const { usedFallback, truncated } = result.metadata ?? {};
+      let savedCount = 0;
       for (const s of data.summaries) {
+        // R6B-3：agent 的失败占位（「总结生成失败: …」）不许当正文落库/上云——它只活在
+        // 任务回执里。多章形状下一章失败整包 success:true，没有这道闸占位就会被存成
+        // 该章的"总结"，卡片上挂一句错误文案当分析。返回值＝真正落库的条数。
+        if (s.content.startsWith("总结生成失败:")) continue;
         // Reuse existing ID for same (novelId, chapterId, type) — server upserts by ID, can't signal deletes
         const existing = await getUserDB().summaries.where({ novelId, chapterId, type: "chapter" }).first();
         const summary: SummaryItem = {
@@ -251,7 +285,9 @@ export function useSummarizer() {
         await saveSummary(summary);
         addSummary(summary);
         void scheduleCellPushGated(novelId, "summaries");
+        savedCount++;
       }
+      return savedCount;
     },
     [addSummary]
   );
@@ -315,7 +351,7 @@ export function useSummarizer() {
       agent: summarizerAgent,
       makeContext: (ctx) => ({ novelId, chapterIds: [chapterId], signal: ctx.signal, onStatus: ctx.status }),
       errorMessage: "总结生成失败",
-      onSuccess: (result) => saveChapterSummary(novelId, chapterId, result),
+      onSuccess: async (result) => { await saveChapterSummary(novelId, chapterId, result); },
     });
   }, [novelId, checkProvider, runAgent, saveChapterSummary]);
 
@@ -327,7 +363,7 @@ export function useSummarizer() {
       agent: summarizerAgent,
       makeContext: (ctx) => ({ novelId, chapterIds: [chapterId], signal: ctx.signal, onStatus: ctx.status }),
       errorMessage: "重新生成失败",
-      onSuccess: (result) => saveChapterSummary(novelId, chapterId, result),
+      onSuccess: async (result) => { await saveChapterSummary(novelId, chapterId, result); },
     });
   }, [novelId, checkProvider, runAgent, saveChapterSummary]);
 
@@ -343,11 +379,12 @@ export function useSummarizer() {
       const { signal, status, progress: report } = ctx;
       const chapters = novel.chapters;
 
-      // 获取已有的章节总结
+      // 获取已有的章节总结。墓碑行（DataMgr 软删留下的 deleted 戳）不算「已有」——
+      // 不滤掉的话，用户删光总结后点批量，永远回"所有章节已有总结"（R6B-1）。
       const existingSummaries = await getUserDB().summaries
         .where({ novelId: novel.id, type: "chapter" })
         .toArray();
-      const existingChapterIds = new Set(existingSummaries.map((s) => s.chapterId));
+      const existingChapterIds = new Set(existingSummaries.filter((s) => !s.deleted).map((s) => s.chapterId));
 
       const chaptersToSummarize = skipExisting
         ? chapters.filter((ch) => !existingChapterIds.has(ch.id))
@@ -379,7 +416,10 @@ export function useSummarizer() {
           if (!ownerStillHere(owner)) break;
           if (result.success) {
             status("正在保存结果...");
-            await saveChapterSummary(novel.id, chaptersToSummarize[i].id, result);
+            // R6B-3：整包 success:true 但条条是失败占位 ⇒ 一条都没落＝这一章按失败计，
+            // 回执的「N 章失败」才说得出口；正常落库的照旧不算失败。
+            const saved = await saveChapterSummary(novel.id, chaptersToSummarize[i].id, result);
+            if (saved === 0) failedCount++;
           } else {
             failedCount++;
           }

@@ -281,9 +281,13 @@ describe("SummaryPanel：indexReady 的四条出口", () => {
     expect(String((m.net.apiFetch as Fn).mock.calls[0][0])).toContain(`/api/rag/A/status?engine=${encodeURIComponent(BGE)}`);
   });
 
-  it("服务器回 building → 横幅出现并把回退说全（false 不是 null）", async () => {
+  it("服务器回 building → 横幅出现并把回退说全（false 不是 null；本地也没索引）", async () => {
     m.novel.current = book("A");
     m.rag.engine = BGE;
+    // 前提是"本地没有可用索引"：cacheOnly 得显式失败（R6C-1 之后本地命中会独立翻真）
+    m.rag2.buildIndex = vi.fn(async () => {
+      throw new Error("索引未缓存，需要先构建");
+    });
     m.net.apiFetch = vi.fn(async () => ({ json: async () => ({ status: "building" }) }));
     setup({ defaultTab: "search" });
     await flush();
@@ -291,9 +295,25 @@ describe("SummaryPanel：indexReady 的四条出口", () => {
     expect(screen.getByText("该引擎索引未构建，当前使用 TF-IDF 回退检索")).toBeInTheDocument();
   });
 
-  it("状态请求抛错 → null：服务器只是没答，喊『未构建』是假话", async () => {
+  it("R6C-1：本地索引在（cacheOnly 命中）⇒ 服务器回 401/none 也不许把搜索框拦成『索引未构建』", async () => {
     m.novel.current = book("A");
     m.rag.engine = BGE;
+    // 本地索引可用（默认桩 cacheOnly 成功）；服务器那一发回的是"要登录"的 JSON——没有 status 字段。
+    // 旧形状：indexReady 只由服务端派生 ⇒ 401 也落 false ⇒ 本地明明能用却被假话钉死。
+    m.net.apiFetch = vi.fn(async () => ({ json: async () => ({ error: "需要登录" }) }));
+    setup({ defaultTab: "search" });
+    await flush();
+    await waitFor(() => expect(lastOf("search").indexReady).toBe(true));
+    expect(screen.queryByText("嵌入引擎索引未构建，无法使用语义搜索")).toBeNull();
+    expect(screen.queryByText(/该引擎索引未构建/)).toBeNull();
+  });
+
+  it("状态请求抛错 → null：服务器只是没答，喊『未构建』是假话（本地也没索引时）", async () => {
+    m.novel.current = book("A");
+    m.rag.engine = BGE;
+    m.rag2.buildIndex = vi.fn(async () => {
+      throw new Error("索引未缓存，需要先构建");
+    });
     m.net.apiFetch = vi.fn(async () => {
       throw new Error("网络不在");
     });
@@ -450,6 +470,10 @@ describe("SummaryPanel：横幅上那枚「立即构建」（面板这条路）"
   async function openWithBanner(props: Props = { defaultTab: "search" }) {
     m.novel.current = book("A");
     m.rag.engine = BGE;
+    // 前提是"本地没有可用索引"：cacheOnly 显式失败（R6C-1 之后本地命中会独立翻真）
+    m.rag2.buildIndex = vi.fn(async () => {
+      throw new Error("索引未缓存，需要先构建");
+    });
     m.net.apiFetch = vi.fn(async () => ({ json: async () => ({ status: "none" }) }));
     setup(props);
     await flush();
@@ -591,6 +615,10 @@ describe("SummaryPanel：任务态、错误横幅与台账收尾", () => {
   it("从嵌入引擎换到关键词引擎：上一条留下的『未构建』横幅要先走，不等 rAF 把状态归 null", async () => {
     m.novel.current = book("A");
     m.rag.engine = BGE;
+    // 前提是"横幅在挂"＝本地没索引＋服务器 building（R6C-1 之后本地命中会独立翻真）
+    m.rag2.buildIndex = vi.fn(async () => {
+      throw new Error("索引未缓存，需要先构建");
+    });
     m.net.apiFetch = vi.fn(async () => ({ json: async () => ({ status: "building" }) }));
     setup({ defaultTab: "search" });
     await flush();

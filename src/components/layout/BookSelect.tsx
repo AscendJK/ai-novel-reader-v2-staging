@@ -93,6 +93,9 @@ interface ServerNovel {
   createdAt: number;
   updatedAt: number;
   joined?: boolean;
+  // 服务器列表白名单本来就下发（database.js listNovels）；join 落库必须带上，
+  // 否则这本书的五格在云腿全部按 no_hash 静默跳过（R6A-2）。
+  contentHash?: string;
 }
 
 export function BookSelect() {
@@ -456,15 +459,20 @@ export function BookSelect() {
         totalChars: n.totalChars, chapterCount: n.chapterCount,
         createdAt: n.createdAt, updatedAt: n.updatedAt,
         joined: n.joined,
+        contentHash: (n as { contentHash?: string }).contentHash ?? undefined,
       })));
       setServerScanned(true);
-    } catch { /* server unreachable */ }
+    } catch (e) {
+      // R6E-1：用户点了「扫描书库」，连不上要有看得见的红字——无声返回等于"点了没反应"
+      setError(`没能读到服务器书库：${e instanceof Error ? e.message : "连接失败"}（检查后端是否在跑、地址是否正确）`);
+    }
     finally { setScanning(false); }
   }, []);
 
   // Join a server novel (download chapters + register on server)
   const handleJoinNovel = useCallback(async (novel: ServerNovel) => {
     setJoiningId(novel.id);
+    setError(null);
     try {
       const chResp = await apiFetch(`/api/novels/${novel.id}/chapters`);
       if (!chResp.ok) throw new Error(`获取章节失败 (${chResp.status})`);
@@ -476,6 +484,8 @@ export function BookSelect() {
           fileName: novel.fileName, fileFormat: novel.fileFormat,
           totalChars: novel.totalChars,
           createdAt: novel.createdAt, updatedAt: Date.now(),
+          // 指纹跟着进来（R6A-2）：旧服务器不给这一格时保持缺省，不写 null 毒行
+          ...(novel.contentHash ? { contentHash: novel.contentHash } : {}),
         });
         for (const ch of chapters) {
           // A5：目录行与正文两张表，必须同一个事务里一起写（少一边＝点开是空章）
@@ -493,7 +503,11 @@ export function BookSelect() {
       }).catch((e) => console.warn("[BookSelect] join novel failed:", e));
       setSavedNovels((prev) => [{ ...novel, chapterCount: chapters.length }, ...prev]);
       setServerNovels((prev) => prev.map((n) => n.id === novel.id ? { ...n, joined: true } : n));
-    } catch (e) { console.error("join failed:", e); }
+    } catch (e) {
+      // R6E-1：失败必须看得见——半截 join 把按钮弹回去，屏上还得有一句红字，
+      // 否则用户只知道"点了没反应"（同 handleBuild 的"看得见的失败"口径）。
+      setError(`《${novel.title}》没能加入书架：${e instanceof Error ? e.message : "未知错误"}（书还在服务器书库里，可以再试一次）`);
+    }
     finally { setJoiningId(null); }
   }, [addNovel]);
 
@@ -881,6 +895,11 @@ export function BookSelect() {
   const handleOpenNovel = useCallback(async (novelId: string, chapterIndex?: number) => {
     const full = await loadNovel(novelId, chapterIndex);
     if (full) setCurrentNovel(full);
+    else {
+      // R6E-1：开书失败要有看得见的红字（库被并发关闭/配额写满时 loadNovel 回 null）
+      const title = useNovelStore.getState().novels.find((n) => n.id === novelId)?.title ?? "这本书";
+      setError(`《${title}》这本书打不开：正文读取失败（存储可能被占满，或正被另一个标签页占用），请重试一次`);
+    }
   }, [setCurrentNovel]);
 
   const handleDelete = useCallback(async (e: React.MouseEvent, novelId: string, title: string) => {

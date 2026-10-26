@@ -463,6 +463,43 @@ describe("BookSelect：删除与 join 那两步", () => {
     // 对的（它本来就在服务器上），所以判据要落在"书架仍是空的"那一面。
     expect(screen.getByText("书架上还没有书，上传第一本小说吧")).toBeInTheDocument();
     expect(useNovelStore.getState().novels).toEqual([]);
+    // R6E-1：失败必须看得见——按钮弹回去了，屏上还得有一句红字，
+    // 否则用户只知道"点了没反应"（同 handleBuild 的"看得见的失败"口径）。
+    expect(screen.getByText(/没能加入书架/)).toBeInTheDocument();
+  });
+
+  it("R6E-1：扫描书库连不上服务器 ⇒ 有看得见的红字，不是无声返回", async () => {
+    render(<BookSelect />);
+    await screen.findByRole("button", { name: "从文件夹导入" });
+    vi.mocked(apiFetch).mockImplementation(async (url) => {
+      if (String(url).includes("/api/novels?")) throw new Error("服务器不在");
+      return { ok: true, status: 200, json: async () => [] } as unknown as Response;
+    });
+    fireEvent.click(screen.getByRole("button", { name: "扫描书库" }));
+    await waitFor(() => expect(screen.getByText(/没能读到服务器书库/)).toBeInTheDocument());
+  });
+
+  it("R6E-1：点书卡开书失败（loadNovel 返回 null）⇒ 有看得见的红字，不开书也不静默", async () => {
+    vi.mocked(apiFetch).mockImplementation(async () => ({ ok: true, status: 200, json: async () => [] } as unknown as Response));
+    // 书架列表来自 loadAllNovelMeta（且要登录着）：给它一本真会渲染出来的书
+    localStorage.setItem("sync-username", "shelf-user");
+    vi.mocked(loadAllNovelMeta).mockResolvedValue([{
+      id: "bk-1", title: "打不开的书", author: "谁", fileName: "a.txt", fileFormat: "txt",
+      totalChars: 1, chapterCount: 0, createdAt: 1, updatedAt: 1,
+    } as never]);
+    useNovelStore.setState({
+      currentNovel: null,
+      novels: [{
+        id: "bk-1", title: "打不开的书", author: "谁", fileName: "a.txt", fileFormat: "txt",
+        totalChars: 1, chapterCount: 0, chapters: [], createdAt: 1, updatedAt: 1,
+      } as never],
+      readingPositions: {},
+    });
+    render(<BookSelect />);
+    await screen.findByText("《打不开的书》");
+    fireEvent.click(screen.getByText("《打不开的书》"));
+    await waitFor(() => expect(screen.getByText(/这本书打不开/)).toBeInTheDocument());
+    expect(useNovelStore.getState().currentNovel, "失败时不许把半截书塞进阅读器").toBeNull();
   });
 
   it("加入书架成功 ⇒ 书与章节落库、发 join、上屏", async () => {
@@ -478,6 +515,8 @@ describe("BookSelect：删除与 join 那两步", () => {
           json: async () => [{
             id: "srv-1", title: "云端旧事", fileName: "s.txt", fileFormat: "txt",
             totalChars: 10, chapterCount: 2, createdAt: 1, updatedAt: 1, joined: false,
+            // 服务器列表本来就下发指纹（database.js 列表白名单里有它）——join 腿必须把它带上
+            contentHash: "a".repeat(64),
           }],
         } as unknown as Response;
       }
@@ -492,7 +531,11 @@ describe("BookSelect：删除与 join 那两步", () => {
     fireEvent.click(screen.getByRole("button", { name: "加入书架" }));
 
     await waitFor(() => expect(dbSpies.chapterPut).toHaveBeenCalledTimes(2));
-    expect(dbSpies.novelPut).toHaveBeenCalledWith(expect.objectContaining({ id: "srv-1", title: "云端旧事" }));
+    // R6A-2：join 腿落库必须带 contentHash——少了它，这本书的五格（进度/笔记/摘要/地图/图谱）
+    // 在云腿全部按 no_hash 静默跳过、拉取全进 orphan，界面上一个字都不说。
+    expect(dbSpies.novelPut).toHaveBeenCalledWith(expect.objectContaining({
+      id: "srv-1", title: "云端旧事", contentHash: "a".repeat(64),
+    }));
     // A5：目录行与正文两张表——正文必须落到 `chapterBodies`，且**不许**再塞回目录行。
     // 只查"bodyPut 被打了两次"没有牙：把正文顺手写回目录行的修法一样能过，而那正是这一版要根除的形状。
     await waitFor(() => expect(dbSpies.bodyPut).toHaveBeenCalledTimes(2));

@@ -158,8 +158,11 @@ async function postToken(
 
   const text = await res.text().catch(() => "");
   if (!res.ok) {
-    // 401 在登录这一发上是"地址或 key 不对"，不是"你没登录"（本来就在登）
-    const kind: CloudErrorKind = res.status === 400 && /invalid_login|invalid_credentials|email|password/i.test(text)
+    // 401 在登录这一发上是"地址或 key 不对"，不是"你没登录"（本来就在登）。
+    // invalid_grant／refresh token 是**续期那一发**上"这把令牌确定死了"的原话
+    // （云厂商 400 `invalid_grant`，R6A-3：它与 401 的 key 不对必须分开——
+    // 前者清会话，后者是一时配置错、清了等于把用户登出）。
+    const kind: CloudErrorKind = res.status === 400 && /invalid_login|invalid_credentials|email|password|invalid_grant|refresh[_\s-]?token/i.test(text)
       ? "bad_credentials"
       : classifyCloudResponse(res.status, text, false) === "not_signed_in"
         ? "key_bad"
@@ -231,15 +234,20 @@ export async function getLiveSession(cfg: CloudConfig, deps: { cloudFetch?: Clou
   const run = (async (): Promise<LiveSessionResult> => {
     const refreshed = await refreshCloudSession(cfg, stored.refreshToken, deps);
     if (!refreshed.ok) {
-      // 续不上之后的事实就是"这台机器没登录"：细因由日志带，界面上说的是这一句（不自旋、不重试第二发）。
-      // 但**只有库里还是我们刚试的那一份才清**：并发的另一发（或另一个标签页）可能已经续好并存了新的，
-      // 无条件清会把那份好会话删掉（R2-8）。库里已经是别人续的那份 ⇒ 这不是"没登录"，重读即可。
+      // 但**只有库里还是我们刚试的那一份才往下走**：并发的另一发（或另一个标签页）可能已经
+      // 续好并存了新的，无条件清会把那份好会话删掉（R2-8）。库里已经是别人续的那份 ⇒ 这不是"没登录"，重读即可。
       const current = await loadCloudSession(user);
       if (current && current.refreshToken !== stored.refreshToken) {
         return { ok: true, session: current, refreshed: false };
       }
-      await clearCloudSession(user);
-      return { ok: false, kind: "not_signed_in" };
+      // R6A-3：只有"凭证被对面明确拒了"（400 那一族：revoked／密码类）才清会话——
+      // offline／server／key_bad 这些一时性或配置级的红清盘，等于把一次断网变成
+      // 静默登出云端（每小时一次的续期窗总有一天撞上）。会话留在盘上，下一次云操作自然再试。
+      if (refreshed.kind === "bad_credentials" || refreshed.kind === "not_signed_in") {
+        await clearCloudSession(user);
+        return { ok: false, kind: "not_signed_in" };
+      }
+      return { ok: false, kind: refreshed.kind };
     }
     await saveCloudSession(refreshed.session, user);
     return { ok: true, session: refreshed.session, refreshed: true };
