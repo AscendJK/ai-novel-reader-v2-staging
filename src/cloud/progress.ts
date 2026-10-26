@@ -35,7 +35,8 @@ import {
 } from "./client";
 import { getLiveSession, loadCloudConfig } from "./auth";
 import { progressSentSig } from "./progress-sig";
-import { clearUnsent, noteUnsent } from "./unsent";
+import { userKey } from "@/lib/user-utils";
+import { clearAt, noteAt, UNSENT_KEY } from "./unsent";
 
 /** ㉛ 那句"差得离谱"落成的一个数：两把戳差过一天＝那把设备钟不可信 */
 export const CLOUD_CLOCK_ABSURD_MS = 24 * 60 * 60 * 1000;
@@ -82,6 +83,10 @@ export interface ProgressDeps {
   cloudFetch?: CloudFetch;
   /** 测试里要的是可控的时刻；产品代码不传，走 `Date.now()` */
   now?: number;
+  /** 补推账落在哪一把键上（完整 storage key，含用户后缀）。flushUnsent 传入自己
+   * 开头算好的那把——推手在飞期间换了身份也不许把账记到新那位名下（B1 根治）。
+   * 不传＝按当下身份算（历史行为，向后兼容）。 */
+  ledgerKey?: string;
 }
 
 const isoOf = (ms: number) => new Date(ms).toISOString();
@@ -134,6 +139,8 @@ export function progressJsonOf(pos: ReadPosition): CloudProgressJson {
  * 红一律回 `failed` 并带着云端那一格——界面上不弹"传成功了"那种空话。
  */
 export async function pushNovelProgress(novelId: string, deps: ProgressDeps = {}): Promise<ProgressPushOutcome> {
+  // 账落在哪一把键上：补发把开头算好的键穿进来；平时按当下身份算（新旧写法逐字节等价）
+  const ledger = deps.ledgerKey ?? userKey(UNSENT_KEY);
   const target = await readLocalTarget(novelId);
   if ("why" in target) return { status: "skipped", why: target.why };
   const deviceMs = target.pos.updatedAt ?? deps.now ?? Date.now();
@@ -141,7 +148,7 @@ export async function pushNovelProgress(novelId: string, deps: ProgressDeps = {}
   const sig = sentSig(target.key, json, deviceMs);
   // `unchanged` 也算"云上已经是这一格"（`lastSent` 只在成功那一发或取回之后才写）⇒ 账要销掉
   if (lastSent.get(target.key) === sig) {
-    clearUnsent(CLOUD_PROGRESS_KIND, target.key);
+    clearAt(ledger, CLOUD_PROGRESS_KIND, target.key);
     return { status: "unchanged", key: target.key };
   }
 
@@ -149,7 +156,7 @@ export async function pushNovelProgress(novelId: string, deps: ProgressDeps = {}
   if (!gate.ok) {
     if (gate.why === "signed_out") {
       // 云端只是"这会儿没登录"，不是"没有云"：这一格必须留账，登录后补
-      noteUnsent(CLOUD_PROGRESS_KIND, target.key, "signed_out");
+      noteAt(ledger, CLOUD_PROGRESS_KIND, target.key, "signed_out");
       return { status: "failed", reason: "not_signed_in" };
     }
     return { status: "skipped", why: "off" };
@@ -166,11 +173,11 @@ export async function pushNovelProgress(novelId: string, deps: ProgressDeps = {}
     }, { cloudFetch: deps.cloudFetch });
     // 无论赢没赢，这一份本机内容都不该反复重发：赢=云上已是它；输=云上有更新的，等下一次真实变更再试。
     lastSent.set(target.key, sig);
-    clearUnsent(CLOUD_PROGRESS_KIND, target.key);
+    clearAt(ledger, CLOUD_PROGRESS_KIND, target.key);
     return res.won ? { status: "pushed", key: target.key } : { status: "stale", key: target.key };
   } catch (e) {
     // E4：这一格没上去要挂账，不然掉线期间改的那一次永远上不去、界面上一个字都不说
-    noteUnsent(CLOUD_PROGRESS_KIND, target.key, e instanceof CloudError ? e.kind : "server");
+    noteAt(ledger, CLOUD_PROGRESS_KIND, target.key, e instanceof CloudError ? e.kind : "server");
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
 }

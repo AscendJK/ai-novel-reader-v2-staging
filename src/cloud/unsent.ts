@@ -101,17 +101,24 @@ function write(entries: UnsentEntry[]): void {
 /** 推失败记一笔。同一格重复失败只留一条（这本这一类就一格，重复记等于把账撑大） */
 export function noteUnsent(kind: UnsentKind, key: string, reason?: CloudErrorKind | "signed_out"): void {
   if (!key) return;
-  const entries = read();
+  noteAt(userKey(UNSENT_KEY), kind, key, reason);
+}
+
+/** 按**指定**键记一笔（B1 另半：flushUnsent 把开头算好的键穿透给三只推手——在飞期间换了身份，
+ * 推手也不许把失败账记到新进来那位名下）。落格形状与 `noteUnsent` 同：同格只更新 reason。 */
+export function noteAt(storageKey: string, kind: UnsentKind, key: string, reason?: CloudErrorKind | "signed_out"): void {
+  if (!key) return;
+  const entries = entriesAt(storageKey);
   const at = entries.findIndex((e) => e.kind === kind && e.key === key);
   if (at >= 0) {
     if (reason && entries[at].reason !== reason) {
       entries[at] = { ...entries[at], reason };
-      write(entries);
+      writeAt(storageKey, entries);
     }
     return;
   }
   entries.push({ kind, key, ...(reason ? { reason } : {}) });
-  write(entries);
+  writeAt(storageKey, entries);
 }
 
 /** 推成功／本机那一格已经不适用 ⇒ 销账。不带参数＝全清（换身份、清缓存那一趟） */
@@ -123,9 +130,9 @@ export function clearUnsent(kind?: UnsentKind, key?: string): void {
   clearAt(userKey(UNSENT_KEY), kind, key);
 }
 
-/** 按**指定**键销一格（flushUnsent 用它把销账钉在开头那一把键上——在飞期间换了身份， */
+/** 按**指定**键销一格（flushUnsent 与三只推手用它把销账钉在开头那一把键上——在飞期间换了身份， */
 /** 现算 userKey 会销到新那位那格去）。 */
-function clearAt(storageKey: string, kind: UnsentKind, key: string): void {
+export function clearAt(storageKey: string, kind: UnsentKind, key: string): void {
   const entries = entriesAt(storageKey);
   const kept = entries.filter((e) => !(e.kind === kind && e.key === key));
   if (kept.length !== entries.length) writeAt(storageKey, kept);
@@ -140,6 +147,10 @@ export interface UnsentDeps {
   cloudFetch?: CloudFetch;
   /** 测试里要的是可控的时刻；产品代码不传，走 `Date.now()` */
   now?: number;
+  /** 补推账落在哪一把键上（完整 storage key，含用户后缀）。flushUnsent 传入自己
+   * 开头算好的那把——推手在飞期间换了身份也不许把账记到新那位名下（B1 根治）。
+   * 不传＝按当下身份算（历史行为，向后兼容）。 */
+  ledgerKey?: string;
 }
 
 export interface FlushUnsentOutcome {
@@ -211,7 +222,8 @@ export async function flushUnsent(deps: UnsentDeps = {}): Promise<FlushUnsentOut
     }
     let how: Verdict;
     try {
-      how = await pushOne(novelId, entry.kind, deps);
+      // ledgerKey 穿透：推手自己挂账/销账也要落在开头那一把键上（B1 另半）
+      how = await pushOne(novelId, entry.kind, { ...deps, ledgerKey });
     } catch {
       // 推那一发自己抛了（不该发生，`push*` 都回 `failed`）：按"还没上去"留着，下趟再试
       how = "deferred";

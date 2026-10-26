@@ -44,7 +44,8 @@ import {
 import { getLiveSession, loadCloudConfig } from "./auth";
 import { markCellSynced } from "./marks";
 import { effectiveProgressTime } from "./progress";
-import { clearUnsent, noteUnsent } from "./unsent";
+import { userKey } from "@/lib/user-utils";
+import { clearAt, noteAt, UNSENT_KEY } from "./unsent";
 
 /**
  * 这一层管的两类（地图／图谱是三期那一层，形状不同：那一叠只有一个对象，不是数组）。
@@ -129,6 +130,10 @@ export interface CellDeps {
   cloudFetch?: CloudFetch;
   /** 测试里要的是可控的时刻；产品代码不传，走 `Date.now()` */
   now?: number;
+  /** 补推账落在哪一把键上（完整 storage key，含用户后缀）。flushUnsent 传入自己
+   * 开头算好的那把——推手在飞期间换了身份也不许把账记到新那位名下（B1 根治）。
+   * 不传＝按当下身份算（历史行为，向后兼容）。 */
+  ledgerKey?: string;
 }
 
 const isoOf = (ms: number) => new Date(ms).toISOString();
@@ -243,6 +248,8 @@ async function readStack(novelId: string, kind: CloudCellKind): Promise<Record<s
  * 行上那把设备戳取**叠里最新的一条**，不取"现在"（文件头第 3 条）。
  */
 export async function pushNovelCell(novelId: string, kind: CloudCellKind, deps: CellDeps = {}): Promise<CellPushOutcome> {
+  // 账落在哪一把键上：补发把开头算好的键穿进来；平时按当下身份算（新旧写法逐字节等价）
+  const ledger = deps.ledgerKey ?? userKey(UNSENT_KEY);
   const record = await getUserDB().novels.get(novelId);
   const key = record?.contentHash;
   if (!key) return { status: "skipped", why: "no_hash" };
@@ -252,7 +259,7 @@ export async function pushNovelCell(novelId: string, kind: CloudCellKind, deps: 
     rows = await readStack(novelId, kind);
   } catch (e) {
     // 这一叠没送出去（读本机那一步就断了）⇒ 同"写被拒"一样要挂账（E4）
-    noteUnsent(kind, key, e instanceof CloudError ? e.kind : "server");
+    noteAt(ledger, kind, key, e instanceof CloudError ? e.kind : "server");
     return { status: "failed", reason: e instanceof CloudError ? e.kind : "server" };
   }
   // 空叠不占云上那一格：这一本在这一类上压根没写过东西（有墓碑就不算空，见文件头第 2 条）
@@ -264,14 +271,14 @@ export async function pushNovelCell(novelId: string, kind: CloudCellKind, deps: 
   // 本机这一叠没变就不发第二发。`lastSent` 记的是**本机这一叠**（不是服务端合并后的整叠）：
   // 云上额外条目由 §5b 的服务端合并负责，不需要本机为了“记住对面”而多发一发。
   if (lastSent.get(`${kind}|${key}`) === localSig) {
-    clearUnsent(kind, key);
+    clearAt(ledger, kind, key);
     return { status: "unchanged", key, count: localItems.length };
   }
 
   const gate = await openGate(deps);
   if (!gate.ok) {
     if (gate.why === "signed_out") {
-      noteUnsent(kind, key, "signed_out");
+      noteAt(ledger, kind, key, "signed_out");
       return { status: "failed", reason: "not_signed_in" };
     }
     return { status: "skipped", why: "off" };
@@ -293,20 +300,20 @@ export async function pushNovelCell(novelId: string, kind: CloudCellKind, deps: 
     );
     const parsed = cellJsonOf(merged);
     if (!parsed) {
-      noteUnsent(kind, key, "server");
+      noteAt(ledger, kind, key, "server");
       return { status: "failed", reason: "server" };
     }
     items = parsed.items;
   } catch (e) {
     // E4：这一叠没上去要挂账；`rpc_missing` 也走这里，账上带原因，界面才能说“先升级云端”而不是“等网络”
     const reason = e instanceof CloudError ? e.kind : "server";
-    noteUnsent(kind, key, reason);
+    noteAt(ledger, kind, key, reason);
     return { status: "failed", reason };
   }
 
   const deviceMs = items.reduce((m, i) => Math.max(m, i.updatedAt), 0) || localDeviceMs;
   lastSent.set(`${kind}|${key}`, localSig);
-  clearUnsent(kind, key);
+  clearAt(ledger, kind, key);
   // 水位往前推一格：这一刻起，云端那一格里已经有了这一叠（含墓碑），GC 才可以物理抹掉更老的墓碑
   markCellSynced(kind, novelId, deviceMs);
   return { status: "pushed", key, count: items.length };
