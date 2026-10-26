@@ -114,6 +114,50 @@ try {
   check("迁移前的旧 ready 行（指纹 NULL）判定为需重建", ["queued","building","busy"].includes(val(legacy, "STATUS")),
     `buildIndex=${val(legacy, "STATUS")}`);
 
+  // ── 第七轮 P1#7：读通道（getProgress/getStatuses/getAllStatuses/getIndexData）也必须过指纹闸 ──
+  // R-09 只把闸装在了 POST /build 上；四个读通道对 ready 行照发——重导换编码后本机
+  // clearCache 清了，客户端书架自动下载腿（BookSelect:383）与检索/QA 回退链
+  // （build-index.ts checkAndDownloadIfReady）却照 status.ready 把旧解析的向量静默
+  // 装回，检索从此跑在旧解析上，无任何报错。读通道对指纹不符的 ready 行一律拒伺。
+  const staleRead = runChild(`${seed}
+    markReady(384);
+    sqlite.prepare("UPDATE chapters SET content = ? WHERE id = 'n1-ch1'").run("乙".repeat(300));
+    console.log("PROGRESS=" + JSON.stringify(builder.getProgress("n1", ENGINE)));
+    console.log("STATUS1=" + JSON.stringify(builder.getStatuses(["n1"], ENGINE)["n1"]));
+    console.log("STATUSALL=" + JSON.stringify(builder.getAllStatuses(["n1"])["n1"][ENGINE]));
+    console.log("INDEX=" + (builder.getIndexData("n1", ENGINE) ? "served" : "refused"));
+  `);
+  const readNotReady = (s) => { try { return JSON.parse(s ?? "{}").status !== "ready"; } catch { return false; } };
+  check("读通道拒伺过期 ready 行：getProgress", readNotReady(val(staleRead, "PROGRESS")), val(staleRead, "PROGRESS"));
+  check("读通道拒伺过期 ready 行：getStatuses", readNotReady(val(staleRead, "STATUS1")), val(staleRead, "STATUS1"));
+  check("读通道拒伺过期 ready 行：getAllStatuses", readNotReady(val(staleRead, "STATUSALL")), val(staleRead, "STATUSALL"));
+  check("过期向量不再下发（getIndexData 拒伺）", val(staleRead, "INDEX") === "refused", val(staleRead, "INDEX"));
+
+  // 对照臂：指纹一致时四个读通道照旧伺服 ready
+  const freshRead = runChild(`${seed}
+    markReady(384);
+    console.log("PROGRESS=" + JSON.stringify(builder.getProgress("n1", ENGINE)));
+    console.log("STATUS1=" + JSON.stringify(builder.getStatuses(["n1"], ENGINE)["n1"]));
+    console.log("STATUSALL=" + JSON.stringify(builder.getAllStatuses(["n1"])["n1"][ENGINE]));
+    console.log("INDEX=" + (builder.getIndexData("n1", ENGINE) ? "served" : "refused"));
+  `);
+  const readReady = (s) => { try { return JSON.parse(s ?? "{}").status === "ready"; } catch { return false; } };
+  check("对照臂：指纹一致时 getProgress 照旧伺服 ready", readReady(val(freshRead, "PROGRESS")), val(freshRead, "PROGRESS"));
+  check("对照臂：指纹一致时 getStatuses 照旧伺服 ready", readReady(val(freshRead, "STATUS1")), val(freshRead, "STATUS1"));
+  check("对照臂：指纹一致时 getAllStatuses 照旧伺服 ready", readReady(val(freshRead, "STATUSALL")), val(freshRead, "STATUSALL"));
+  check("对照臂：指纹一致时 getIndexData 照旧下发", val(freshRead, "INDEX") === "served", val(freshRead, "INDEX"));
+
+  // 老库无指纹列的旧行：读通道与 buildIndex 同口径拒伺（用户重建一次即愈）
+  const legacyRead = runChild(`${seed}
+    sqlite.prepare(\`INSERT OR REPLACE INTO rag_indices
+      (novel_id, engine, status, chunks_json, chunk_count, dim, vectors_blob, build_time)
+      VALUES ('n1', ?, 'ready', '[]', 2, 384, X'0000', 1)\`).run(ENGINE);
+    console.log("PROGRESS=" + JSON.stringify(builder.getProgress("n1", ENGINE)));
+    console.log("INDEX=" + (builder.getIndexData("n1", ENGINE) ? "served" : "refused"));
+  `);
+  check("无指纹的旧行读通道同样拒伺（与 buildIndex 同口径）", readNotReady(val(legacyRead, "PROGRESS")) && val(legacyRead, "INDEX") === "refused",
+    `${val(legacyRead, "PROGRESS")} / ${val(legacyRead, "INDEX")}`);
+
   // ── 迁移：老库缺列时自动补上 ────────────────────────────
   const migrated = runChild(`
     console.log("HASCOL=" + (sqlite.prepare("PRAGMA table_info(rag_indices)").all().some(c => c.name === "source_fingerprint") ? "yes" : "no"));

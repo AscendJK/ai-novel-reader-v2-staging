@@ -148,10 +148,13 @@ function processQueue() {
 export function getAllStatuses(novelIds) {
   const result = {};
   for (const nid of novelIds) {
-    const rows = db.db.prepare("SELECT engine, status, chunk_count, build_time, error_msg, dim FROM rag_indices WHERE novel_id = ?").all(nid);
+    const rows = db.db.prepare("SELECT engine, status, chunk_count, build_time, error_msg, dim, source_fingerprint FROM rag_indices WHERE novel_id = ?").all(nid);
     const engines = {};
+    let fp = null;
+    let fpComputed = false;
     for (const r of rows) {
-      engines[r.engine] = { status: r.status, chunkCount: r.chunk_count, buildTime: r.build_time, error: r.error_msg, dim: r.dim };
+      if (r.status === "ready" && !fpComputed) { fp = chapterFingerprint(nid); fpComputed = true; }
+      engines[r.engine] = mapIndexStatus(r, fp);
     }
     // In-progress builds from memory always override DB status
     // R6G-02：前缀用编码后的 `enc(nid)@`——裸 `nid+"-"` 会把 `a-b-<engine>` 反解成
@@ -181,8 +184,8 @@ export function getStatuses(novelIds, engine = "Xenova/bge-small-zh-v1.5") {
       result[nid] = { ...mem, queuePosition: pos >= 0 ? pos + 1 + (running ? 1 : 0) : 0 };
       continue;
     }
-    const dbRow = db.db.prepare("SELECT status, chunk_count, build_time, error_msg, dim FROM rag_indices WHERE novel_id = ? AND engine = ?").get(nid, engine);
-    result[nid] = dbRow ? { status: dbRow.status, chunkCount: dbRow.chunk_count, buildTime: dbRow.build_time, error: dbRow.error_msg, dim: dbRow.dim } : { status: "none" };
+    const dbRow = db.db.prepare("SELECT status, chunk_count, build_time, error_msg, dim, source_fingerprint FROM rag_indices WHERE novel_id = ? AND engine = ?").get(nid, engine);
+    result[nid] = dbRow ? mapIndexStatus(dbRow, dbRow.status === "ready" ? chapterFingerprint(nid) : null) : { status: "none" };
   }
   return result;
 }
@@ -199,14 +202,33 @@ export function getProgress(novelId, engine = "Xenova/bge-small-zh-v1.5") {
     }
     return mem;
   }
-  const dbRow = db.db.prepare("SELECT status, chunk_count, build_time, error_msg, dim FROM rag_indices WHERE novel_id = ? AND engine = ?").get(novelId, engine);
-  return dbRow ? { status: dbRow.status, chunkCount: dbRow.chunk_count, buildTime: dbRow.build_time, error: dbRow.error_msg, dim: dbRow.dim } : { status: "none" };
+  const dbRow = db.db.prepare("SELECT status, chunk_count, build_time, error_msg, dim, source_fingerprint FROM rag_indices WHERE novel_id = ? AND engine = ?").get(novelId, engine);
+  return dbRow ? mapIndexStatus(dbRow, chapterFingerprint(novelId)) : { status: "none" };
+}
+
+/**
+ * 读通道的指纹闸（第七轮 P1#7）。R-09 只把闸装在了 buildIndex（写通道）上；
+ * 四个读通道（getProgress/getStatuses/getAllStatuses/getIndexData）曾对 ready 行照发——
+ * 重导换编码后本机 clearCache 清了，客户端书架自动下载腿与检索/QA 回退链却照
+ * status.ready 把旧解析的向量静默装回，检索从此跑在旧解析上、无任何报错。
+ * 指纹不符（含老库 NULL 指纹行，与 buildIndex 同口径）一律拒伺报 stale，重建即愈。
+ */
+function mapIndexStatus(row, fingerprint) {
+  const base = { status: row.status, chunkCount: row.chunk_count, buildTime: row.build_time, error: row.error_msg, dim: row.dim };
+  if (row.status !== "ready") return base;
+  if (row.source_fingerprint === fingerprint) return base;
+  return { ...base, status: "stale", error: "正文已改写，旧索引与现文不再对应，请重新构建" };
 }
 
 export function getIndexData(novelId, engine = "Xenova/bge-small-zh-v1.5") {
-  return db.db.prepare(
-    "SELECT chunks_json, vectors_blob, dim, chunk_count FROM rag_indices WHERE novel_id = ? AND engine = ? AND status = 'ready'"
+  const row = db.db.prepare(
+    "SELECT chunks_json, vectors_blob, dim, chunk_count, source_fingerprint FROM rag_indices WHERE novel_id = ? AND engine = ? AND status = 'ready'"
   ).get(novelId, engine) || null;
+  if (!row) return null;
+  // 过期向量不再下发：检索跑在旧解析上是静默错；拒伺让客户端回退到"索引未构建"
+  // 的明路，重建走 buildIndex 的既有作废重建
+  if (row.source_fingerprint !== chapterFingerprint(novelId)) return null;
+  return row;
 }
 
 // ── Internal ──
