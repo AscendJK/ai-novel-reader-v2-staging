@@ -22,7 +22,8 @@ const gates = vi.hoisted(() => ({
 vi.mock("../reset-schedules", () => ({ resetCloudSchedules: gates.resetCloudSchedules }));
 vi.mock("../marks", () => ({ clearAllCellMarks: gates.clearAllCellMarks }));
 
-import { saveCloudSession, clearCloudSession, type CloudSession } from "../auth";
+import { saveCloudSession, clearCloudSession } from "../auth";
+import type { CloudSession } from "../client";
 
 const session = (sub: string): CloudSession => ({
   accessToken: `at-${sub}`,

@@ -621,11 +621,12 @@ describe("A2 暂停中 seek：只挪位置，等 resume 才出声", () => {
    * 永久 true，播放栏卡死在"生成中"、播放键永久禁用（catch 分支发了，唯独这条漏了）。
    */
   it("P1#2：等预生成时暂停中 seek ⇒ onGenerating 必须收回 false，播放键不许卡死", async () => {
-    let releaseChunk1: (() => void) | null = null;
+    // 持有器而非裸 let：TS 的控制流分析看不见闭包内的赋值，会把变量窄化成 null
+    const gate: { release: (() => void) | null } = { release: null };
     vi.mocked(generateAudio).mockImplementation(async (t, _o, onChunk) => {
       if (String(t).includes("第二段")) {
         // 挂住不回：模拟 zipvoice 分钟级推理，等预生成的窗口要宽到能插进暂停+seek
-        await new Promise<void>((r) => { releaseChunk1 = r; });
+        await new Promise<void>((r) => { gate.release = r; });
         onChunk?.(new Float32Array(24000));
         return;
       }
@@ -652,7 +653,7 @@ describe("A2 暂停中 seek：只挪位置，等 resume 才出声", () => {
     manager.stop();
     await chain;
     manager.destroy();
-    releaseChunk1?.();
+    gate.release?.();
   }, 15000);
 });
 
