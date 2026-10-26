@@ -361,6 +361,8 @@ describe("排队、取消与断开", () => {
   // awaitSpawn（until 用真钟、fake timer 停摆），真钟版挂在 ready 后的启动 resolve 链上。
   // 修法保留（计时挪到写 stdin 之后），既有"单条请求超时后自己出队"那条钉住 ready 后
   // 的正常超时；"ready 前 400ms 不踢人"这半格要真后端台架（probe 或 e2e:real）才量得出。
+  // → 同日 T3 落地：scripts/probe-tts-gen-timer.mjs（真 Python 进程＋假慢启动 worker，
+  //   已进 verify 探针串 probe:tts-timer）——修法 5.15s 拿回 result、刀 2.0s 被踢死。
 
   it("Python 回报错误时把原始 message 交给调用方（否则前端只看到'推理失败'）", async () => {
     const s = setup();
