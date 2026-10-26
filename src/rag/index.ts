@@ -15,6 +15,9 @@ import { cloudVectorEngineOf, hasEmbedProvider, searchCloudVectors } from "@/clo
 import { getQueryEmbeddingViaProvider } from "./cloud-query";
 
 export { updateRagCacheSize } from "./rag-cache-utils";
+// R6C-3：活路出口——「服务器已有 ready 索引就下载」是检索回退链的一环，
+// 调用方（useSearch / getRelevantText）都从这只桶里取。
+export { checkAndDownloadIfReady } from "./build-index";
 export { normalizeChunks } from "./chunk-utils";
 
 /**

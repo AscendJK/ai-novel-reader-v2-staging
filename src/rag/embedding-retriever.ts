@@ -2,11 +2,9 @@ import type { Chunk } from "./retriever";
 import { ragLog } from "@/lib/logger";
 import { sharedDB as db } from "@/db/database";
 import { useRAGStore } from "@/stores/rag-store";
-import { useBuildStore } from "@/stores/build-store";
 import { apiFetch } from "@/lib/api-client";
 import { encodeQueryWithWorker } from "./worker-client";
 import { updateAccessTime } from "./rag-cache-utils";
-import { buildAndPollRAGIndex, downloadAndCacheIndex } from "./build-index";
 
 export type BGEProgress = EmbeddingProgress;
 export type BGERetrieverData = EmbeddingRetrieverData;
@@ -161,71 +159,12 @@ export class EmbeddingRetriever {
       }
     } catch { /* no cached index */ }
 
-    // 检查服务器状态，触发构建并轮询
-    try {
-      ragLog("检查服务器索引状态...");
-      const statusCheck = await apiFetch(`/api/rag/${novelId}/status?engine=${encodeURIComponent(this.engine)}`);
-      if (!statusCheck.ok) {
-      	        ragLog(`服务器状态查询失败: HTTP ${statusCheck.status}`);
-      	        return;
-      	      }
-      const statusData = (await statusCheck.json()) as { status?: string };
-
-      // 如果服务器已有索引，直接下载
-      if (statusData.status === "ready") {
-        ragLog("服务器索引已就绪，下载中...");
-        await downloadAndCacheIndex({ novelId, engine: this.engine, updateStore: false });
-        // 从 IndexedDB 重新加载到内存
-        const cached = await db.ragCache.get(memCacheKey);
-        if (cached && cached.vectorsBuffer && cached.dim > 0 && cached.chunks?.length > 0) {
-          this.loadFromBuffer(cached.vectorsBuffer, cached.chunks, cached.dim);
-          useRAGStore.getState().addCachedKey(memCacheKey);
-          lruAdd(memCacheKey, this.vectors, this.chunks, this.dim);
-        }
-        onProgress?.({ phase: "done" });
-        return;
-      }
-
-      // 触发构建并轮询
-      ragLog("触发服务器构建...");
-      useBuildStore.getState().startBuild(novelId, this.engine);
-      // buildStore 必须同样收到进度与收尾：BookSelect 的轮询要求 sync-token，
-      // 未登录/离线用户走不到那条路径，只有 startBuild 的话状态窗口会永远
-      // "构建中"、构建按钮永久禁用（round 2 R-25）
-      try {
-        await buildAndPollRAGIndex({
-          novelId, engine: this.engine,
-          onProgress: (p) => {
-            const phase = p.status === "building" || p.status === "encoding" ? "encoding" as const : "loading" as const;
-            useBuildStore.getState().updateProgress(novelId, this.engine, {
-              status: phase,
-              message: p.message || "正在构建...",
-              current: p.current ?? 0,
-              total: p.total ?? 0,
-            });
-            onProgress?.({ phase, current: p.current, total: p.total });
-          },
-        });
-      } catch (e) {
-        useBuildStore.getState().failBuild(novelId, this.engine, e instanceof Error ? e.message : "构建失败");
-        throw e;
-      }
-      // 下载并缓存到 IndexedDB
-      await downloadAndCacheIndex({ novelId, engine: this.engine, updateStore: false });
-      const cached2 = await db.ragCache.get(memCacheKey);
-      if (cached2 && cached2.vectorsBuffer && cached2.dim > 0 && cached2.chunks?.length > 0) {
-        this.loadFromBuffer(cached2.vectorsBuffer, cached2.chunks, cached2.dim);
-        useRAGStore.getState().addCachedKey(memCacheKey);
-        lruAdd(memCacheKey, this.vectors, this.chunks, this.dim);
-      }
-      useBuildStore.getState().finishBuild(novelId, this.engine);
-      onProgress?.({ phase: "done" });
-    } catch (serverErr) {
-    	      // 本地没有缓存且服务器不可达，无法获取嵌入索引
-    	      // init() 返回后，buildIndex 中的 TF-IDF 检索作为替代方案
-    	      ragLog(`无法连接服务器获取嵌入索引: ${serverErr}`);
-    	      // 不触发 onProgress，调用方应通过 vectors.length === 0 判断
-    	    }
+    // R6C-3：init 原先还带一整条"问服务器状态 → ready 就下载 → 没有就触发构建＋轮询"
+    // 的腿，但所有生产调用方都走 cacheOnly（在 init 之前就 throw），这条腿**从来没活过**
+    // ——判据绿在死码上。活路由 checkAndDownloadIfReady 承担（useSearch /
+    // getRelevantText 的回退链在云端也没有之后调它：只下载、不触发构建）；
+    // "检索那一下顺手触发一次分钟级服务器构建"不是想要的行为，那半条腿就此删除。
+    // 走到这里＝本机内存与 IndexedDB 都没有：vectors 为空，调用方按空向量降级。
   }
 
   /** 编码阶段看门狗：Worker 或 /encode 挂起时不能把整次检索永久吊住（R-30）。

@@ -175,7 +175,7 @@ describe("内存 LRU 的账", () => {
   });
 });
 
-describe("init：内存 → IndexedDB → 服务器状态 → 触发构建", () => {
+describe("init：内存 → IndexedDB（R6C-3：服务器腿删除，活路走 checkAndDownloadIfReady）", () => {
   it("内存里已经有就直接用：不读 IDB、不发请求，但要说一声 done", async () => {
     put(`书A-${ENGINE}`, 2, 4);
     const seen: EmbeddingProgress[] = [];
@@ -214,72 +214,19 @@ describe("init：内存 → IndexedDB → 服务器状态 → 触发构建", () 
     expect(seen.map((p) => p.phase), "读盘之前要先报 loading，界面那格才不会像是卡住").toEqual(["loading", "done"]);
   });
 
-  it("IDB 里字节数对不上就是坏了：删掉那条并继续往服务器走，不许就地停下", async () => {
+  it("IDB 里字节数对不上就是坏了：删掉那条、空手回去——半套索引不许装（R6C-3 后服务器腿在上层回退链）", async () => {
     s.dbGet.mockResolvedValue(idbRecord(3, 8, 3 * 8 * 4 - 4));
     s.apiFetch.mockResolvedValue(jsonFail(503));
     const seen: EmbeddingProgress[] = [];
     const r = await initOnce("书C", (p) => seen.push(p));
     expect(s.dbDelete).toHaveBeenCalledWith("书C-" + ENGINE);
-    expect(s.apiFetch, "坏了不是 return 的理由，得去服务器要一份").toHaveBeenCalled();
+    // R6C-3：服务器腿删除——init 只负责本机两级，坏缓存删掉后空手回去，
+    // "去服务器要一份"由上层回退链（checkAndDownloadIfReady）接管。
+    expect(s.apiFetch, "init 不许再发服务器请求").not.toHaveBeenCalled();
     expect(r.chunkCount, "坏缓存不该装出半套索引").toBe(0);
     expect(seen.map((p) => p.phase), "拿不到就不许报 done").toEqual(["loading"]);
   });
 
-  it("服务器状态查询失败就停：不去构建、不去下载，也不报 done", async () => {
-    s.apiFetch.mockResolvedValue(jsonFail(500));
-    const seen: EmbeddingProgress[] = [];
-    await initOnce("书D", (p) => seen.push(p));
-    expect(s.buildAndPoll, "查不到状态不等于要构建").not.toHaveBeenCalled();
-    expect(s.downloadIndex).not.toHaveBeenCalled();
-    expect(useBuildStore.getState().getBuildStatus("书D", ENGINE), "状态窗口不该被点亮").toBeUndefined();
-    expect(seen.map((p) => p.phase)).toEqual(["loading"]);
-  });
-
-  it("服务器说已就绪：下载 + 回读 IDB + 记进内存账，全程不许碰构建", async () => {
-    s.apiFetch.mockResolvedValue(jsonOk({ status: "ready" }));
-    s.downloadIndex.mockImplementation(async () => { s.dbGet.mockResolvedValue(idbRecord(2, 4)); });
-    const seen: EmbeddingProgress[] = [];
-    const r = await initOnce("书E", (p) => seen.push(p));
-    expect(s.buildAndPoll).not.toHaveBeenCalled();
-    expect(r.chunkCount).toBe(2);
-    expect(m.lruHas("书E-" + ENGINE)).toBe(true);
-    addedKeys.push("书E-" + ENGINE);
-    expect(seen.map((p) => p.phase)).toEqual(["loading", "done"]);
-  });
-
-  it("要现场构建时：buildStore 三发都得收到（书架那个状态窗口靠它收尾）", async () => {
-    s.apiFetch.mockResolvedValue(jsonOk({ status: "building" }));
-    s.buildAndPoll.mockImplementation(async ({ onProgress }: { onProgress: (p: { status: string; message?: string; current?: number; total?: number }) => void }) => {
-      onProgress({ status: "encoding", message: "编码中", current: 5, total: 10 });
-      onProgress({ status: "other", current: 9, total: 10 });
-    });
-    s.downloadIndex.mockImplementation(async () => { s.dbGet.mockResolvedValue(idbRecord(1, 4)); });
-    const seen: EmbeddingProgress[] = [];
-    await initOnce("书F", (p) => seen.push(p));
-    const st = useBuildStore.getState().getBuildStatus("书F", ENGINE);
-    expect(st?.status, "构建完要收口，否则按钮永久禁着").toBe("done");
-    expect(s.buildAndPoll).toHaveBeenCalledWith({ novelId: "书F", engine: ENGINE, onProgress: expect.any(Function) });
-    expect(seen.map((p) => p.phase)).toEqual(["loading", "encoding", "loading", "done"]);
-    expect(seen[1], "编码阶段要把 current/total 一起递出去，界面那格进度条要看").toEqual({ phase: "encoding", current: 5, total: 10 });
-  });
-
-  it("构建失败：把原因交给 buildStore 并就地收住——init 不许抛，也不许报 done", async () => {
-    s.apiFetch.mockResolvedValue(jsonOk({ status: "building" }));
-    s.buildAndPoll.mockRejectedValue(new Error("磁盘满了"));
-    const seen: EmbeddingProgress[] = [];
-    await expect(initOnce("书G", (p) => seen.push(p))).resolves.toBeInstanceOf(m.EmbeddingRetriever);
-    const st = useBuildStore.getState().getBuildStatus("书G", ENGINE);
-    expect(st?.status).toBe("error");
-    expect(st?.error, "书架上那句红字就是这里来的").toBe("磁盘满了");
-    expect(seen.map((p) => p.phase), "失败了还报 done，界面会转成「可以检索了」").toEqual(["loading"]);
-  });
-
-  it("构建失败但原因不是 Error：拿不到句子也要留个占位，不许写 undefined", async () => {
-    s.apiFetch.mockResolvedValue(jsonOk({ status: "building" }));
-    s.buildAndPoll.mockRejectedValue("字符串而已");
-    await initOnce("书H");
-    expect(useBuildStore.getState().getBuildStatus("书H", ENGINE)?.error).toBe("构建失败");
-  });
 });
 
 describe("search：编码回退链与打分", () => {

@@ -226,6 +226,9 @@ const BUILD_ROOT_FILES = [
   "tsconfig.app.json",
   "tsconfig.node.json",
   "tsconfig.e2e.json",
+  // R6H-3：样式管道两只配置直接决定产物 CSS——漏在这里＝改了主题不重 build 也判 fresh
+  "tailwind.config.js",
+  "postcss.config.js",
 ];
 /** 摊输入树时跳过的目录：不进 bundle、或根本不是本仓库的产物 */
 const BUILD_SKIP_DIRS = new Set([".git", "dist", "node_modules", "release", "__tests__"]);

@@ -358,6 +358,8 @@ describe("PG16 全包新鲜度：包里的 dist 不得比 build 的输入旧", (
       mkdirSync(join(root, "dist"), { recursive: true });
       for (const p of [
         "index.html", "vite.config.ts", "package.json", "package-lock.json", "tsconfig.app.json",
+        // R6H-3：样式管道的两只配置直接决定产物 CSS——漏在新鲜度清单外＝改了主题不出 build 也判 fresh
+        "tailwind.config.js", "postcss.config.js",
         "src/App.tsx", "src/deep/z.css", "src/x.test.ts", "src/__tests__/y.test.tsx",
         "public/logo.png", "public/legacy/app.html", "node_modules/dep/index.js",
         "server/index.js", "docs/a.md", "dist/index.html",
@@ -366,6 +368,7 @@ describe("PG16 全包新鲜度：包里的 dist 不得比 build 的输入旧", (
       // 进得来的：真会灌进 bundle 的那几簇
       for (const p of [
         "index.html", "vite.config.ts", "package.json", "package-lock.json", "tsconfig.app.json",
+        "tailwind.config.js", "postcss.config.js",
         "src/App.tsx", "src/deep/z.css", "public/logo.png", "public/legacy/app.html",
       ]) expect(got, `${p} 是 build 输入`).toContain(p);
       // 进不来的：要么不进 bundle（测试、后端、文档），要么不是本仓库的产物

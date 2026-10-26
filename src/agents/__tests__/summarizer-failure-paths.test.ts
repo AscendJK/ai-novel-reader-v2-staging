@@ -74,6 +74,10 @@ describe("章节总结", () => {
     expect(out.success).toBe(false);
     expect(out.error).toBe("boom");
     expect((out.data as { summaries: unknown[] }).summaries).toHaveLength(3);
+    // R6B-3：提前终止丢下的那几章不许无声无息——记进 metadata.omittedChapters
+    //（字段语义＝"该次分析根本没送到模型的章节数"，范围总结那条腿已在用同一枚），
+    // 否则界面只看见"3 章失败"，剩余几章被静默跳过这件事没人知道。
+    expect(out.metadata?.omittedChapters, "连续失败终止时剩余章数必须上账").toBe(3);
   });
 
   it("API 200 但空正文 ⇒ 落「生成失败」占位、按失败计，不许当成功", async () => {

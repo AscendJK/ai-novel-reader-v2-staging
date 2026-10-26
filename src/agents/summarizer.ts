@@ -70,11 +70,13 @@ class SummarizerAgent extends BaseAgent {
     let truncated = false;
     let consecutiveFailures = 0;
     let cancelled = false;
+    let skippedByFailure = 0;
     const MAX_CONSECUTIVE_FAILURES = 3;
 
     for (const chapter of chapters) {
       if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-        console.warn(`[summarizer] 连续 ${MAX_CONSECUTIVE_FAILURES} 章失败，提前终止（剩余 ${chapters.length - results.length} 章）`);
+        skippedByFailure = chapters.length - results.length;
+        console.warn(`[summarizer] 连续 ${MAX_CONSECUTIVE_FAILURES} 章失败，提前终止（剩余 ${skippedByFailure} 章）`);
         break;
       }
       context.onStatus?.("正在准备分析数据...");
@@ -151,12 +153,16 @@ class SummarizerAgent extends BaseAgent {
 
     const hasAnySuccess = results.some((r) => !r.content.startsWith("总结生成失败:"));
 
-    // 构建元数据
+    // 构建元数据。R6B-3：连续失败终止丢下的那几章记上账——omittedChapters 的字段
+    // 语义就是"该次分析根本没送到模型的章节数"（范围总结那条腿在用同一枚），
+    // 不记的话界面只说"N 章失败"，被静默跳过的几章没人知道。取消那条 break
+    // 是用户自己的决定，不算"没送到"，不记。
     const metadata: AnalysisMetadata = {
       usedFallback,
       truncated,
       originalLength: chapters.reduce((sum, ch) => sum + ch.content.length, 0),
       analyzedLength: truncated ? maxChapterChars * chapters.length : undefined,
+      omittedChapters: !cancelled && skippedByFailure > 0 ? skippedByFailure : undefined,
     };
 
     return {

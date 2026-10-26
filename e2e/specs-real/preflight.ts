@@ -127,26 +127,40 @@ export default async function preflight(): Promise<() => void> {
       stdio: ["ignore", fd, fd],
     });
     teardowns.push(() => killOwn(child, log));
-    for (let i = 0; i < 60 && !version; i++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      version = await versionOf();
+  }
+
+  // R6H-4：起完孩子之后任何一条 fail()/异常都必须先把这只后端收掉。teardowns 要等
+  // preflight **成功 return** 才交到 Playwright 手上——fail 直接抛的话，起来的那只
+  // 永远占着端口（下一轮红在"已经有一只后端在跑"，本轮整档一条没跑还得手工 taskkill）。
+  // 等待格数给一只 env 旋钮（默认 60 不变）：故障路径的验证不必每次干等 60 秒。
+  try {
+    if (!version && !REUSE) {
+      const bootWaitPolls = Number(process.env.ANR_REAL_BOOT_WAIT_POLLS ?? 60);
+      for (let i = 0; i < bootWaitPolls && !version; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        version = await versionOf();
+      }
     }
-  }
 
-  if (!version) {
-    fail(`${ORIGIN}/api/version 连不上：全包起不起来见 server.log 与 docs/e2e-real-deploy-plan-2026-09.md §1`);
-  }
-  if (version !== want) {
-    fail(`${ORIGIN} 报的版本是 "${version}"，仓库是 "${want}"：这不是本次代码的包，别跑`);
-  }
+    if (!version) {
+      fail(`${ORIGIN}/api/version 连不上：全包起不起来见 server.log 与 docs/e2e-real-deploy-plan-2026-09.md §1`);
+    }
+    if (version !== want) {
+      fail(`${ORIGIN} 报的版本是 "${version}"，仓库是 "${want}"：这不是本次代码的包，别跑`);
+    }
 
-  const page = await fetch(`${ORIGIN}/ai-novel-reader-v2/`, { signal: AbortSignal.timeout(8000) });
-  const html = await page.text();
-  if (!html.includes("<div id=\"root\">")) fail("`--full` 的前端伺服没起来（拿到的 HTML 里没有 #root）");
-  if (!/\/ai-novel-reader-v2\/.*\.js/.test(html)) fail("index.html 里的资源路径没带 base 前缀：包内 dist 与 base 配置不一致");
+    const page = await fetch(`${ORIGIN}/ai-novel-reader-v2/`, { signal: AbortSignal.timeout(8000) });
+    const html = await page.text();
+    if (!html.includes("<div id=\"root\">")) fail("`--full` 的前端伺服没起来（拿到的 HTML 里没有 #root）");
+    if (!/\/ai-novel-reader-v2\/.*\.js/.test(html)) fail("index.html 里的资源路径没带 base 前缀：包内 dist 与 base 配置不一致");
 
-  // 起跑前把开发目录的指纹存进**一次性目录**里（不往仓库根扔文件），交给 R-B5 收尾比对
-  writeFileSync(path.join(DATA_DIR, "dev-data-baseline.json"), JSON.stringify(devDataFingerprint(), null, 2));
+    // 起跑前把开发目录的指纹存进**一次性目录**里（不往仓库根扔文件），交给 R-B5 收尾比对
+    writeFileSync(path.join(DATA_DIR, "dev-data-baseline.json"), JSON.stringify(devDataFingerprint(), null, 2));
+  } catch (e) {
+    // REUSE 路径 teardowns 是空的：这一圈是安全的 no-op
+    for (const t of teardowns) t();
+    throw e;
+  }
 
   return () => {
     for (const t of teardowns) t();

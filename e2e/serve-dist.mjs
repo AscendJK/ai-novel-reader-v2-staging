@@ -70,7 +70,8 @@ function sourcesNewerThanDist() {
   const inputs = [
     newestInput(path.join(repoRoot, "src")),
     newestInput(path.join(repoRoot, "public")),
-    ...["index.html", "vite.config.ts", "package.json", "scripts/coi-sw.js", "scripts/inject-coi.cjs"].map(
+    // R6H-3：样式管道两只配置直接决定产物 CSS——漏在这里＝改了主题不重 build 也判 fresh
+    ...["index.html", "vite.config.ts", "package.json", "tailwind.config.js", "postcss.config.js", "scripts/coi-sw.js", "scripts/inject-coi.cjs"].map(
       (f) => statSync(path.join(repoRoot, f)).mtimeMs,
     ),
   ];

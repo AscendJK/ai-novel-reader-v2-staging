@@ -36,10 +36,24 @@ function check(name, ok, detail = "") {
 
 const { db } = await import(dbModuleUrl);
 
+// ── 0. maps 的增量 SQL 直接从产品源码里抠（R6H-1）──
+// 这张探针原先四条 SQL 全是自己写死的——maps 那行还漂成了 `updated_at = ?`（产品发的是
+// `> ?`）。`=` 与 `>` 恰好都命中同一把索引，旧探针就一直绿：它核的是自己的字符串，不是
+// 产品实发的 SQL，产品这条腿漂成任何形状它都不红。现在 maps 这张最容易抄错的直接读
+// database.js 源文：产品改了形状 ⇒ 探针要么跟着新形状跑 EXPLAIN，要么当场炸（不许悄悄少测）。
+const dbSrc = fs.readFileSync(path.join(repoRoot, "server", "database.js"), "utf8");
+const mapsIncremental = dbSrc.match(/FROM maps WHERE username = \? AND updated_at (=|>|>=|<=|<) \?/);
+if (!mapsIncremental) {
+  throw new Error("[probe-sync-index] database.js 的 maps 增量查询找不到（产品改了形状）：这张探针要跟着改，不许悄悄跳过");
+}
+if (mapsIncremental[1] !== ">") {
+  check("maps 增量查询的语义还是「晚于水位」", false, `database.js 里抓到的是 updated_at ${mapsIncremental[1]} ?`);
+}
+
 const QUERIES = [
   ["summaries", "SELECT id FROM summaries WHERE username = ? AND updated_at > ?"],
   ["notes", "SELECT id FROM notes WHERE username = ? AND updated_at > ?"],
-  ["maps", "SELECT id FROM maps WHERE username = ? AND updated_at = ?"],
+  ["maps", `SELECT id FROM maps WHERE username = ? AND updated_at ${mapsIncremental[1]} ?`],
   ["graphs", "SELECT id FROM graphs WHERE username = ? AND updated_at > ?"],
 ];
 
