@@ -87,15 +87,27 @@ async function computeUserDBStats(): Promise<{ bytes: number; detail: string }> 
       graphBytes += JSON.stringify(g.data ?? {}).length * 2 + RECORD_OVERHEAD;
     }
 
-    const novelCount = await db.novels.count();
-    const total = chapterBytes + summaryBytes + noteBytes + mapBytes + graphBytes + novelCount * RECORD_OVERHEAD;
+    // R6E-4：待传云端的**原文字节**也住在这个库里（离线导入一本大书可达几十 MB）——
+    // 不计入的话六格之和远小于浏览器 usage，用户在面板里找不到空间去哪了。
+    let pendingBlobBytes = 0;
+    let pendingBlobCount = 0;
+    await db.cloudPendingBlobs.each((b) => {
+      pendingBlobBytes += (b.bytes?.byteLength || 0) + RECORD_OVERHEAD;
+      pendingBlobCount++;
+    });
 
+    const novelCount = await db.novels.count();
+    const total = chapterBytes + summaryBytes + noteBytes + mapBytes + graphBytes + pendingBlobBytes + novelCount * RECORD_OVERHEAD;
+
+    const pendingNote = pendingBlobCount > 0 ? ` · ${pendingBlobCount} 条待传原文` : "";
     return {
       bytes: total,
-      detail: `${novelCount} 本小说 · ${chapterCount} 章 · ${summaryCount} 条总结 · ${noteCount} 条笔记`,
+      detail: `${novelCount} 本小说 · ${chapterCount} 章 · ${summaryCount} 条总结 · ${noteCount} 条笔记${pendingNote}`,
     };
-  } catch {
-    return { bytes: 0, detail: "未登录" };
+  } catch (e) {
+    // R6E-4：统计失败与"没登录"是两件事——登录用户看到「未登录」是假读数
+    console.warn("[storage-stats] 统计用户库失败:", e);
+    return { bytes: 0, detail: "统计失败（库可能被另一个标签页占用）" };
   }
 }
 

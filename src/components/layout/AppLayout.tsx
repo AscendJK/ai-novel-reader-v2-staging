@@ -25,7 +25,7 @@ import { cleanupDeletedRecords } from "@/db/repositories";
 setupModelLoader();
 import { useUIStore } from "@/stores/ui-store";
 import { useNovelStore } from "@/stores/novel-store";
-import { loadAllNovels, loadSummaries, getLocalUsers } from "@/db/repositories";
+import { loadAllNovelMeta, loadSummaries, getLocalUsers } from "@/db/repositories";
 import { useSummaryStore } from "@/stores/summary-store";
 import { useAPIStore } from "@/stores/api-store";
 import { setCurrentUser, sharedDB } from "@/db/database";
@@ -89,8 +89,12 @@ export function AppLayout() {
     useAPIStore.getState().loadFromDB();
     const currentUser = localStorage.getItem("sync-username");
     if (currentUser) {
-      loadAllNovels().then((novels) => {
-        novels.forEach((n) => addNovel(n));
+      // R6E-5：启动装书架只拿目录（loadAllNovelMeta）——loadAllNovels 会把**全部书的
+      // 整库正文**读进内存常驻（3000 章 ≈ 11.7MB 白读），A5 拆表治了 loadNovel，
+      // 这一腿还漏着。store 的 novels 数组没有正文消费者（唯一读的书名已改走 fallback），
+      // 正文仍按需 loadNovel。
+      loadAllNovelMeta().then((metas) => {
+        metas.forEach((m) => addNovel({ ...m, chapters: [], fileName: m.fileName, fileFormat: m.fileFormat } as never));
       });
     }
     (async () => {

@@ -217,6 +217,10 @@ function migrateUserScopedKeys() {
       `);
     })();
     db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_novel_user ON ${table}(novel_id, username);`);
+    // R6F-1：上面那对 *_user_updated 索引是在**迁移前**建的，DROP TABLE 会把它们随表带走；
+    // 这里必须补回来，否则从旧 schema 升级的那个运行周期里（到下次重启为止）每 30 秒的
+    // 同步增量查询都是全表扫，better-sqlite3 同步执行会阻塞整个事件循环。
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_user_updated ON ${table}(username, updated_at);`);
   }
 }
 migrateUserScopedKeys();

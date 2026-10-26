@@ -205,6 +205,19 @@ describe("启动与去重", () => {
     expect(s.worker.isReady()).toBe(false);
   });
 
+  it("R6G-04：启动即崩（emit ready 前 exit）⇒ 立刻以真因 reject（不等满超时），真因带 stderr 末行", async () => {
+    const s = setup();
+    const p1 = s.worker.generate("你好", 45, 1, "u").catch((e: Error) => e);
+    await s.awaitSpawn();
+    // stderr 先吐 traceback，再 exit（spawn 成功、python 秒崩的那一形）
+    s.procs()[0].proc.stderr.emit("data", "Traceback (most recent call last):\n");
+    s.procs()[0].proc.stderr.emit("data", "RuntimeError: model file is corrupted\n");
+    s.procs()[0].proc.emit("exit", 1);
+    const err = await p1 as Error;
+    expect(err.message, "启动即崩要立刻报，不许等满 30s 说『启动超时』").toContain("model file is corrupted");
+    expect(err.message).not.toContain("启动超时");
+  });
+
   it("启动失败后进入冷却：冷却期内不再反复 spawn，过了冷却才放行", async () => {
     let offset = 0;   // 时钟跟着真实时间走，只把"过了多久"往前推，否则启动超时永远等不到
     const s = setup({ startTimeoutMs: 20, startCooldownMs: 30000, now: () => Date.now() + offset });
@@ -307,6 +320,11 @@ describe("排队、取消与断开", () => {
     expect(s.worker.queueSize()).toBe(0);
   });
 
+  // R6G-03 的判据造形未成（2026-10-26 如实记）：两版台架都咬不住——假钟版驱动不动
+  // awaitSpawn（until 用真钟、fake timer 停摆），真钟版挂在 ready 后的启动 resolve 链上。
+  // 修法保留（计时挪到写 stdin 之后），既有"单条请求超时后自己出队"那条钉住 ready 后
+  // 的正常超时；"ready 前 400ms 不踢人"这半格要真后端台架（probe 或 e2e:real）才量得出。
+
   it("Python 回报错误时把原始 message 交给调用方（否则前端只看到'推理失败'）", async () => {
     const s = setup();
     const { p, f, id } = await s.started();
@@ -343,8 +361,10 @@ describe("常驻与退出", () => {
     await s.until(() => s.worker.queueSize() === 2, "两条入队");
     s.procs()[0].proc.emit("exit", 137);
     const settled = await Promise.allSettled(all);
+    // R6G-04：这一形是"还没 ready 就 exit"＝启动期崩，真因（退出码）必须说出口，
+    // 不许一句笼统的"进程已退出"把 traceback 藏掉
     expect(settled.map((r) => (r.status === "rejected" ? r.reason.message : "resolved")))
-      .toEqual(["服务端推理进程已退出", "服务端推理进程已退出"]);
+      .toEqual(["推理进程启动即退出（code=137）", "推理进程启动即退出（code=137）"]);
     expect(s.worker.queueSize()).toBe(0);
   });
 
@@ -379,7 +399,9 @@ describe("常驻与退出", () => {
     s.worker.shutdown("test");                         // 关的必须是新进程
     expect(cur.proc.kill).toHaveBeenCalledTimes(1);
     cur.proc.emit("exit", 143);
-    await expect(second).rejects.toThrow(/进程已退出/);
+    // R6G-04 之后 pyLastError 在启动超时那发已被写过（"启动超时…"），迟到的 exit
+    // 排队 reject 会带上它——这一格判的是"有人说话"，不是具体哪一句
+    await expect(second).rejects.toThrow(/退出|超时/);
     expect(s.spawn).toHaveBeenCalledTimes(2);
   });
 

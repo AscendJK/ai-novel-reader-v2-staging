@@ -46,6 +46,8 @@ export function createTtsPyWorker(options = {}) {
   const pyQueue = new Map();    // id → { resolve, reject, timer, username, started }
   let pyNextId = 1;
   let pyLastError = "";         // 上次失败原因（status 接口展示）
+  let pyReadyHadBeenTrue = false; // R6G-04：区分"启动期崩"与"运行期崩"——ready 过之后 exit 不算启动失败
+  let pyStderrTail = "";        // R6G-04：stderr 最后几行——启动即崩时 traceback 在这里，超时报错要带上
   let pyStartFailedAt = 0;      // 上次启动失败时刻：冷却期内不再反复 spawn
   let pyIdleTimer = null;
 
@@ -163,6 +165,7 @@ export function createTtsPyWorker(options = {}) {
             const msg = JSON.parse(line);
             if (msg.type === "ready") {
               pyReady = true;
+              pyReadyHadBeenTrue = true;
               pyLastError = "";
               pyStartFailedAt = 0;
               logger.log(`[tts-py] 服务端推理就绪 (numSpeakers=${msg.numSpeakers})`);
@@ -188,7 +191,11 @@ export function createTtsPyWorker(options = {}) {
       });
       proc.stderr.on("data", (chunk) => {
         const s = String(chunk).trim();
-        if (s) logger.warn("[tts-py] stderr:", s.slice(0, 500));
+        if (s) {
+          logger.warn("[tts-py] stderr:", s.slice(0, 500));
+          // R6G-04：只留尾巴（traceback 在末尾），cap 8KB 防长日志吃内存
+          pyStderrTail = (pyStderrTail + "\n" + s).slice(-8192);
+        }
       });
       // 所有状态回写都要认进程身份：超时/停止会让 pyProc 指向**新**进程，
       // 旧进程稍后才 exit，无条件清空就会把新进程的引用抹掉 → 新进程成孤儿
@@ -202,11 +209,20 @@ export function createTtsPyWorker(options = {}) {
         pyProc = null;
         pyReady = false;
         pyStartPromise = null;
-        // 未完成请求全部失败
+        // R6G-04：启动即崩（emit ready 之前 exit）时，等待启动的 promise 只盯 pyReady，
+        // 干等 30s 后报的是"启动超时"——traceback 就在 stderr 里，这里先把真因记下。
+        // 用"exit 前有没有 ready 过"区分启动期崩与运行期崩：ready 标志此刻已被别处动过，
+        // 用 pyStderrTail 是否出现过 ready 回执不可靠——记 pyReadyHadBeenTrue。
+        if (code !== 0 && !pyLastError && !pyReadyHadBeenTrue) {
+          const tail = pyStderrTail.split("\n").filter(Boolean).slice(-3).join(" | ");
+          pyLastError = `推理进程启动即退出（code=${code}）${tail ? "：" + tail.slice(0, 500) : ""}`;
+        }
+        // 未完成请求全部失败——启动期崩的话真因已经在 pyLastError 里（R6G-04），说它
+        const queuedRejectReason = pyLastError || "服务端推理进程已退出";
         for (const [id, p] of pyQueue) {
           clearTimeout(p.timer);
           pyQueue.delete(id);
-          p.reject(new Error("服务端推理进程已退出"));
+          p.reject(new Error(queuedRejectReason));
         }
       });
       proc.on("error", (err) => {
@@ -219,19 +235,28 @@ export function createTtsPyWorker(options = {}) {
         }
       });
 
-      // 等待 ready（含模型加载，约 3s）
+      // 等待 ready（含模型加载，约 3s）。R6G-04：与 exit 竞速——启动即崩（模型文件
+      // 损坏等）要立刻以真因 reject，不等满 30s 才说"启动超时"。
       await new Promise((resolve, reject) => {
         const t0 = now();
+        let settled = false;
         const timer = setInterval(() => {
-          if (pyReady) { clearInterval(timer); resolve(); }
+          if (pyReady) { clearInterval(timer); settled = true; resolve(); }
           else if (now() - t0 > startTimeoutMs) {
             clearInterval(timer);
+            settled = true;
             // 超时必须杀掉刚起的进程：只 reject 会让它带着 ~925MB 常驻，
             // 下次 ensurePyProcess 又起一个，反复触发直到 OOM
             try { proc.kill(); } catch { /* 已退出 */ }
             reject(new Error(pyLastError || `服务端推理启动超时（${startTimeoutMs / 1000}s）`));
           }
         }, pollMs);
+        proc.once("exit", () => {
+          if (settled) return;
+          clearInterval(timer);
+          settled = true;
+          reject(new Error(pyLastError || `推理进程启动即退出（code=${proc.exitCode}）`));
+        });
       });
       return pyProc;
     })().catch((e) => {
@@ -252,12 +277,18 @@ export function createTtsPyWorker(options = {}) {
     const id = pyNextId++;
     if (idRef) idRef.id = id; // 同步回填：调用方要在 await 之前就能拿到 id 做出队
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (dropPyRequest(id)) {
-          reject(new Error(`服务端推理超时（${genTimeoutMs / 1000}s）`));
-        }
-      }, genTimeoutMs);
-      pyQueue.set(id, { resolve, reject, timer, username, started: false });
+      // R6G-03：180s 的计时起点在"请求真正写进 stdin"那一刻，不是入队那一刻——
+      // 入队与写 stdin 之间隔着懒启动＋首次模型下载（数百 MB，慢链路分钟级），
+      // 旧形状把下载时间计入推理超时，用户看到的是"推理超时"而模型还在下。
+      const armGenTimer = () => {
+        const t = setTimeout(() => {
+          if (dropPyRequest(id)) {
+            reject(new Error(`服务端推理超时（${genTimeoutMs / 1000}s）`));
+          }
+        }, genTimeoutMs);
+        pyQueue.get(id).timer = t;
+      };
+      pyQueue.set(id, { resolve, reject, timer: null, username, started: false });
       // 异步等进程就绪后写入；期间被 cancel 移除则静默放弃（reject 已由 cancel 触发）
       (async () => {
         try {
@@ -265,6 +296,7 @@ export function createTtsPyWorker(options = {}) {
           if (!pyQueue.has(id)) return; // 已被 cancel 取消
           pyQueue.get(id).started = true;
           pyProc.stdin.write(JSON.stringify({ id, text, sid, speed }) + "\n");
+          armGenTimer(); // 写进 stdin 才起跳：懒启动与模型下载的时间不算推理
         } catch (e) {
           if (dropPyRequest(id)) {
             reject(e instanceof Error ? e : new Error(String(e)));

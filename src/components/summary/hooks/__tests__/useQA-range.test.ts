@@ -19,6 +19,7 @@ type RangeResult = { id: string; title: string; content: string; tokensUsed: num
 function setup(overrides: {
   generateRangeSummary?: ReturnType<typeof vi.fn>;
   askCustomQuestion?: ReturnType<typeof vi.fn>;
+  chapterCount?: number;
 } = {}) {
   const id = novelId();
   const generate = overrides.generateRangeSummary ?? vi.fn(async () => null);
@@ -26,6 +27,7 @@ function setup(overrides: {
   const clearQaCache = vi.fn();
   const hook = renderHook(() => useQA({
     novelId: id,
+    chapterCount: overrides.chapterCount,
     askCustomQuestion: ask as never,
     generateRangeSummary: generate as never,
     clearQaCache,
@@ -34,6 +36,13 @@ function setup(overrides: {
 }
 
 describe("范围总结的表单闸", () => {
+  it("R6B-2：上界超出本书章数 ⇒ 拒绝并说清总数，一发都不发", async () => {
+    const { generate, hook } = setup({ chapterCount: 300 });
+    act(() => { hook.result.current.setRangeFrom("900"); hook.result.current.setRangeTo("905"); });
+    await act(async () => { await hook.result.current.handleRangeSummary(); });
+    expect(generate, "越界还发给模型＝空 prompt 换垃圾卡片").not.toHaveBeenCalled();
+    expect(hook.result.current.qaError).toContain("共 300 章");
+  });
   it("起止不是数字 / 起 > 止 ⇒ 报「请输入有效的章节范围」，一发都不发", async () => {
     const { generate, hook } = setup();
     act(() => { hook.result.current.setRangeFrom("2"); hook.result.current.setRangeTo("1"); });

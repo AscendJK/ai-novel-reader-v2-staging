@@ -110,6 +110,13 @@ describe("deleteUserData（删用户全部数据）", () => {
     expect(getLocalUsers()).toEqual([]);
   });
 
+  it("R6E-6：旧版图谱行（character-graph:<用户>）也一并物理删除", async () => {
+    addLocalUser(VICTIM);
+    await sharedDB.settings.put({ key: `character-graph:${VICTIM}`, value: { graph: "旧的图谱" } });
+    await deleteUserData(VICTIM);
+    expect(await sharedDB.settings.get(`character-graph:${VICTIM}`), "死残留违反「当场物理消失」契约").toBeUndefined();
+  });
+
   it("用户库读不出（从没登录过就删）⇒ 不炸，账键与名单照走", async () => {
     addLocalUser("ghost-u");
     localStorage.setItem(`novel-reader-positions:ghost-u`, "账");

@@ -355,12 +355,14 @@ export class ZipVoiceTTSEngine {
    */
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
   /** 起播那一句带进来的错误出口；恢复播放那一腿没有 callbacks，靠它把同一句话说出去 */
-  private stallOnError: ((msg: string) => void) | undefined;
+  private stallOnError: ((msg: string, info?: { retryable?: boolean }) => void) | undefined;
   protected paused = false;
   // 用户在"生成间隙"（上一段播完、下一段生成中，currentSource 为 null）按下的
   // 暂停意图：此时 pause() 无源可停，靠本标志在下一段开播前挂起。
   // 不这样做的话生成完成后音频照常自动出声，暂停操作被无声吞掉。
   protected pauseRequested = false;
+  /** R6D-3：pause() 的调用计数——doResume 用它在 await 前后判"等待窗内有没有新按下" */
+  protected pauseSeq = 0;
   protected stopped = false;
   protected pausedAt = 0;
   protected startedAt = 0;
@@ -520,13 +522,14 @@ export class ZipVoiceTTSEngine {
    * 停摆收口（起播与恢复两条出口共用）：把这一句当作"没出声"结掉，并给界面一句实话。
    * 回 `false` 而不是 `true`——回 true 会让调用方推进下一句，用户就静默少听一句（R4-4 同一条规矩）。
    */
-  private handleStall(resolve: (played: boolean) => void, onError?: (msg: string) => void): void {
+  private handleStall(resolve: (played: boolean) => void, onError?: (msg: string, info?: { retryable?: boolean }) => void): void {
     console.warn("[TTS] 这一句的 onended 没来（播放停摆），按没出声收口");
     this.currentSource = null;
     this.currentBuffer = null;
     this.pendingPlayResolve = null;
     this.stopParagraphTracking();
-    onError?.(PLAY_STALL_MESSAGE);
+    // R6D-6：文案教用户"按播放"，代码却自己抢跑重试＝两条指令互相矛盾——挂起等用户
+    onError?.(PLAY_STALL_MESSAGE, { retryable: false });
     resolve(false);
   }
 
@@ -541,7 +544,7 @@ export class ZipVoiceTTSEngine {
   }
 
   /** 返回值＝**这一句到底出声没有**：没出声时 `playBuffer` 不许走 `onEnd`（R4-4） */
-  private playOneBuffer(buffer: AudioBuffer, onError?: (msg: string) => void): Promise<boolean> {
+  private playOneBuffer(buffer: AudioBuffer, onError?: (msg: string, info?: { retryable?: boolean }) => void): Promise<boolean> {
     return new Promise((resolve) => {
       const ctx = this.getAudioContext();
       const startPlayback = () => {
@@ -553,7 +556,8 @@ export class ZipVoiceTTSEngine {
           // 整句静默消失，播放栏上一个字都不说（R3-16）。回一句实话，且不标可重试：
           // 自动播放策略要的是用户手势，自己重试三次也抓不到那个手势。
           console.warn("[TTS] AudioContext 无法恢复（自动播放策略），这一句没出声");
-          onError?.("音频被浏览器按住（自动播放策略）：这一句没能出声。点一下页面任意处再继续。");
+          // R6D-6：自动重试抓不到用户手势，三遍重试＝三遍全量重生成白烧——交给用户点
+          onError?.("音频被浏览器按住（自动播放策略）：这一句没能出声。点一下页面任意处再继续。", { retryable: false });
           resolve(false);
           return;
         }
@@ -583,7 +587,7 @@ export class ZipVoiceTTSEngine {
           if (running) startPlayback();
           else {
             console.warn("[TTS] AudioContext.resume 后仍非 running，这一句没出声");
-            onError?.("音频被浏览器按住（自动播放策略）：这一句没能出声。点一下页面任意处再继续。");
+            onError?.("音频被浏览器按住（自动播放策略）：这一句没能出声。点一下页面任意处再继续。", { retryable: false }); // R6D-6
             resolve(false);
           }
         });
@@ -622,7 +626,7 @@ export class ZipVoiceTTSEngine {
    */
   async playBuffer(
     buffer: AudioBuffer,
-    callbacks: { onPlay?: () => void; onEnd?: () => void; onError?: (err: string) => void },
+    callbacks: { onPlay?: () => void; onEnd?: () => void; onError?: (err: string, info?: { retryable?: boolean }) => void },
     isCancelled?: () => boolean,
     text?: string,
     paragraphBreaks?: number[], paragraphIndices?: number[],
@@ -658,7 +662,7 @@ export class ZipVoiceTTSEngine {
     if (text && paragraphBreaks && paragraphIndices && paragraphIndices.length > 1 && onParagraphChange) {
       this.startParagraphTracking(buffer, text, paragraphBreaks, paragraphIndices, onParagraphChange);
     }
-    await this.playOneBuffer(buffer, (msg) => callbacks.onError?.(msg)).then((played) => {
+    await this.playOneBuffer(buffer, (msg, info) => callbacks.onError?.(msg, info)).then((played) => {
       // 没出声（自动播放被按住）就不许往下推（R4-4）：旧形状里照走 onEnd，整章会被"读"过去——
       // 每句都失败、每句都发一句错，而消息里那句「点一下页面任意处再继续」没有对应的停点。
       // 停在原地之后，消费者侧那几次重试会等用户的手势（`useAudioPlayer` 的 onError 那条路）。
@@ -678,7 +682,7 @@ export class ZipVoiceTTSEngine {
       if (this.stopped || isCancelled?.()) return;
       await this.playBuffer(
         buffer,
-        { onPlay: () => callbacks.onPlay?.(), onEnd: () => callbacks.onEnd?.(), onError: (err) => callbacks.onError?.(err) },
+        { onPlay: () => callbacks.onPlay?.(), onEnd: () => callbacks.onEnd?.(), onError: (err, info) => callbacks.onError?.(err, info) },
         isCancelled, text, paragraphBreaks, paragraphIndices, onParagraphChange,
       );
     } catch (err) {
@@ -690,6 +694,7 @@ export class ZipVoiceTTSEngine {
 
   pause(): void {
     // 无论是否有正在播放的 source 都要记录暂停意图（生成间隙消费）
+    this.pauseSeq++; // R6D-3：doResume 靠它在 await 前后判"等待窗内有没有新按下"
     this.pauseRequested = true;
     if (this.currentSource && !this.paused) {
       try {
@@ -731,10 +736,20 @@ export class ZipVoiceTTSEngine {
 
   private async doResume(): Promise<boolean> {
     const ctx = this.getAudioContext();
+    const pauseSeqAtEntry = this.pauseSeq;
     const running = await this.tryResumeContext(ctx);
     // await 期间可能已被 stop()/seek/新朗读作废：此时 currentBuffer 已换或清空，
     // 必须重新取值并复查状态，否则会凭空造出一条属于上一轮的播放链
     if (!running || this.stopped || !this.paused || !this.currentBuffer) return false;
+    // R6D-3：等待窗内（await 期间）用户又按了暂停——pause() 无 source 可停、不清
+    // paused，只自增 pauseSeq。seq 变了＝窗内新到的那一记：窗开之后不得出声，
+    // 消费掉它、保持暂停 UI，等下一次 resume 再恢复。（pauseRequested 旧账已在
+    // resume() 入口清掉，不参与判断。）
+    if (this.pauseSeq !== pauseSeqAtEntry) {
+      this.pauseRequested = false;
+      this.paused = true;
+      return false;
+    }
     const buffer = this.currentBuffer;
     const resolve = this.pendingPlayResolve;
     const source = ctx.createBufferSource();
@@ -1449,9 +1464,9 @@ export class TTSManager {
             this.currentChunkIndex++;
             this.speakNextChunk();
           },
-          onError: (err) => {
+          onError: (err, info) => {
             if (this.stopped || this.generationId !== genId) return;
-            this.callbacks.onError?.(err);
+            this.callbacks.onError?.(err, info);
           },
         },
         () => this.stopped || this.generationId !== genId,

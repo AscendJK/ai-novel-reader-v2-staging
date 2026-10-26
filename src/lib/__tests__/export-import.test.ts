@@ -584,4 +584,14 @@ describe("导入在飞时换身份：出口那两把键不许跟着漂", () => {
     expect(localStorage.getItem(`novel-reader-positions:${OTHER}`), "乙的键被甲的备份灌了").toBeNull();
     expect(localStorage.getItem(`novel-reader-last-opened:${OTHER}`), "「最后打开」同理").toBeNull();
   });
+
+  it("R6E-2：lastOpened 与 readingPositions 同一口径——合并不整份覆盖，备份之外的书排序不塌", async () => {
+    localStorage.setItem(`novel-reader-last-opened:${ME}`, JSON.stringify({ "book-a": 500, "book-b": 400 }));
+    await importFromJSON(jsonFile({
+      novels: [],
+      lastOpened: { "book-c": 300 },
+    }));
+    const got = JSON.parse(localStorage.getItem(`novel-reader-last-opened:${ME}`) ?? "{}");
+    expect(got, "整份覆盖会把备份之外的书排序塌回导入顺序").toEqual({ "book-a": 500, "book-b": 400, "book-c": 300 });
+  });
 });

@@ -141,8 +141,9 @@ describe("下载前的磁盘余量", () => {
 
   it("余量不够时挡住，文案含要求量与实际量", () => {
     const fsImpl = mk(120 * 1024 * 1024) as never;
+    const minMb = Math.round(MIN / 1024 / 1024);
     expect(() => checkDiskSpace({ dir: "/srv/models", minBytes: MIN, fsImpl })).toThrow(
-      /磁盘空间不足：需要至少 500MB，\/srv\/models 当前可用 120MB/
+      new RegExp(`磁盘空间不足：需要至少 ${minMb}MB，/srv/models 当前可用 120MB`)
     );
   });
 

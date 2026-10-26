@@ -704,7 +704,10 @@ function downloadFromGitHubTar(url, archiveName, targetDir, requiredFiles, onPro
  * 下载并解压资源（Gitee 优先，GitHub 备选，含完整校验）
  * @param {Function} onProgress - 进度回调 (step, detail)
  */
-const MIN_DISK_SPACE_BYTES = 500 * 1024 * 1024; // 500MB
+// R6G-07：守卫阈值按**流水峰值**估——4 分卷(~1.3GB)＋拼接产物(~330MB)＋解压目录(~640MB)
+// ＋cpSync 目标(~640MB) 在 cleanup 之前短暂并存，峰值 ≈1.9GB。旧的 500MB 让守卫放行
+// 之后死在解压/复制段的 ENOSPC，真因（磁盘满）被"7z 解压失败"盖住。
+const MIN_DISK_SPACE_BYTES = 2200 * 1024 * 1024; // 2.2GB
 
 /**
  * 下载前的磁盘余量守卫（判据在 lib，那边有用例）
@@ -741,6 +744,7 @@ async function downloadAndExtract(giteeParts, githubUrl, archiveName, targetDir,
   // L1 fix: 检查磁盘空间
   assertDiskSpace(TTS_CACHE_DIR);
 
+  let lastGiteeError = "（Gitee 腿没有配置分卷，根本没尝试）";
   // 优先 Gitee（仅当配置了分卷；模型包已切 GitHub 官方源，分卷为空时跳过）
   if (giteeParts && giteeParts.length > 0) {
     try {
@@ -750,7 +754,8 @@ async function downloadAndExtract(giteeParts, githubUrl, archiveName, targetDir,
       return;
     } catch (e) {
       if (signal?.aborted) throw e;
-      console.warn(`[tts-proxy] Gitee 失败: ${e.message}，尝试 GitHub`);
+      lastGiteeError = e instanceof Error ? e.message : String(e);
+      console.warn(`[tts-proxy] Gitee 失败: ${lastGiteeError}，尝试 GitHub`);
       onProgress?.("Gitee 失败", e.message + "，切换 GitHub...");
       if (fs.existsSync(targetDir)) {
         try { fs.rmSync(targetDir, { recursive: true }); } catch {}
@@ -765,7 +770,9 @@ async function downloadAndExtract(giteeParts, githubUrl, archiveName, targetDir,
     onProgress?.("完成", "GitHub 下载成功");
     return;
   }
-  throw new Error("Gitee 下载失败，且无 GitHub 备选源。请检查 Gitee Release 文件。");
+  // R6G-10：兜底那一发不许吞真因——404/断网/7z 缺失/磁盘满是四件不同的事，
+  // 用户只看到一句通用话会把人支去"检查 Release 文件"这条死路。
+  throw new Error(`Gitee 下载失败，且无 GitHub 备选源（${giteeParts?.length ?? 0} 个分卷）。最后一次失败的原因：${lastGiteeError}。请按这个原因排查（Release 文件缺失/网络不通/7z 未安装/磁盘满各有各的解法）。`);
 }
 
 /**

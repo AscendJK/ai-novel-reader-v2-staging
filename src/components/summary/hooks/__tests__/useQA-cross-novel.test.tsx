@@ -12,8 +12,9 @@ import { useQA } from "../useQA";
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
-  const promise = new Promise<T>((r) => { resolve = r; });
-  return { promise, resolve };
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((r, j) => { resolve = r; reject = j; });
+  return { promise, resolve, reject };
 }
 
 describe("useQA 跨书隔离", () => {
@@ -55,5 +56,32 @@ describe("useQA 跨书隔离", () => {
     // A 的历史必须还是"自己的问题 + 自己的回答"，不掺 B 的消息
     rerender({ novelId: "A" });
     expect(result.current.qaMessages.map((m) => m.content).sort()).toEqual(["甲的答复", "甲的问题"]);
+  });
+
+  it("R6B-6：失败在切书之后才回来 ⇒ 错误条不写到新书面板", async () => {
+    const ask = vi.fn();
+    const gate = deferred<never>();
+    ask.mockReturnValue(gate.promise);
+
+    const { result, rerender } = renderHook(
+      ({ novelId }: { novelId: string }) => useQA({
+        novelId,
+        askCustomQuestion: ask,
+        generateRangeSummary: vi.fn(),
+        clearQaCache: vi.fn(),
+      }),
+      { initialProps: { novelId: "A" } }
+    );
+
+    act(() => { result.current.setCustomQuestion("甲的问题"); });
+    let submitting: Promise<void>;
+    act(() => { submitting = result.current.handleSubmitQuestion(); });
+    await act(async () => { await Promise.resolve(); });
+
+    // 换到 B 之后再让 A 的那发失败
+    rerender({ novelId: "B" });
+    await act(async () => { gate.reject(new Error("厂商炸了")); await submitting!; });
+
+    expect(result.current.qaError, "B 的面板挂着 A 的失败＝错误条没挂书").toBeNull();
   });
 });

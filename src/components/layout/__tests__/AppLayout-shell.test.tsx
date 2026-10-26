@@ -155,7 +155,8 @@ vi.mock("@/sync/sync-client", () => ({ syncClient: { isLoggedIn: false, user: "�
 vi.mock("@/lib/api-client", () => ({ getServerUrl: () => "https://backend.invalid" }));
 vi.mock("@/lib/check-version", () => ({ checkVersion: vi.fn() }));
 vi.mock("@/db/repositories", () => ({
-  loadAllNovels: vi.fn(async () => []),
+  loadAllNovels: vi.fn(async () => { throw new Error("R6E-5: 启动不许再整库读正文——改走 loadAllNovelMeta"); }),
+  loadAllNovelMeta: vi.fn(async () => []),
   loadSummaries: vi.fn(async () => []),
   getLocalUsers: () => ["甲"],
   cleanupDeletedRecords: vi.fn(async () => {}),

@@ -1084,6 +1084,14 @@ export async function deleteUserData(username: string, hooks?: { onBlocked?: () 
     localStorage.removeItem(key);
   }
 
+  // 6b. R6E-6：旧版图谱（v4 之前）住在 `sharedDB.settings["character-graph:<用户>"]`——
+  // 迁移注释（database.ts）明写那一行还在、只是不再被读。删用户的契约是"这个人名下的
+  // 一切当场物理消失"，这行 AI 生成的图谱 JSON（可达几十 KB）不能当死残留留在盘上；
+  // 同名登录的下一个人也不该继承它。
+  await sharedDB.settings.delete(`character-graph:${username}`).catch((e) => {
+    console.warn("[deleteUserData] 清理旧版图谱行失败:", e);
+  });
+
   // 7. 从本地用户列表移除
   removeLocalUser(username);
 }

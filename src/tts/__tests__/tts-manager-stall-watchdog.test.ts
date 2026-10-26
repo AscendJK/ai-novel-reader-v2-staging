@@ -147,6 +147,9 @@ describe("播放停摆兜底", () => {
     await vi.advanceTimersByTimeAsync(STALL_MS);
 
     expect(cb.onError.mock.calls.some((c) => String(c[0]).includes("朗读停住了")), `没报停摆：${JSON.stringify(cb.onError.mock.calls)}`).toBe(true);
+    // R6D-6：停摆那一句也不许自动重试——文案教用户"按播放"，代码抢跑重试是两条指令
+    const stallCall = cb.onError.mock.calls.find((c) => String(c[0]).includes("朗读停住了"));
+    expect(stallCall?.[1]).toEqual({ retryable: false });
     expect(cb.onChunkEnd, "把停摆当播完＝静默少读一句").not.toHaveBeenCalled();
     expect(cb.onEnd, "整章没读完，不许报『读完了』").not.toHaveBeenCalled();
     expect(manager.isPlaying(), "停摆之后界面不许还显示在播").toBe(false);

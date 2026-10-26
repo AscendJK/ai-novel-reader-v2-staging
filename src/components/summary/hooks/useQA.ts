@@ -86,12 +86,14 @@ interface UseQAReturn {
 
 interface UseQAOptions {
   novelId: string;
+  /** 本书总章数（R6B-2 的上界闸）；调用方没有就传 undefined＝不校验 */
+  chapterCount?: number;
   askCustomQuestion: (question: string, history: { role: "user" | "assistant"; content: string }[]) => Promise<{ answer: string; tokensUsed: number; droppedTurns?: number } | null>;
   generateRangeSummary: (from: number, to: number) => Promise<{ id: string; title: string; content: string; tokensUsed: number; createdAt: number; metadata?: AnalysisMetadata } | null>;
   clearQaCache: () => void;
 }
 
-export function useQA({ novelId, askCustomQuestion, generateRangeSummary, clearQaCache }: UseQAOptions): UseQAReturn {
+export function useQA({ novelId, chapterCount, askCustomQuestion, generateRangeSummary, clearQaCache }: UseQAOptions): UseQAReturn {
   // R-58：只取三个 action（稳定 identity）。原先订阅整个 store，任何一次 save 都会
   // 让下面所有 useCallback 重建并连带 QA 面板整体重渲染
   const getData = useQADataStore((st) => st.getData);
@@ -183,18 +185,21 @@ export function useQA({ novelId, askCustomQuestion, generateRangeSummary, clearQ
       const result = await askCustomQuestion(question, currentHistory);
       if (result) {
         addMessage("assistant", result.answer, result.tokensUsed, result.droppedTurns ?? 0);
-      } else {
+      } else if (mountedNovelIdRef.current === novelId) {
+        // R6B-6：异步回来的 setState 一律挂书——书已切走时，旧书的失败不写到新书面板
         setQaError("问答失败，请重试");
       }
     } catch (err) {
       // 用户主动取消：静默返回（保留已发出的用户消息，不显示错误）
       if (err instanceof Error && err.name === "AbortError") return;
-      setQaError(err instanceof Error ? err.message : "问答失败");
+      if (mountedNovelIdRef.current === novelId) setQaError(err instanceof Error ? err.message : "问答失败");
     } finally {
       qaSubmitRef.current = false;
+      // loading 不挂书：qaLoading 驱动的是"这一轮提交"的闸与转圈，切书后面板读的是
+      // 新书数据、qaLoading 仍属这一轮在飞的发——让它如实走完（与 R-80 消息流那半不同）
       setQaLoading(false);
     }
-  }, [customQuestion, askCustomQuestion, addMessage]);
+  }, [customQuestion, askCustomQuestion, addMessage, novelId]);
 
   const handleRangeSummary = useCallback(async () => {
     const from = parseInt(rangeFrom, 10);
@@ -205,6 +210,12 @@ export function useQA({ novelId, askCustomQuestion, generateRangeSummary, clearQ
     }
     if (to - from + 1 > 20) {
       setQaError("范围不能超过 20 章");
+      return;
+    }
+    // R6B-2：上界必须落在书内——整段越界时 loadChapters 返回空数组，会把
+    // "共 0 章"的空 prompt 发给模型、垃圾卡片当成功；部分越界也会白丢几章。
+    if (chapterCount !== undefined && to > chapterCount) {
+      setQaError(`上界超出本书章数（共 ${chapterCount} 章），请检查输入`);
       return;
     }
     // 与提问共用同一把闸：两者过去都读 qaLoading，本就是要互相挡（一次只跑一个 AI 活儿）
@@ -220,12 +231,12 @@ export function useQA({ novelId, askCustomQuestion, generateRangeSummary, clearQ
         setRangeTo("");
       }
     } catch (err) {
-      setQaError(err instanceof Error ? err.message : "范围总结失败");
+      if (mountedNovelIdRef.current === novelId) setQaError(err instanceof Error ? err.message : "范围总结失败");
     } finally {
       qaSubmitRef.current = false;
       setQaLoading(false);
     }
-  }, [rangeFrom, rangeTo, generateRangeSummary, setRangeResults]);
+  }, [rangeFrom, rangeTo, generateRangeSummary, setRangeResults, novelId, chapterCount]);
 
   const handleClearQaCache = useCallback(() => {
     clearQaCache();

@@ -82,6 +82,7 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
 
   const qaHook = useQA({
     novelId: currentNovel?.id || "",
+    chapterCount: currentNovel?.chapterCount,
     askCustomQuestion,
     generateRangeSummary,
     clearQaCache,

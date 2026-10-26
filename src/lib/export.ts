@@ -404,7 +404,10 @@ export async function importFromJSON(file: File): Promise<{
   }
   if (data.lastOpened && typeof data.lastOpened === "object") {
     try {
-      localStorage.setItem(lastOpenedKey, JSON.stringify(data.lastOpened));
+      // R6E-2：与 readingPositions 同一口径——合并，不整份覆盖。整份覆盖会把
+      // 备份之后打开过的书"最近打开"全部抹掉，书架排序塌回导入顺序。
+      const existingLastOpened = JSON.parse(localStorage.getItem(lastOpenedKey) || "{}");
+      localStorage.setItem(lastOpenedKey, JSON.stringify({ ...existingLastOpened, ...data.lastOpened }));
     } catch { /* 配额满时忽略，不影响主数据 */ }
   }
 

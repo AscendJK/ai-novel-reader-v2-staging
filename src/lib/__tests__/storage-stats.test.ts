@@ -66,7 +66,7 @@ beforeEach(async () => {
   localStorage.setItem("sync-username", USER);
   setCurrentUser(USER);
   const udb = getUserDB();
-  await Promise.all([udb.novels.clear(), udb.chapters.clear(), udb.summaries.clear(), udb.notes.clear(), udb.maps.clear(), udb.graphs.clear()]);
+  await Promise.all([udb.novels.clear(), udb.chapters.clear(), udb.summaries.clear(), udb.notes.clear(), udb.maps.clear(), udb.graphs.clear(), udb.cloudPendingBlobs.clear()]);
   await sharedDB.settings.clear();
   vi.mocked(computeRagCacheSize).mockResolvedValue(1024);
   vi.mocked(computeTTSCacheSize).mockResolvedValue(2048);
@@ -98,6 +98,28 @@ describe("六格的账", () => {
     breakdown = await getStorageBreakdown();
     expect(cat("user-data").detail).toBe("未登录");
     expect(cat("user-data").bytes).toBe(0);
+  });
+
+  it("R6E-4：待传云端的原文字节计入小说数据格，明细要点名", async () => {
+    const udb = getUserDB();
+    await udb.cloudPendingBlobs.put({ hash: "h1", novelId: "b1", fileName: "a.txt", bytes: new ArrayBuffer(100), savedAt: 1 } as never);
+    breakdown = await getStorageBreakdown();
+    const c = cat("user-data");
+    expect(c.bytes).toBeGreaterThanOrEqual(100);
+    expect(c.detail).toContain("1 条待传原文");
+  });
+
+  it("R6E-4：统计失败 ≠ 未登录——失败时说的是失败，不许给登录用户假读数", async () => {
+    const udb = getUserDB();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const origEach = udb.chapters.each.bind(udb.chapters);
+    vi.spyOn(udb.chapters, "each").mockRejectedValue(new Error("库被占用"));
+    breakdown = await getStorageBreakdown();
+    vi.mocked(udb.chapters.each).mockRestore?.();
+    udb.chapters.each = origEach;
+    warn.mockRestore();
+    expect(cat("user-data").detail).toContain("统计失败");
+    expect(cat("user-data").detail).not.toBe("未登录");
   });
 
   it("章节全文按 UTF-16 两字节算，明细里的本/章/条数要数得对", async () => {

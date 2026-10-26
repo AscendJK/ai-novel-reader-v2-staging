@@ -183,6 +183,35 @@ beforeEach(() => {
 });
 
 describe("R-41 Kokoro resume：AudioContext 挂起时必须放弃而非静默卡死", () => {
+  it("R6D-3：resume 等待窗内按暂停 ⇒ 窗开之后不得出声（保持暂停，不建 source）", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(40);
+    // 先正常暂停一次，再进 resume 等待窗（iOS 中断后按继续的那一形）
+    manager.pause();
+    await flush(10);
+    ctxState.state = "suspended";
+    ctxState.resumeBehavior = "deferred";
+    const resuming = manager.resume();
+    await flush(20);
+    // 等待窗内用户**又**按了暂停：此刻没有 source 可停，pause() 只置 pauseRequested
+    manager.pause();
+    expect(manager.isPaused()).toBe(true);
+    // 放行 resume：守卫缺席时这里会照常建 source 出声，UI 却停在暂停态
+    ctxState.state = "running";
+    ctxState.resolveDeferredResume?.();
+    const ok = await resuming;
+    expect(ok, "等待窗内的暂停要被如实消费（返回 false＝未恢复）").toBe(false);
+    expect(ctxState.createSourceCalls, "窗开之后不许建新 source 出声").toBe(1);
+    expect(manager.isPaused()).toBe(true);
+    expect(cb.onResume).not.toHaveBeenCalled();
+    manager.stop();
+    await chain;
+  });
+
   it("resume 被拒（context 仍 suspended）→ 不创建 source、保持暂停、返回 false；再次 resume 成功后继续朗读", async () => {
     const manager = new TTSManager();
     manager.setEngine("zipvoice");
@@ -298,6 +327,8 @@ describe("R-41 Kokoro resume：AudioContext 挂起时必须放弃而非静默卡
 
     expect(cb.onError, "这一句没出声必须报出来").toHaveBeenCalled();
     expect(String(cb.onError.mock.calls[0][0])).toContain("音频被浏览器按住");
+    // R6D-6：这一类不许带 retryable——自动重试抓不到用户手势，三遍重试＝三遍全量重生成
+    expect(cb.onError.mock.calls[0][1]).toEqual({ retryable: false });
     expect(cb.onChunkEnd, "报了错还照样推进：消息里那句『点一下再继续』没有对应的停点").not.toHaveBeenCalled();
     expect(cb.onEnd).not.toHaveBeenCalled();
 
