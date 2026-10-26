@@ -11,7 +11,6 @@
  * 但**脱离文档的节点必须量出全零 rect**（isConnected 检查）——那正是冻死检测的机制。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useEffect } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { useContinuousScroll } from "../useContinuousScroll";
 
@@ -57,12 +56,9 @@ function installGeometry() {
   };
 }
 
-let api: ReturnType<typeof useContinuousScroll>;
 function Host({ ids }: { ids: string[] }) {
   const chapters = ids.map(mk);
-  const local = useContinuousScroll({ novelId: "novel-1", chapters, onChapterChange, enabled: true });
-  useEffect(() => { api = local; });
-  const { containerRef, topSentinelRef, bottomSentinelRef } = local;
+  const { containerRef, topSentinelRef, bottomSentinelRef } = useContinuousScroll({ novelId: "novel-1", chapters, onChapterChange, enabled: true });
   return (
     <div ref={containerRef} data-testid="container">
       <div ref={topSentinelRef} />
