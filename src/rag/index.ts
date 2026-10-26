@@ -101,6 +101,9 @@ onCacheEviction((evicted) => {
       indexCache.delete(e.id);
       useRAGStore.getState().removeLruKey(e.id);
     }
+    // 第七轮 P2：嵌入检索层的模块 LRU 也持着同一份向量引用——漏了它，
+    // IDB 行淘汰后 LRU_CACHE 里留孤儿，「清除所有缓存」清不掉（上限内可滞留很久）
+    lruDelete(e.id);
     chunksMemCache.delete(e.id);
   }
 });
@@ -347,9 +350,19 @@ export async function clearCache(novelId?: string, engine?: string) {
     store.removeLruKey(key);
   } else if (novelId) {
     // Clear all engines for a novel
-    const keysToDelete: string[] = [];
+    // 第七轮 P2：键清单不能只看 indexCache——新开会话（内存空、cachedKeys 已由挂载种子
+    // 填好）时重导换编码，这里清掉 IDB 全部行却一个 cachedKey 都不摘：书架「已缓存」
+    // 徽章说假话，还把自动下载腿挡在假键上。键集＝内存里那本 ∪ IDB 里那本。
+    const keysToDelete = new Set<string>();
     for (const [key, entry] of indexCache) {
-      if (entry.novelId === novelId) keysToDelete.push(key);
+      if (entry.novelId === novelId) keysToDelete.add(key);
+    }
+    try {
+      for (const key of await db.ragCache.where("novelId").equals(novelId).primaryKeys()) {
+        keysToDelete.add(String(key));
+      }
+    } catch (e) {
+      console.warn("[rag] 读 IDB 键集失败，按内存清单清:", e);
     }
     // 标记正在清除，防止 buildIndex 加载到旧数据
     for (const key of keysToDelete) clearingKeys.add(key);

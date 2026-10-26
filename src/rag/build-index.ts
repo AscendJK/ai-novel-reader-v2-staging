@@ -91,6 +91,7 @@ async function triggerBuild(novelId: string, engine: string): Promise<BuildTrigg
   const resp = await apiFetch(`/api/rag/${novelId}/build`, {
     method: "POST",
     body: JSON.stringify({ engine }),
+    timeoutMs: 60_000, // 第七轮 P2：轮询链三发全部无超时——半开连接悬挂到天荒地老
   });
 
   if (!resp.ok) {
@@ -142,7 +143,8 @@ interface PollResult {
  */
 async function fetchBuildStatus(novelId: string, engine: string): Promise<PollResult> {
   const resp = await apiFetch(
-    `/api/rag/${novelId}/status?engine=${encodeURIComponent(engine)}`
+    `/api/rag/${novelId}/status?engine=${encodeURIComponent(engine)}`,
+    { timeoutMs: 30_000 }, // 第七轮 P2：同 triggerBuild——悬挂请求不许无界
   );
 
   if (!resp.ok) {
@@ -172,7 +174,9 @@ export async function downloadAndCacheIndex(options: DownloadOptions): Promise<D
   const cacheKey = `${novelId}-${engine}`;
 
   const resp = await apiFetch(
-    `/api/rag/${novelId}/index?engine=${encodeURIComponent(engine)}`
+    `/api/rag/${novelId}/index?engine=${encodeURIComponent(engine)}`,
+    // 大文件下载给足窗口（几分钟级），但必须有界——无界的 body 读取没有看门狗
+    { timeoutMs: 600_000 },
   );
 
   if (!resp.ok) {
@@ -379,6 +383,8 @@ async function doBuild(options: BuildOptions & { buildKey: string }): Promise<Do
     let failCount = 0;
     let elapsed = 0;
     let hasBeenBuilding = false; // 跟踪是否已经开始构建
+    let inFlight = false; // 第七轮 P2：上一发没落定就不发新的——超时窗（30s）远大于轮询间隔（3s），
+    // 不设单飞的话悬挂期间每 3s 还会叠发新的
 
     const timer = setInterval(async () => {
       // 检查取消
@@ -387,6 +393,7 @@ async function doBuild(options: BuildOptions & { buildKey: string }): Promise<Do
         reject(new Error("操作已取消"));
         return;
       }
+      if (inFlight) return;
 
       // 检查超时
       elapsed += pollInterval;
@@ -397,6 +404,7 @@ async function doBuild(options: BuildOptions & { buildKey: string }): Promise<Do
       }
 
       try {
+        inFlight = true;
         const result = await fetchBuildStatus(novelId, engine);
         failCount = 0;
 
@@ -458,6 +466,8 @@ async function doBuild(options: BuildOptions & { buildKey: string }): Promise<Do
           clearInterval(timer);
           reject(new Error("无法连接服务器，构建状态已停止更新"));
         }
+      } finally {
+        inFlight = false;
       }
     }, pollInterval);
 

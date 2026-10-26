@@ -91,3 +91,11 @@ describe("TTS 配置的「校验着却不用」防复发（第七轮 P2）", () 
     expect(read("server/admin.html")).toMatch(/backupClickBound/);
   });
 });
+
+describe("rag/index.ts 的 IDB 淘汰清理（P2）", () => {
+  it("onCacheEviction 处理器必须调 lruDelete（否则 LRU_CACHE 留孤儿向量，「清除缓存」清不干净）", () => {
+    const src = read("src/rag/index.ts");
+    const block = src.slice(src.indexOf("onCacheEviction((evicted)"), src.indexOf("onCacheEviction((evicted)") + 400);
+    expect(block, "淘汰回调里必须释放嵌入检索层的 LRU 引用").toMatch(/lruDelete\(e\.id\)/);
+  });
+});

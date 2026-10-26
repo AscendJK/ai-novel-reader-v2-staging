@@ -201,6 +201,23 @@ describe("clearCache 三分支", () => {
     expect(getRetriever(N1, "tfidf")).toBeUndefined();
   });
 
+  // 第七轮 P2：键清单不能只看 indexCache——新开会话（内存空、cachedKeys 已由挂载种子
+  // 填好）时重导换编码，这里清掉 IDB 全部行却一个 cachedKey 都不摘：书架「已缓存」徽章
+  // 说假话，还把自动下载腿挡在假键上。键集＝内存里那本 ∪ IDB 里那本。
+  it("内存空时整本清理也要摘 cachedKeys（键集并入 IDB 主键）", async () => {
+    await seedNovel();
+    await buildIndex(N1, CHAPTERS, "tfidf");
+    await clearCache();
+    // 模拟陈旧标签页：IDB 行在、cachedKeys 种子还在、内存 indexCache 已空
+    useRAGStore.getState().addCachedKey(`${N1}-tfidf`);
+    await sharedDB.ragCache.put({ id: `${N1}-tfidf`, novelId: N1, engine: "tfidf", vectorsBuffer: new ArrayBuffer(8), chunks: [], dim: 4, chunkCount: 1, createdAt: 1, lastAccessed: 1, accessCount: 1 });
+    expect(useRAGStore.getState().hasCachedKey(`${N1}-tfidf`)).toBe(true);
+
+    await clearCache(N1);
+    expect(useRAGStore.getState().hasCachedKey(`${N1}-tfidf`), "IDB 行删了，假徽章必须跟着摘").toBe(false);
+    expect(await sharedDB.ragCache.get(`${N1}-tfidf`)).toBeUndefined();
+  });
+
   it("全站支：全清（内存＋IDB＋store 计数归零）", async () => {
     await seedNovel();
     await buildIndex(N1, CHAPTERS, "tfidf");
