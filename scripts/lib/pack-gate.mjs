@@ -229,6 +229,10 @@ const BUILD_ROOT_FILES = [
   // R6H-3：样式管道两只配置直接决定产物 CSS——漏在这里＝改了主题不重 build 也判 fresh
   "tailwind.config.js",
   "postcss.config.js",
+  // 第七轮 P2：build 链是 vite build && node scripts/inject-coi.cjs，产物 sw.js 的 COI 段
+  // 来自这两只——漏掉＝改 COI 不重 build 判 fresh，发出去的包带旧注入（serve-dist 同款已在）
+  "scripts/coi-sw.js",
+  "scripts/inject-coi.cjs",
 ];
 /** 摊输入树时跳过的目录：不进 bundle、或根本不是本仓库的产物 */
 const BUILD_SKIP_DIRS = new Set([".git", "dist", "node_modules", "release", "__tests__"]);

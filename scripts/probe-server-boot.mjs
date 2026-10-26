@@ -51,10 +51,13 @@ const realDirBefore = snapshotRealDataDir();
 
 // 结构判据：证书与 tts 中转目录在启动期不一定有写动作（观测不到），所以用"不许再出现
 // 硬编码 data 目录"来盯——任何人把某处写回硬路径，这里立刻红。
-// 两种拼法都算：字符串里带 `/data/`（`"../data/x"`、`new URL("./data/x", …)`），
-// 以及 `path.join(__dirname, "data", …)`。刻意不匹配 `"data"` 单独成词——
-// 流事件 `on("data", …)` 到处在用，那样会把判据淹成噪音。
-const DATA_HARDCODE = /["'`][^"'`\n]*\bdata\/|__dirname\s*,\s*["']data["']/;
+// 三种拼法都算：①字符串里带 `/data/`（`"../data/x"`、`new URL("./data/x", …)`）；
+// ②`path.join(__dirname, "data", …)`；③`path.join/resolve(x, …, "data")` 尾参整词
+// （第七轮 P2：`path.join(__dirname, "..", "data")` 这三种更深一层的拼法曾实测 MISS——
+// R3-6 那次病灶在 server 根，防复发网对"上一级再进 data"是漏的）。
+// 仍刻意不匹配 `"data"` 单独成词——流事件 `on("data", …)` 到处在用，那样会把判据淹成
+// 噪音；③限定在 path.join/resolve 调用里，`on("data")` 咬不到。
+const DATA_HARDCODE = /["'`][^"'`\n]*\bdata\/|__dirname\s*,\s*["']data["']|path\s*\.\s*(?:join|resolve)\s*\([^)\n]*["'][^"'\n]*\bdata["']/;
 // 注释里出现 `../../data/key.pem` 这种说法是写给后人看的，不算硬编码。
 // 先去块注释、再丢掉以 // 或 * 开头的行——判据要抓的是会执行的那一行。
 const codeOnly = (text) =>
@@ -64,7 +67,9 @@ const codeOnly = (text) =>
     .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
     .join("\n");
 const hardcoded = [];
-for (const sub of ["", "routes", "lib"]) {
+// 第七轮 P2：middleware 三只此前整目录漏扫——判据名宣称"server/ 里除 data-paths.mjs
+// 外不再硬编码"，名字开出去的口径扫描面就得覆盖整个 server/
+for (const sub of ["", "routes", "lib", "middleware"]) {
   const dir = path.join(repoRoot, "server", sub);
   for (const f of fs.readdirSync(dir)) {
     if (!/\.(js|mjs)$/.test(f)) continue;

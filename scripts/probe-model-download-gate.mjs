@@ -174,8 +174,10 @@ try {
   setBadLeg("silent");
   clearCacheFor(SMALL);
   const m1 = await pull(keepA, SMALL);
+  // 第七轮 P2：假腿命中数必须进断言（原先只进 detail）——产品侧哪天不再把 mirrorHost
+  // 排第一，坏腿直接被跳过、请求直奔好镜像，三臂会全绿而「空闲闸」这一核心行为零覆盖。
   check("M1 不回话的镜像在空闲窗内被掐掉、换下一镜像下全（旧形状在这要挂满 120 秒）",
-    m1.status === 200 && m1.body.equals(SMALL_BYTES) && m1.ms < 20000,
+    m1.status === 200 && m1.body.equals(SMALL_BYTES) && m1.ms < 20000 && hits.silent >= 1,
     `status=${m1.status} 字节对=${m1.body.equals(SMALL_BYTES)} 用时=${m1.ms}ms（上限 20000）silent 命中=${hits.silent}`);
 
   // M2：坏的那只喂半截就停手
@@ -184,7 +186,7 @@ try {
   const m2 = await pull(keepA, SMALL);
   const inCache = fs.existsSync(cacheFileOf(SMALL)) ? fs.readFileSync(cacheFileOf(SMALL)) : null;
   check("M2 半截那一发没落进缓存：交回来的与库里躺着的都是完整那一份",
-    m2.status === 200 && m2.body.equals(SMALL_BYTES) && !!inCache && inCache.equals(SMALL_BYTES),
+    m2.status === 200 && m2.body.equals(SMALL_BYTES) && !!inCache && inCache.equals(SMALL_BYTES) && hits.stall >= 1,
     `status=${m2.status} 客户端字节对=${m2.body.equals(SMALL_BYTES)} 缓存=${inCache ? `${inCache.length}B 对=${inCache.equals(SMALL_BYTES)}` : "没有"} stall 命中=${hits.stall}`);
   check("M2b 缓存目录里没有 .tmp- 残留（半途而废那一发自己擦干净）", tmpResidue().length === 0, `残留=${tmpResidue().join(",") || "无"}`);
 
@@ -194,7 +196,7 @@ try {
   const m3 = await pull(keepA, BIG);
   const stat3 = fs.existsSync(cacheFileOf(BIG)) ? fs.statSync(cacheFileOf(BIG)) : null;
   check("M3 一只 32MB 的模型下得完、字节全对、整份落进缓存（空闲计时被每一块重置）",
-    m3.status === 200 && m3.body.length === BIG_LEN && !!stat3 && stat3.size === BIG_LEN,
+    m3.status === 200 && m3.body.length === BIG_LEN && !!stat3 && stat3.size === BIG_LEN && hits.silent >= 1,
     `status=${m3.status} 收到=${m3.body.length} 缓存=${stat3 ? stat3.size : "没有"} 用时=${m3.ms}ms`);
 
   // M5：第二次请求同一只文件不许再出网

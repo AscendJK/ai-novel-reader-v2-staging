@@ -1,0 +1,73 @@
+/**
+ * 工程判据面的防漂移锚（第七轮 P2 批次）。四格全是"判据的判据"：
+ *
+ * ① CI 探针串必须与本地 verify 等价：pages.yml 与 release-backend.yml 曾漏挂第 12 只
+ *    probe:tts-timer（verify 链 12 只、CI 只挂 11）——本机 verify 与 CI 从此不等价，
+ *    R6G-03「ready 前不踢人」判据在两条 CI 上都无回归。这条锚从 package.json 的
+ *    verify 串里**现提取**探针名单，逐只到两条 workflow 里找，加探针忘挂 CI 会当场红。
+ * ② pack-gate 第⑥格（dist 新鲜度）的 build 输入树必须含 COI 两只真实输入：
+ *    build 链是 `vite build && node scripts/inject-coi.cjs`，sw.js 的 COI 段来自
+ *    `scripts/coi-sw.js`——漏掉＝改 COI 不重 build 判 fresh，发出去的包带旧注入。
+ * ③ probe-server-boot 的 DATA_HARDCODE 判据：扫描面必须含 server/middleware/，
+ *    正则必须咬得住三种最自然的硬编码拼法（实测 MISS 过的形状）。
+ */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const root = path.resolve(fileURLToPath(import.meta.url), "../../..");
+const read = (p: string) => readFileSync(path.join(root, p), "utf8");
+
+describe("CI 探针串与本地 verify 等价", () => {
+  const verifyScript = JSON.parse(read("package.json")).scripts.verify as string;
+  const probes = [...verifyScript.matchAll(/npm run (probe:[\w-]+)/g)].map((m) => m[1]);
+
+  it("verify 串里确实存在探针（锚自身别空转）", () => {
+    expect(probes.length, "verify 串里应提取到探针名单").toBeGreaterThan(5);
+  });
+
+  for (const workflow of [".github/workflows/pages.yml", ".github/workflows/release-backend.yml"]) {
+    it(`${workflow} 挂上了 verify 串里的每一只探针`, () => {
+      const yml = read(workflow);
+      const missing = probes.filter((p) => !yml.includes(p));
+      expect(missing, "缺了这些探针＝CI 与本机 verify 不等价").toEqual([]);
+    });
+  }
+});
+
+describe("pack-gate 新鲜度的 build 输入树", () => {
+  it("必须含 COI 两只真实输入（build 链 = vite build && node scripts/inject-coi.cjs）", () => {
+    const gate = read("scripts/lib/pack-gate.mjs");
+    expect(gate).toMatch(/["']scripts\/coi-sw\.js["']/);
+    expect(gate).toMatch(/["']scripts\/inject-coi\.cjs["']/);
+  });
+});
+
+describe("probe-server-boot 的硬编码 data 目录判据", () => {
+  /** 从探针源码里现提取 DATA_HARDCODE 正则本体，对真实拼法做行为级检查 */
+  function dataHardcode(): RegExp {
+    const src = read("scripts/probe-server-boot.mjs");
+    const m = src.match(/const DATA_HARDCODE = (\/.+\/[a-z]*)/);
+    expect(m, "探针里必须还有 DATA_HARDCODE 正则").toBeTruthy();
+    // eslint-disable-next-line no-new-func
+    return new Function(`return ${m![1]}`)() as RegExp;
+  }
+
+  it("扫描面含 server/middleware/ 子目录", () => {
+    expect(read("scripts/probe-server-boot.mjs")).toMatch(/["']middleware["']/);
+  });
+
+  it("正则咬得住三种最自然的硬编码拼法（曾实测 MISS）", () => {
+    const re = dataHardcode();
+    expect(`path.join(__dirname, "..", "data")`).toMatch(re);
+    expect(`path.resolve(__dirname, "../data")`).toMatch(re);
+    expect(`path.join(dir, "data")`).toMatch(re);
+  });
+
+  it("对照臂：不带 data 的普通路径不许误伤", () => {
+    const re = dataHardcode();
+    expect(`path.join(__dirname, "routes")`).not.toMatch(re);
+    expect(`"tts-cache/model"`).not.toMatch(re);
+  });
+});

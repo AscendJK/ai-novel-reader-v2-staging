@@ -100,7 +100,7 @@ jobs:
             test-results/
           retention-days: 7
 
-      - name: Server probes (备份恢复 / 地图迁移 / 重传不删库 / 字节指纹 / 同步会话 / 同步读索引 / RAG 指纹 / 代理流式 / 后端启动 / 模型回源时间闸 / 小说路由 HTTP，共 11 只)
+      - name: Server probes (备份恢复 / 地图迁移 / 重传不删库 / 字节指纹 / 同步会话 / 同步读索引 / RAG 指纹 / 代理流式 / 后端启动 / 模型回源时间闸 / 小说路由 HTTP / TTS 真台架，共 12 只)
         run: |
           npm run probe:backup
           npm run probe:maps
@@ -113,6 +113,7 @@ jobs:
           npm run probe:boot
           npm run probe:model
           npm run probe:novels-http
+          npm run probe:tts-timer
 
       - name: Package backend (light)
         shell: pwsh

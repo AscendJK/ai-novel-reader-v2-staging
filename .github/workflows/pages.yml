@@ -76,6 +76,8 @@ jobs:
 
       - name: 小说路由 HTTP 探针 (上传/详情/章节/加入下架七个端点：鉴权门、客户端 id、指纹 sanitize 与 fill-once、详情只回标题、按人记账)
         run: npm run probe:novels-http
+      - name: TTS 真台架探针 (真 Python 子进程：修法 5.15s 拿回 result / 刀 2.0s 被踢死，R6G-03 固化判据)
+        run: npm run probe:tts-timer
 
       - name: Build
         run: npm run build
