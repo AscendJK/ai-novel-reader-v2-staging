@@ -983,6 +983,14 @@ function userSecretKeys(username: string): string[] {
     `cloud-config:${username}`,
     `cloud-auth:${username}`,
     `cloud-pending:${username}`,
+    // 第七轮 P2：登出态写入落在 `_anonymous` 兜底格（api-store 的 userKeys 兜底）——
+    // 这几行带着 API key 而旧形状里任何清理路径都够不着（这里只删按人精确键），
+    // 谁删用户都带不走＝钥匙永驻本机。删账顺手扫掉无主钥匙：它们不属于任何现存用户。
+    `api-providers:_anonymous`,
+    `api-active-provider:_anonymous`,
+    `cloud-config:_anonymous`,
+    `cloud-auth:_anonymous`,
+    `cloud-pending:_anonymous`,
   ];
 }
 

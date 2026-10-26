@@ -455,6 +455,19 @@ export class SyncClient {
         }
         return false;
       }
+      if (resp.status === 422) {
+        // 第七轮 P2：坏载荷 ≥3 条且占半批时服务端整趟 422 且不带 data。旧形状落进通用
+        // else 只 error 一行：水位与积压游标都不动 ⇒ 同一批每 30 秒无限 422，且 applyData
+        // 永不执行——这台连服务端下行都收不到，同步静默停摆、唯一痕迹是 console.error。
+        // 本批里的坏行（normalize 会抛的那几条）无论如何都同步不上去：提交水位把这批
+        // 让过去，新编辑照常上下行；坏行留在本机原样（不删用户数据），错误留痕。
+        // 如实记边界：422 响应不带 orphanedNovelIds，孤儿重试额外出不去——那是
+        // "≥3 条坏行占半批"的病态批次才叠得出的形，比无限停摆便宜得多。
+        const errText = await resp.text().catch(() => "unknown");
+        console.error(`[sync] push 被整趟拒绝（坏载荷过半）：本批让过不再重传。${errText.slice(0, 300)}`);
+        this.settleAfterPush(changes, batchMaxUpdatedAt, batchHasMore, gatherStartedAt, undefined);
+        return true;
+      }
       if (resp.ok) {
         const r: PushResult = await resp.json();
         const pullS = r.data?.summaries?.length || 0;
@@ -811,6 +824,7 @@ export class SyncClient {
     // R6A-8：定时器驱动的每一趟照旧静默跳过（30 秒一轮，warn 就是刷屏）；
     // 只有显式 pushNow 才把跳过原因说出口
     const explicit = opts?.explicit === true;
+    const silent = opts?.silent === true;
     const skip = (why: string): boolean => {
       if (explicit) console.warn(`[sync] 这一趟推送没有发出去：${why}`);
       return false;
@@ -831,11 +845,11 @@ export class SyncClient {
             console.log("[sync] another tab is syncing, skip this round");
             return false;
           }
-          return await this.syncOnce({ silent: opts.silent });
+          return await this.syncOnce({ silent });
         });
       } catch { /* 锁不可用，退化为直接执行 */ }
     }
-    return await this.syncOnce({ silent: opts.silent });
+    return await this.syncOnce({ silent });
   }
 
   private async handleKicked() {

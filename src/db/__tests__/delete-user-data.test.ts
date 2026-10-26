@@ -125,6 +125,23 @@ describe("deleteUserData（删用户全部数据）", () => {
     expect(getLocalUsers()).toEqual([]);
   });
 
+  // 第七轮 P2：登出态写 API 配置落在 `_anonymous` 兜底格（api-store 的 userKeys 兜底）——
+  // 旧形状里这几行带着 API key 而任何清理路径都够不着（userSecretKeys 只删五枚按人精确键），
+  // 谁删用户都带不走＝钥匙永驻本机。删账顺手扫掉无主钥匙：它们不属于任何现存用户。
+  it("无主 _anonymous 钥匙格一并扫掉（登出态写入的残留，旧形状永驻本机）", async () => {
+    addLocalUser(VICTIM);
+    await sharedDB.settings.bulkPut([
+      { key: `api-providers:_anonymous`, value: [{ id: "x", apiKey: "sk-live" }] },
+      { key: `api-active-provider:_anonymous`, value: "x" },
+      { key: `cloud-config:_anonymous`, value: { baseUrl: "https://c.example.test" } },
+    ]);
+    setCurrentUser(VICTIM);
+    await deleteUserData(VICTIM);
+    for (const k of ["api-providers:_anonymous", "api-active-provider:_anonymous", "cloud-config:_anonymous"]) {
+      expect(await sharedDB.settings.get(k), `${k} 带着钥匙却无人认领`).toBeUndefined();
+    }
+  });
+
   it("同一本的小说两用户都有 ⇒ RAG 缓存留（他人共享判定按 novelId 不按行数）", async () => {
     addLocalUser(VICTIM);
     addLocalUser(KEEPER);

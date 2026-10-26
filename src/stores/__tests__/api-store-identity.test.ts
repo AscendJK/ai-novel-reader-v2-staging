@@ -97,3 +97,21 @@ describe("API 凭证按身份分家", () => {
     expect(useAPIStore.getState().providers, "A 的晚到结果不许盖掉已经登录的 B").toEqual([]);
   });
 });
+
+// 第七轮 P2：整包写与库内现值按 id 并集。双标签各持一份内存快照且没有任何跨标签刷新
+// 路径——先开的那页一次整包 put 会把另一页刚加的 provider（含 key）静默抹掉，而
+// IndexedDB 是唯一副本，抹了没有第二来源。并集方向：内存条目按内存算（本页刚编辑的赢），
+// 库里多出来的条目保留（别的标签页刚加的）。
+describe("第七轮 P2：整包写与库内现值按 id 并集（双标签互抹）", () => {
+  it("陈旧标签页的一次整包写不许抹掉另一页刚加的 provider", async () => {
+    localStorage.setItem("sync-username", A);
+    // 「另一页」直接把新配置写进库（本页内存从未见过它）
+    await sharedDB.settings.put({ key: `api-providers:${A}`, value: [provider("added-elsewhere")] });
+    // 本页是更早开的：内存里只有自己的旧条目
+    useAPIStore.setState({ providers: [provider("mine-old")], activeProviderId: "mine-old", loaded: true });
+    useAPIStore.getState().updateProvider("mine-old", { name: "改名" }); // 触发一次整包 persist
+    await new Promise((r) => setTimeout(r, 200));
+    const stored = (await sharedDB.settings.get(`api-providers:${A}`))?.value as { id: string }[];
+    expect(stored.map((p) => p.id).sort(), "另一页刚加的配置不许被整包写抹掉").toEqual(["added-elsewhere", "mine-old"]);
+  });
+});
