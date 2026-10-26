@@ -190,7 +190,9 @@ export function AppLayout() {
     const unsubs = [
       broadcast.onSyncComplete(() => {
         if (syncClient.isLoggedIn && !offlineMode) {
-          syncClient.pushNow();
+          // silent：照常交换数据（推自己的积压、拉对方的 delta），但收尾不再广播——
+          // 响应端若再喊一棒，两个标签页无限乒乓，几分钟烧满 push 限流（第七轮 P1#5）
+          syncClient.pushNow({ silent: true });
         }
       }),
       broadcast.onUserSwitched((username) => {

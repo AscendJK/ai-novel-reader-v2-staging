@@ -232,9 +232,13 @@ export class SyncClient {
    * 返回 false 且 console.warn 点名原因，调用方（孤儿重试那一脚、补传后的立即重推）
    * 从此看得见"为什么没推"；多标签锁那一腿保持安静（同账号另一标签在同步是常态，
    * warn 只会刷屏）。返回值＝这一趟是否真的推成了。
+   *
+   * `silent:true`：响应别页 sync-complete 的那一趟（AppLayout 的接线）——照常收发
+   * 数据，但**收尾不再广播**。旧形状里响应端也广播，对端又推又广播，两个标签页
+   * 无限乒乓（第七轮 P1#5，每跳都真打 POST /push，几分钟烧满 90 发/分的限流）。
    */
-  async pushNow(): Promise<boolean> {
-    return await this.doSync({ explicit: true });
+  async pushNow(opts?: { silent?: boolean }): Promise<boolean> {
+    return await this.doSync({ explicit: true, silent: opts?.silent === true });
   }
 
   /** Reset auto-offline detection (call when user manually toggles offline mode) */
@@ -288,7 +292,7 @@ export class SyncClient {
 
   // ── Full sync round ──
 
-  async syncOnce(opts?: { force?: boolean }): Promise<boolean> {
+  async syncOnce(opts?: { force?: boolean; silent?: boolean }): Promise<boolean> {
     if (!this.username || !this.clientId || !this.gatherChanges || !this.applyData) {
       console.warn("[sync] syncOnce skipped — not ready");
       return false;
@@ -489,10 +493,13 @@ export class SyncClient {
           this.onOrphaned(r.orphanedNovelIds);
         }
 
-        // 通知其他标签页同步完成
-        try {
-          broadcast.send('sync-complete');
-        } catch { /* ignore */ }
+        // 通知其他标签页同步完成。响应别页的静默趟（silent）不广播：广播→对端
+        // push→对端广播→本端 push……两标签无限乒乓，烧掉 push 限流预算（P1#5）。
+        if (!opts?.silent) {
+          try {
+            broadcast.send('sync-complete');
+          } catch { /* ignore */ }
+        }
 
         // 分批推送：本批之后还有更多 → 推进积压游标（本批最大 updatedAt），
         // 下一批从游标之后继续收集。持久化水位暂不动：积压全部推完才落盘，
@@ -800,7 +807,7 @@ export class SyncClient {
     }
   }
 
-  private async doSync(opts?: { explicit?: boolean }): Promise<boolean> {
+  private async doSync(opts?: { explicit?: boolean; silent?: boolean }): Promise<boolean> {
     // R6A-8：定时器驱动的每一趟照旧静默跳过（30 秒一轮，warn 就是刷屏）；
     // 只有显式 pushNow 才把跳过原因说出口
     const explicit = opts?.explicit === true;
@@ -824,11 +831,11 @@ export class SyncClient {
             console.log("[sync] another tab is syncing, skip this round");
             return false;
           }
-          return await this.syncOnce();
+          return await this.syncOnce({ silent: opts.silent });
         });
       } catch { /* 锁不可用，退化为直接执行 */ }
     }
-    return await this.syncOnce();
+    return await this.syncOnce({ silent: opts.silent });
   }
 
   private async handleKicked() {

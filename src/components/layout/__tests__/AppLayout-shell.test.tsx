@@ -450,9 +450,13 @@ describe("版本不一致那枚弹窗", () => {
 /**
  * 跨标签页三条接线（广播通道本身在 `src/lib/__tests__/broadcast-multitab.test.ts` 判）。
  * 这里判**外壳对三条广播做了什么**——它是这些事件唯一的消费者，接错了界面就静默不动：
- * ① 别页同步完成 ⇒ 本页补推一发（否则两页数据在各自时间窗里漂）
+ * ① 别页同步完成 ⇒ 本页补一发**静默**交换（否则两页数据在各自时间窗里漂）
  * ② 别页换了用户 ⇒ 本页身份对不上必须 reload（否则继续拿旧用户的库配新身份同步，R-18）
  * ③ 别页登出 ⇒ 本页 reload（否则顶栏还挂着已登出的用户名）
+ *
+ * 第七轮 P1#5：①那半句的"补推"必须带 `silent:true`——响应端若再广播 sync-complete，
+ * 对端又推又广播，两标签无限乒乓（每跳都真打 POST /push，几分钟烧满 90 发/分的
+ * push 限流，真实编辑的推送吃 429）。静默交换照常收发数据，只是不再喊下一棒。
  */
 describe("跨标签页三条接线", () => {
   // syncClient 的 isLoggedIn/user 在真类型里是只读 getter；这份是 mock，用可变视图改它
@@ -468,7 +472,7 @@ describe("跨标签页三条接线", () => {
     syncMock.user = "甲";
   });
 
-  it("① 别页同步完成且本页已登录、非离线 ⇒ 本页补一发 pushNow", () => {
+  it("① 别页同步完成且本页已登录、非离线 ⇒ 本页补一发静默交换（不许再广播，否则乒乓）", () => {
     syncMock.isLoggedIn = true;
     render(<AppLayout />);
     expect(m.syncHandlers, "外壳必须挂上 onSyncComplete").toHaveLength(1);
@@ -476,6 +480,7 @@ describe("跨标签页三条接线", () => {
       m.syncHandlers.forEach((h) => h());
     });
     expect(pushNow).toHaveBeenCalledTimes(1);
+    expect(pushNow).toHaveBeenCalledWith({ silent: true });
   });
 
   it("① 对照臂：离线模式 / 未登录 ⇒ 收到事件也不推（这条腿不该出网）", () => {
