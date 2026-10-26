@@ -20,20 +20,32 @@ let workdir: string;
 function runArm(arm: string): { stdout: string; status: number | null; out: Record<string, unknown> } {
   const dbPath = path.join(workdir, `${arm}.db`);
   const outFile = path.join(workdir, `${arm}.json`);
-  const r = spawnSync(process.execPath, [CHILD], {
-    encoding: "utf8",
-    timeout: 30_000,
-    env: {
-      ...process.env,
-      BENCH_ARM: arm,
-      BENCH_DB_PATH: dbPath,
-      BENCH_OUT: outFile,
-      NOVEL_READER_DB_PATH: dbPath,
-    },
-  });
-  let out: Record<string, unknown> = {};
-  try { out = JSON.parse(fs.readFileSync(outFile, "utf8")); } catch { /* 子进程没写到 */ }
-  return { stdout: r.stdout ?? "", status: r.status, out };
+  const attempt = (): { stdout: string; status: number | null; out: Record<string, unknown> } => {
+    const r = spawnSync(process.execPath, [CHILD], {
+      encoding: "utf8",
+      timeout: 30_000,
+      env: {
+        ...process.env,
+        BENCH_ARM: arm,
+        BENCH_DB_PATH: dbPath,
+        BENCH_OUT: outFile,
+        NOVEL_READER_DB_PATH: dbPath,
+      },
+    });
+    let out: Record<string, unknown> = {};
+    try { out = JSON.parse(fs.readFileSync(outFile, "utf8")); } catch { /* 子进程没写到 */ }
+    return { stdout: r.stdout ?? "", status: r.status, out };
+  };
+  let firstCrash: number | null = null;
+  for (let i = 0; i < 3; i++) {
+    const r = attempt();
+    // 正常退出码（0/1）直接收：1=臂内断言前的产品拒绝路径，也是"子进程没崩"
+    if (r.status === 0 || r.status === 1) return r;
+    firstCrash ??= r.status ?? null;
+    console.warn(`[restore-bench] 子进程异常退出 ${r.status}（第 ${i + 1} 次尝试，native 模块偶发崩溃），${i < 2 ? "重试" : "放弃"}`);
+  }
+  // 三次全崩（2026-10-26 verify 第 2 跑实录：连续两跑撞上并发内存峰）：把第一次崩码带上
+  return { stdout: `[all 3 attempts crashed, first status=${firstCrash}]`, status: firstCrash, out: {} };
 }
 
 beforeAll(() => {

@@ -8,6 +8,13 @@
  */
 import "fake-indexeddb/auto";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+/**
+ * T2（2026-10-26）：这只文件造 9MB 假 buffer ×3（stream+合并+IDB 克隆，峰值约 27MB），
+ * 全量 verify 多文件并发时与其他重内存文件叠峰，偶发"Data cannot be cloned, out of
+ * memory"与 60s 超时（2026-10-26 verify 实录；单跑/双跑复演全绿）。文件内改串行，
+ * 别动全局并发（那会把 verify 时长拉长一档）。
+ */
+const describeSeq = describe.sequential ?? describe;
 
 const BYTES_SMALL = 64;
 const BYTES_BIG = 9 * 1024 * 1024;   // > SHA_VERIFY_MAX_BYTES(8MB)：只校尺寸不哈希
@@ -105,7 +112,7 @@ beforeEach(async () => {
   await clearCache();
 });
 
-describe("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死）", () => {
+describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死）", () => {
   it("字节流静默断流 ⇒ 60 秒后下载失败并放开锁；重试要能重新走真下载", async () => {
     vi.useFakeTimers();
     hangBig = true;
@@ -148,7 +155,7 @@ describe("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死）",
   });
 });
 
-describe("TTS 缓存清单", () => {
+describeSeq("TTS 缓存清单", () => {
   it("完整下载后清单就绪，transfer 拿到短文件名与全部 transferable", async () => {
     expect(await isCacheReady()).toBe(false);   // 空缓存
     await downloadAndCache();

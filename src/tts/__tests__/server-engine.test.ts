@@ -303,6 +303,21 @@ describe("生成那一发：发什么、超时怎么说、服务端给的原因�
     await expect(synth("甲")).rejects.toThrow("HTTP 502");
   });
 
+  /**
+   * T1（2026-10-26）：R6G-06 的 900 字闸在服务端路由（rag.js:193，探针 boot 的 synthesize
+   * 两臂钉着）。客户端这一侧钉的是**前提**：分发层（默认 150/段、设置页钳到 500）正常路
+   * 到不了 900——除了 text-preprocess 的"宁超不拆"豁口（单句超过上限时整句保留）。
+   * 这条把豁口的形状在 900 口径下钉住：单句 950 字会原样发出、拿到服务端 400、
+   * 错误信息是服务端原话（用户看到的是"请分句朗读"，不是裸 HTTP 400）。
+   */
+  it("超长单句（>900）会整句发出并接住服务端 400 的原话（宁超不拆豁口的 900 口径）", async () => {
+    h.next = () => Promise.resolve(json({ error: "单次最多 900 字（过长会占死推理队列），请分句朗读" }, 400));
+    const longSentence = "雪".repeat(950) + "。";
+    const err = await synth(longSentence).catch((e: unknown) => e);
+    expect((sentBody().text as string).length, "宁超不拆：950 字单句不许被客户端硬切").toBe(951);
+    expect((err as Error).message).toContain("请分句朗读");
+  });
+
   it("成功时把 WAV 字节解成交给播放链，不许拿 json() 当音频", async () => {
     h.next = () => Promise.resolve(wavResponse(wav({ samples: [0, 8192], sampleRate: 22050 })));
     const r = await synth("甲");

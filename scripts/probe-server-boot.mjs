@@ -518,6 +518,27 @@ try {
   check("白名单外引擎在建库侧同样被拒（两侧同判据，否则库与查询向量不同空间）",
     badBuild.status === 400, `status=${badBuild.status}`);
 
+  // ── T1（2026-10-26）：synthesize 的 900 字上限（R6G-06 压上限腿，rag.js:193）──
+  // 这一格原本零判据：900 是字面量，客户端分发默认 150/段（钳制上限 500），正常路
+  // 到不了 900 ⇒ e2e 假档演不出，真后端档（R-D2）只打 200。这里不起 Python、不进
+  // 推理就钉闸本身：400 必须在队列检查/推理之前回。摘闸刀实测（2026-10-26）：过闸的
+  // 请求会穿透到推理链挂死 ⇒ fetch 端 HeadersTimeoutError，所以两臂都包 try/catch——
+  // "请求挂死"与"回了 200/500"一样是闸失效的形状，照样判 FAIL，别让异常打死整轮探针。
+  const synthProbe = async (chars, name, want) => {
+    let ok, detail;
+    try {
+      const r = await postJson("/api/rag/tts/synthesize", { text: "长".repeat(chars), sid: 45, speed: 1.0 }, sessionToken);
+      ok = r.status === 400 && want.test(String(r.json?.error || ""));
+      detail = `status=${r.status} ${String(r.json?.error || "").slice(0, 50)}`;
+    } catch (e) {
+      ok = false;
+      detail = `请求未归（${String(e?.cause?.code || e?.code || e?.message || e).slice(0, 40)}）＝闸失效，请求穿透到推理链`;
+    }
+    check(name, ok, detail);
+  };
+  await synthProbe(901, "synthesize 超 900 字时 400 且文案点名分句（R6G-06 压上限闸）", /900|分句/);
+  await synthProbe(1200, "synthesize 1200 字（清洗后仍超限）同样 400（cleanTtsText 不许把闸洗掉）", /900|分句/);
+
   child.kill("SIGTERM");
   const exitInfo = await Promise.race([
     exited,
