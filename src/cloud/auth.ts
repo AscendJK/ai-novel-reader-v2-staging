@@ -28,8 +28,21 @@ import {
 
 const CONFIG_PREFIX = "cloud-config";
 import { notifyCloudGateChanged } from "./status";
-import { resetCloudSchedules } from "./reset-schedules";
-import { clearAllCellMarks } from "./marks";
+
+/**
+ * 换云账号的清账手（第七轮 P1#6）。**必须动态 import**：本模块被 cell/stack/progress
+ * 反向引用（它们要 getLiveSession/loadCloudConfig），静态 import 会造出
+ * auth→reset-schedules→cell→auth 的环——真浏览器里能转起来，但 vitest 的 mock 提升
+ * 在环上会炸（HashBackfill/BookSelect-cloud-shelf 两族实测：光 import 不调用就红）。
+ */
+async function sweepCloudLedgers(): Promise<void> {
+  const [{ resetCloudSchedules }, { clearAllCellMarks }] = await Promise.all([
+    import("./reset-schedules"),
+    import("./marks"),
+  ]);
+  resetCloudSchedules();
+  clearAllCellMarks();
+}
 
 const SESSION_PREFIX = "cloud-auth";
 
@@ -113,8 +126,7 @@ export async function saveCloudSession(session: CloudSession, user?: string): Pr
   // 续期是同一身份（userSub 相同）照常过，不惊动任何账；冷启动首登没有上一份可比。
   const prev = await loadCloudSession(user);
   if (prev && prev.userSub !== session.userSub) {
-    resetCloudSchedules();
-    clearAllCellMarks();
+    await sweepCloudLedgers();
   }
   await sharedDB.settings.put({ key: cloudScopedKey(SESSION_PREFIX, user), value: session });
   notifyCloudGateChanged();
@@ -125,8 +137,7 @@ export async function clearCloudSession(user?: string): Promise<void> {
   await sharedDB.settings.delete(cloudScopedKey(SESSION_PREFIX, user));
   if (prev) {
     // 登出（含续期失败清会话那一支）：把"上一位收过哪一叠"的账一起收掉，同 saveCloudSession 注
-    resetCloudSchedules();
-    clearAllCellMarks();
+    await sweepCloudLedgers();
   }
   notifyCloudGateChanged();
 }
