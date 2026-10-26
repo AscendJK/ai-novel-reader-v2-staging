@@ -141,7 +141,10 @@ describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死�
     const attempt = downloadAndCache();
     attempt.then(() => { settled = true; }, (e) => { settled = true; failure = e; });
     let fed = 0;
-    for (let i = 0; i < 20 && !settled; i++) {
+    // 第七轮 P2 实录：全量并发下这一圈曾 20 次没跑完（新增 4 只测试文件改变并行构图，
+    // 重内存文件的 GC 停顿挤占真微任务排空）。循环上限给六倍余量——settled 即退出，
+    // 绿态成本为零；判据自身坏没坏看 detail 里的 fed/dripController。
+    for (let i = 0; i < 120 && !settled; i++) {
       await vi.advanceTimersByTimeAsync(10_000);
       if (dripController && fed < 7) {
         dripController.enqueue(new Uint8Array(1024));
@@ -149,7 +152,7 @@ describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死�
         if (fed === 7) dripController.close(); // 7×1024=contentLength：喂满即收口
       }
     }
-    expect(settled, "喂着狗的下载没跑完（判据自己坏了）").toBe(true);
+    expect(settled, `喂着狗的下载没跑完（判据自己坏了）：fed=${fed} dripController=${dripController ? "有" : "无"} failure=${failure}`).toBe(true);
     expect(failure, "活着的慢链路被 60 秒闲置闸掐死了").toBeNull();
     vi.useRealTimers();
   });
