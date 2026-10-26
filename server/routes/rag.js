@@ -17,7 +17,7 @@ import { isAllowedModelPath, resolveModelCachePath, toCachePath } from "../lib/m
 import { dataPath } from "../lib/data-paths.mjs";
 import { createTtsPyWorker } from "../lib/tts-py-worker.mjs";
 import {
-  isValid7z, isValidBz2, readHeadSync, checkExtractedFiles, checkDiskSpace, assertPartsInOrder,
+  isValid7z, isValidBz2, readHeadSync, checkExtractedFiles, checkDiskSpace, assertPartsInOrder, dirsComplete,
 } from "../lib/tts-archive-checks.mjs";
 import { createDownloader } from "../lib/tts-download.mjs";
 import { createGiteeAssembler, createGitHubTarExtractor } from "../lib/tts-assemble.mjs";
@@ -821,7 +821,7 @@ const modelGate = createResourceGate({
   download: (onProgress, options) => downloadAndExtract(
     GITEE_MODEL_PARTS, GITHUB_MODEL_URL, MODEL_ARCHIVE_NAME, TTS_MODEL_CACHE, MODEL_REQUIRED_FILES, onProgress, options
   ),
-  isReady: () => cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES),
+  isReady: () => cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES) && dirsComplete(TTS_MODEL_CACHE, ["espeak-ng-data"]),
 });
 export function ensureModelReady(onProgress, options = {}) {
   return modelGate.ensure(onProgress, options);
@@ -861,7 +861,9 @@ export async function checkServerInferenceReady() {
   // R6G-03：ready 要查**齐套**（与解压验证同一份 MODEL_REQUIRED_FILES 清单）——
   // 旧形状只摸 model.onnx 一个文件，voices/lexicon/dict 缺任何一个都说 ready，
   // 前端真去合成才在 Python 端炸（启动即崩、真因藏在 stderr 里）。
-  const modelComplete = cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES);
+  // 第七轮 P2：espeak-ng-data 是目录不是文件（tts-worker.py 无条件要它），纯文件清单盖不住——
+  // 残缺缓存（cpSync 中断/腾盘手删）17 个文件都在而目录没了 ⇒ ready 照报、Python 启动即崩
+  const modelComplete = cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES) && dirsComplete(TTS_MODEL_CACHE, ["espeak-ng-data"]);
   if (!modelComplete) return { supported: true, ready: false, reason: "模型未下载或缓存不完整（设置页启用服务端推理时自动下载）" };
   return { supported: true, ready: true, reason: "" };
 }

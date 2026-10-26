@@ -70,3 +70,24 @@ describe("probe-server-boot 的硬编码 data 目录判据", () => {
     expect(`"tts-cache/model"`).not.toMatch(re);
   });
 });
+
+describe("TTS 配置的「校验着却不用」防复发（第七轮 P2）", () => {
+  it("tts-worker.py 的 rule_fsts 必须真的接上三个中文 FST（官方 kokoro 用法；下载校验着却传空串）", () => {
+    const py = read("server/tts-worker.py");
+    const m = py.match(/rule_fsts\s*=\s*(.+)/);
+    expect(m, "rule_fsts 配置行必须存在").toBeTruthy();
+    for (const fst of ["date-zh.fst", "number-zh.fst", "phone-zh.fst"]) {
+      expect(m![1], `rule_fsts 必须含 ${fst}`).toContain(fst);
+    }
+  });
+
+  it("模型齐套判定必须真的过目录闸（纯文件清单盖不住 espeak-ng-data 这个目录）", () => {
+    const rag = read("server/routes/rag.js");
+    const wired = [...rag.matchAll(/dirsComplete\(TTS_MODEL_CACHE/g)].length;
+    expect(wired, "两处模型腿（gate isReady＋status 检查）都必须接目录级齐套").toBe(2);
+  });
+
+  it("admin 备份页的事件委托必须只挂一次（loadBackups 每次重挂＝点一次确认弹 N 个）", () => {
+    expect(read("server/admin.html")).toMatch(/backupClickBound/);
+  });
+});

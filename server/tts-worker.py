@@ -140,7 +140,9 @@ def main():
             ),
             num_threads=num_threads,
         ),
-        rule_fsts="",
+        # 第七轮 P2：三个中文 FST 下载、逐个校验、清单里写着用途，却从未接入推理——
+        # 官方 kokoro-multi-lang-v1_0 用法就是传给 sherpa 做日期/数字/音素归一化
+        rule_fsts=",".join(os.path.join(model_dir, f) for f in ("date-zh.fst", "number-zh.fst", "phone-zh.fst")),
         rule_fars="",
         max_num_sentences=1,
     )

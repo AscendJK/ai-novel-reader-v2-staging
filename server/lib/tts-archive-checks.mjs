@@ -121,3 +121,28 @@ export function assertPartsInOrder(partNames) {
   }
   return partNames;
 }
+
+/**
+ * 目录级的齐套判定（第七轮 P2）。validateExtractedFiles 只盖【文件】清单——
+ * espeak-ng-data 是【目录】（tts-worker.py 无条件 data_dir=model_dir/espeak-ng-data），
+ * 纯文件清单盖不住：缓存部分损坏（cpSync 中断、腾盘手删子目录）时 17 个被查文件都在
+ * 而目录没了 ⇒ ready 照报、Python 启动即崩全 500（R6G-03 同族最后一个成员）。
+ * 只验「存在且是目录」，目录里的内容归各文件自己的校验管（清单是文件粒度的）。
+ * @param {string} dir 缓存根目录
+ * @param {string[]} dirs 必须存在的目录（相对 dir）
+ * @returns {boolean}
+ */
+export function dirsComplete(dir, dirs, fsImpl = defaultFs, pathImpl = defaultPath) {
+  if (!dirs || dirs.length === 0) return true;
+  try {
+    return dirs.every((d) => {
+      try {
+        return fsImpl.statSync(pathImpl.join(dir, d)).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}

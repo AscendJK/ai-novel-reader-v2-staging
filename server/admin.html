@@ -351,7 +351,11 @@ async function loadBackups() {
     </tr>`;
   }).join("");
 
-  // 事件委托：备份表是 innerHTML 重建的，监听器挂在外层容器上
+  // 事件委托：备份表是 innerHTML 重建的，监听器挂在外层常驻容器上。**只挂一次**——
+  // 本函数被保存设置/立即备份/删除/清理四路自动重载反复调，旧形状每次都 addEventListener
+  // 一枚：点一次确认弹 N 个、发 N 发重复请求，且随使用次数线性恶化（第七轮 P2）。
+  if (!document.getElementById("content").dataset.backupClickBound) {
+    document.getElementById("content").dataset.backupClickBound = "1";
   document.getElementById("content").addEventListener("click", function(ev) {
     var t = ev.target;
     var btn = t && t.closest ? t.closest("button[data-act]") : null;
@@ -360,6 +364,7 @@ async function loadBackups() {
     if (btn.getAttribute("data-act") === "restore") restoreBackup(filename);
     if (btn.getAttribute("data-act") === "delete-bak") deleteBackup(filename);
   });
+  }
 
   document.getElementById("content").innerHTML = `
     <div class="card">

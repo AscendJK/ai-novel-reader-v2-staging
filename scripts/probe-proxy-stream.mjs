@@ -69,6 +69,14 @@ const upstream = http.createServer((req, res) => {
       }));
       return;
     }
+    if (req.url === "/moved") {
+      // 第七轮 P2：网关迁移/强制 https 都会 302——redirect:"error" 下 undici 抛的
+      // TypeError 原因在 e.cause 不在 e.message（本机 Node 22 实测），这条臂钉住
+      // 代理必须把可行动的那句话递出去，而不是落进「代理请求失败」500
+      res.writeHead(302, { Location: "https://elsewhere.example.test/v1/chat" });
+      res.end();
+      return;
+    }
     if (req.url === "/unauth") {
       // 模仿 sensenova 这类网关：用 401 表达"密钥/模型无权访问"，且错误体不是 OpenAI 格式
       res.writeHead(401, { "Content-Type": "application/json" });
@@ -208,6 +216,23 @@ try {
     "大写 Authorization 也照样转发给上游",
     echoJson?.gotAuthorization === "Bearer CAPITALIZED-KEY",
     `got=${JSON.stringify(echoJson?.gotAuthorization)}`
+  );
+
+  // ── 0b-2. 上游 3xx：重定向拒绝要递出可行动的话（第七轮 P2）──
+  const moved = await fetch(`${base}/api/proxy/chat`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({
+      url: `http://127.0.0.1:${upstreamPort}/moved`,
+      headers: {},
+      body: { model: "m", messages: [{ role: "user", content: "hi" }] },
+    }),
+  });
+  const movedText = await moved.text().catch(() => "");
+  check(
+    "上游重定向 ⇒ 400 且文案点名重定向（不许混进通用 500）",
+    moved.status === 400 && movedText.includes("重定向"),
+    `status=${moved.status} body=${movedText.slice(0, 80)}`
   );
 
   // ── 0c. 以 fd/fc/fe80 开头的公网域名不得冒充内网 ────────

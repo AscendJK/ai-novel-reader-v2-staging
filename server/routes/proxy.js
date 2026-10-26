@@ -242,7 +242,10 @@ router.post("/chat", rateLimit(60), async (req, res) => {
     console.error("[proxy] error:", e);
     if (e.name === "TimeoutError") {
       res.status(504).json({ error: "代理请求超时（3分钟），API 服务器响应过慢" });
-    } else if (e.message?.includes("redirect")) {
+    } else if (e.message?.includes("redirect") || e.cause?.message?.includes("redirect")) {
+      // 第七轮 P2：redirect:"error" 下 undici（Node 22 实测）抛的 TypeError 是
+      // "fetch failed"，真正的"unexpected redirect"在 e.cause.message 里——只看
+      // e.message 时这一支是死代码，用户永远看到「代理请求失败」而拿不到可行动提示
       res.status(400).json({ error: "目标 URL 尝试重定向，出于安全考虑已拒绝" });
     } else {
       res.status(500).json({ error: "代理请求失败" });
