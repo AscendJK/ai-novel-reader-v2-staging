@@ -161,6 +161,13 @@ def main():
             speed = float(req.get("speed", 1.0))
             if not (0.4 <= speed <= 3.5):
                 raise ValueError("speed must be in [0.4, 3.5]")
+            # R6G-05：上界以模型自报为准（Kokoro 本模型 53，不是旧口径的 102）。
+            # 53~102 的越界 sid 此前直达 sherpa-onnx，行为未实测（报错/空音频/进程
+            # 退出都可能）；在这里拦住并说人话，Node 侧的 numSpeakers 闸只是第一道。
+            if not (0 <= sid < tts.num_speakers):
+                raise ValueError(
+                    f"sid {sid} out of range: model has {tts.num_speakers} speakers (valid 0..{tts.num_speakers - 1})"
+                )
             audio = tts.generate(text=text, sid=sid, speed=speed)
             wav = samples_to_wav(audio.samples, audio.sample_rate)
             emit({

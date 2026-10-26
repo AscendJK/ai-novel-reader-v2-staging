@@ -259,3 +259,50 @@ describe("心跳的三条恢复路", () => {
     client.stop();
   });
 });
+
+/**
+ * R6A-4（第六轮复审）：心跳不受登录门控。register 挂 >15s 时心跳拿"新用户名＋旧 token"
+ * 打出 401 → tryReRegister 用**未确认**的用户名抢先注册（顶掉真设备／留下混合身份）。
+ * 登录冲突决策窗口期（timerSyncGated）内心跳必须整趟静默——登录那一发自己会收尾。
+ */
+describe("R6A-4：登录门控期内的心跳必须静默", () => {
+  function wire() {
+    mockFetch.mockImplementation(async (path: string) => {
+      const p = String(path);
+      if (p.includes("/register")) {
+        return { ok: true, status: 200, json: async () => ({ clientId: "device-2", token: "tok-2", activeCount: 1 }) } as unknown as Response;
+      }
+      if (p.includes("/heartbeat")) {
+        return { ok: true, status: 200, json: async () => ({ activeCount: 1 }) } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ data: {} }) } as unknown as Response;
+    });
+  }
+
+  it("门控开着（登录冲突决策窗）⇒ 心跳一发不发（不许拿未确认身份去碰服务器）", async () => {
+    wire();
+    const timers = captureTimers();
+    const client = new SyncClient();
+    client.start({ gatherChanges: async () => ({ data: {}, hasMore: false, maxUpdatedAt: 0 }), applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} });
+    client.setTimerSyncGate(true);
+
+    await timers()[0]();
+    expect(mockFetch, "门控期内心跳/注册/同步都不许出门").not.toHaveBeenCalled();
+    client.stop();
+  });
+
+  it("门控解除后同一只心跳照常工作（对照臂：闸只挡登录窗口，不伤平时心跳）", async () => {
+    wire();
+    const timers = captureTimers();
+    const client = new SyncClient();
+    client.start({ gatherChanges: async () => ({ data: {}, hasMore: false, maxUpdatedAt: 0 }), applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} });
+    client.setTimerSyncGate(true);
+    await timers()[0]();
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    client.setTimerSyncGate(false);
+    await timers()[0]();
+    expect(mockFetch.mock.calls.some(([p]) => String(p).includes("/heartbeat")), "闸开了心跳要照常出门").toBe(true);
+    client.stop();
+  });
+});

@@ -190,7 +190,11 @@ router.post("/tts/synthesize", requireAuth, rateLimit(60), async (req, res) => {
       return res.status(503).json({ error: "服务器推理繁忙，请稍后再试" });
     }
     const s = Math.max(0.4, Math.min(3.5, Number(speed) || 1.0));
-    const voiceId = Number.isInteger(Number(sid)) ? Math.max(0, Math.min(102, Number(sid))) : 45;
+    // R6G-05：只夹下界、不再夹 102 上界——本模型 numSpeakers=53，旧夹取把 53~102
+    // 的越界请求原样放进推理进程（行为未实测）。上界由 Node 侧 numSpeakers 闸与
+    // Python 端校验按模型自报值收口，这里夹了反而把真错误伪装成"换了个音色"。
+    const sidRaw = Number(sid);
+    const voiceId = Number.isInteger(sidRaw) && sidRaw >= 0 ? sidRaw : 45;
 
     // 客户端断开（关页面/停止朗读/网络断）就把这条请求出队：否则 Python 仍会
     // 跑满最长 180s，把音频交给一个已经不存在的响应，还占着队列位。

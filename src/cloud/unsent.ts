@@ -120,9 +120,15 @@ export function clearUnsent(kind?: UnsentKind, key?: string): void {
     write([]);
     return;
   }
-  const entries = read();
+  clearAt(userKey(UNSENT_KEY), kind, key);
+}
+
+/** 按**指定**键销一格（flushUnsent 用它把销账钉在开头那一把键上——在飞期间换了身份， */
+/** 现算 userKey 会销到新那位那格去）。 */
+function clearAt(storageKey: string, kind: UnsentKind, key: string): void {
+  const entries = entriesAt(storageKey);
   const kept = entries.filter((e) => !(e.kind === kind && e.key === key));
-  if (kept.length !== entries.length) write(kept);
+  if (kept.length !== entries.length) writeAt(storageKey, kept);
 }
 
 /** 这一刻账上还挂着几格（界面那一行读它；只读本机，一发请求都不多发） */
@@ -200,6 +206,7 @@ export async function flushUnsent(deps: UnsentDeps = {}): Promise<FlushUnsentOut
     if (!novelId) {
       // 这台已经没有那本书了（删过／换过身份）：那一格没处可补，销账（云上那半由退仓那一趟管）
       console.warn(`[cloud] 待补推账上有一格（${entry.kind}）在本机找不到那本书，销掉`);
+      clearAt(ledgerKey, entry.kind, entry.key);
       continue;
     }
     let how: Verdict;
@@ -209,15 +216,36 @@ export async function flushUnsent(deps: UnsentDeps = {}): Promise<FlushUnsentOut
       // 推那一发自己抛了（不该发生，`push*` 都回 `failed`）：按"还没上去"留着，下趟再试
       how = "deferred";
     }
-    if (how === "done") pushed += 1;
+    if (how === "done") {
+      pushed += 1;
+      // 从**开头那把键**兜底销账：推手成功时会自己销，但它按"当时"的身份落格——
+      // 在飞期间换过身份的话销的是新那位那格（见文件尾那条【已知未修】），开头那位
+      // 那格的旧账要靠这里摘掉，否则界面那行永远挂着（推手销对格时这是 no-op）。
+      clearAt(ledgerKey, entry.kind, entry.key);
+    }
+    else if (how === "irrelevant") {
+      // 本机此刻的事实（没指纹／没进度／这一格本来就没东西）：销账要**落实**——
+      // R6A-5 之后收尾不再整份重写，这里不亲手销，"没东西可补"的旧账会永远挂着
+      clearAt(ledgerKey, entry.kind, entry.key);
+    }
     else if (how === "deferred") {
       // 推手失败时已把最新 reason 写回账里；别拿本趟开头的快照把新原因盖回旧值（读也读同一把键）
       const latest = entriesAt(ledgerKey).find((e) => e.kind === entry.kind && e.key === entry.key);
       kept.push(latest ?? entry);
     }
   }
-  writeAt(ledgerKey, kept);
-  return { pushed, still: kept.length };
+  // R6A-5：收尾**不许整份重写**。补发横跨好几个 await，在飞期间 `noteUnsent` 可能往
+  // 同一把键挂了**新账**（另一格恰好在这时推失败）——旧形状 `writeAt(ledgerKey, kept)`
+  // 用开头快照整写回去，新账就此被盖掉（E4 同族静默丢）。改成逐条对账：失败条留在盘上
+  // （推手失败时已带最新 reason 重写），只有盘上意外缺了 kept 某条时才补回；done/irrelevant
+  // 的销账已在上面的循环里逐条落实。
+  const onDisk = entriesAt(ledgerKey);
+  const missing = kept.filter((e) => !onDisk.some((d) => d.kind === e.kind && d.key === e.key));
+  if (missing.length > 0) {
+    writeAt(ledgerKey, [...onDisk, ...missing]);
+  }
+  const finalLedger = entriesAt(ledgerKey);
+  return { pushed, still: finalLedger.length };
 }
 
 /** 补完之后要说的那句实话（界面读这一只，别在组件里另拼一句） */

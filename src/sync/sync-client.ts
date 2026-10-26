@@ -219,7 +219,7 @@ export class SyncClient {
     this.onOrphaned = opts.onOrphaned || null;
 
     this.heartbeatTimer = setInterval(() => this.doHeartbeat(), HEARTBEAT_INTERVAL);
-    this.syncTimer = setInterval(() => this.doSync(), SYNC_INTERVAL);
+    this.syncTimer = setInterval(() => { void this.doSync(); }, SYNC_INTERVAL);
   }
 
   stop() {
@@ -227,8 +227,14 @@ export class SyncClient {
     if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
   }
 
-  async pushNow() {
-    await this.doSync();
+  /**
+   * 显式推送入口。R6A-8：被 AI 闸/登录门控/离线/未登录**吞掉的那一趟不再无声**——
+   * 返回 false 且 console.warn 点名原因，调用方（孤儿重试那一脚、补传后的立即重推）
+   * 从此看得见"为什么没推"；多标签锁那一腿保持安静（同账号另一标签在同步是常态，
+   * warn 只会刷屏）。返回值＝这一趟是否真的推成了。
+   */
+  async pushNow(): Promise<boolean> {
+    return await this.doSync({ explicit: true });
   }
 
   /** Reset auto-offline detection (call when user manually toggles offline mode) */
@@ -697,6 +703,10 @@ export class SyncClient {
 
   private async doHeartbeat() {
     if (!this.username) return;
+    // R6A-4：登录冲突决策窗口期内的心跳必须整趟静默。register 挂 >15s 时，心跳会拿
+    // "新用户名＋旧 token" 打出 401 → tryReRegister 用**未确认**的用户名抢先注册
+    // （顶掉真设备／留下混合身份）。登录那一发自己会收尾，窗口里谁也不许出门。
+    if (this.timerSyncGated) return;
     // Skip if user manually enabled offline mode (heartbeatFailCount === 0 means manual)
     if (useUIStore.getState().offlineMode && this.heartbeatFailCount === 0) return;
     if (this.reRegistering) return;
@@ -790,29 +800,35 @@ export class SyncClient {
     }
   }
 
-  private async doSync() {
-    if (!this.username || !this.clientId || !this.gatherChanges || !this.applyData) return;
-    if (useUIStore.getState().offlineMode) return;
-    if (this.isAiRunning()) return;
-    if (this.reRegistering) return;
-    if (this.timerSyncGated) return;
+  private async doSync(opts?: { explicit?: boolean }): Promise<boolean> {
+    // R6A-8：定时器驱动的每一趟照旧静默跳过（30 秒一轮，warn 就是刷屏）；
+    // 只有显式 pushNow 才把跳过原因说出口
+    const explicit = opts?.explicit === true;
+    const skip = (why: string): boolean => {
+      if (explicit) console.warn(`[sync] 这一趟推送没有发出去：${why}`);
+      return false;
+    };
+    if (!this.username || !this.clientId || !this.gatherChanges || !this.applyData) return skip("还没登录（用户名/设备号未就绪）");
+    if (useUIStore.getState().offlineMode) return skip("处于离线模式");
+    if (this.isAiRunning()) return skip("AI 正在跑（正文正在被改写，这一趟推了也是旧值）");
+    if (this.reRegistering) return skip("正在重新注册会话");
+    if (this.timerSyncGated) return skip("登录还在进行中（冲突决策窗口期）");
     // 多标签互斥：每个标签页各自跑 30s 定时器 + pushNow，同一账号多开时会重复
     // 推送（LWW 幂等保证结果收敛，但带宽与 SQLite 写放大翻倍）。锁按用户隔离，
     // 拿不到锁说明另一标签正在同步，本页跳过本轮——本轮未推的变更由本页下一轮
     // 定时（≤30s）补推，最终一致。锁不可用（旧浏览器）退化为直接执行。
     if (typeof navigator !== "undefined" && "locks" in navigator) {
       try {
-        await navigator.locks.request(`novel-reader-sync:${this.username}`, { ifAvailable: true }, async (lock) => {
+        return await navigator.locks.request(`novel-reader-sync:${this.username}`, { ifAvailable: true }, async (lock) => {
           if (!lock) {
             console.log("[sync] another tab is syncing, skip this round");
-            return;
+            return false;
           }
-          await this.syncOnce();
+          return await this.syncOnce();
         });
-        return;
       } catch { /* 锁不可用，退化为直接执行 */ }
     }
-    await this.syncOnce();
+    return await this.syncOnce();
   }
 
   private async handleKicked() {

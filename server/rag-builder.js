@@ -8,11 +8,19 @@ const BATCH_SIZE = 8;
 const CHUNK_SIZE = 500;
 const OVERLAP = 100;
 
-const buildProgress = new Map(); // key: "novelId-engine" → { status, current, total }
+const buildProgress = new Map(); // key: progressKey(novelId, engine) → { status, current, total }
 const MIN_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes minimum
 const MAX_TIMEOUT_MS = 120 * 60 * 1000; // 120 minutes maximum
 // Configure via env or admin API: RAG_TIMEOUT_PER_CHUNK_MS (default 400ms, i.e. ~0.4s per chunk)
 let perChunkMs = Math.max(50, parseInt(process.env.RAG_TIMEOUT_PER_CHUNK_MS || "400", 10));
+
+// R6G-02：内存态 key 的唯一构造点。裸拼 `${nid}-${engine}` 在前缀反解处会把
+// `a-b-<engine>` 拆成书 `a` 的引擎 `b-<engine>`（客户端可控 id 相撞 ⇒ 幻影条目
+// 挂到别的书的状态面板）。encodeURIComponent 吃掉 id 里的 `@`，中界 `@` 于是
+// 无歧义：`enc(nid)@` 开头 ⇔ 恰好是这本书的条目。
+function progressKey(novelId, engine) {
+  return `${encodeURIComponent(novelId)}@${engine}`;
+}
 
 export function getTimeoutConfig() {
   return { perChunkMs, minMs: MIN_TIMEOUT_MS, maxMs: MAX_TIMEOUT_MS };
@@ -66,7 +74,7 @@ export function chapterFingerprint(novelId) {
 
 /** Add a novel to the build queue */
 export function buildIndex(novelId, engine = "Xenova/bge-small-zh-v1.5") {
-  const key = `${novelId}-${engine}`;
+  const key = progressKey(novelId, engine);
 
   // Check DB status
   const existing = db.db.prepare("SELECT status, chunk_count, dim, source_fingerprint FROM rag_indices WHERE novel_id = ? AND engine = ?").get(novelId, engine);
@@ -146,9 +154,13 @@ export function getAllStatuses(novelIds) {
       engines[r.engine] = { status: r.status, chunkCount: r.chunk_count, buildTime: r.build_time, error: r.error_msg, dim: r.dim };
     }
     // In-progress builds from memory always override DB status
+    // R6G-02：前缀用编码后的 `enc(nid)@`——裸 `nid+"-"` 会把 `a-b-<engine>` 反解成
+    // 书 `a` 的幻影引擎 `b-<engine>`。encoded id 里不可能再出现 `@`，反解出的
+    // `eng` 一定原样是当初存进来的 engine。
+    const memPrefix = progressKey(nid, "");
     for (const [key, mem] of buildProgress) {
-      if (key.startsWith(nid + "-")) {
-        const eng = key.slice(nid.length + 1);
+      if (key.startsWith(memPrefix)) {
+        const eng = key.slice(memPrefix.length);
         const pos = queue.findIndex(t => t.key === key);
         engines[eng] = { ...mem, queuePosition: pos >= 0 ? pos + 1 + (running ? 1 : 0) : 0 };
       }
@@ -162,7 +174,7 @@ export function getAllStatuses(novelIds) {
 export function getStatuses(novelIds, engine = "Xenova/bge-small-zh-v1.5") {
   const result = {};
   for (const nid of novelIds) {
-    const key = `${nid}-${engine}`;
+    const key = progressKey(nid, engine);
     const mem = buildProgress.get(key);
     if (mem) {
       const pos = queue.findIndex(t => t.key === key);
@@ -177,7 +189,7 @@ export function getStatuses(novelIds, engine = "Xenova/bge-small-zh-v1.5") {
 
 /** Get single build progress */
 export function getProgress(novelId, engine = "Xenova/bge-small-zh-v1.5") {
-  const key = `${novelId}-${engine}`;
+  const key = progressKey(novelId, engine);
   const mem = buildProgress.get(key);
   if (mem) {
     // 动态计算 queuePosition（只对 queued 状态有效）

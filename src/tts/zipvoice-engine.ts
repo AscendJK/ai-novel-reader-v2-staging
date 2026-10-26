@@ -225,12 +225,20 @@ function scheduleRebuild(demand: boolean): void {
   }
   lastRebuildAt = Date.now();
   console.warn("[TTS] 所有 worker 已崩溃，尝试自动重建...");
+  // R6D-2：重建与 loadModel 走**同一把 loadingPromise 锁**。旧形状重建裸跑 IIFE，
+  // 重建进行中（loadingPromise 仍是 null）用户点播放 ⇒ loadModel 并发起跑，两边
+  // `ttsWorkers = new Array(...)` 互相覆写，先前那轮的 worker 没人 terminate ⇒
+  // ~400-500MB/个的孤儿进程直到刷新页面。占锁之后 loadModel 的
+  // `if (loadingPromise) return loadingPromise` 自然把两场加载串起来。
+  let releaseRebuildLock!: () => void;
+  const rebuildLock = new Promise<void>((r) => { releaseRebuildLock = r; });
+  loadingPromise = rebuildLock;
   void (async () => {
     try {
       // 代次守卫：重建期间用户 stop→重新朗读会让 loadModel 另起一轮，
       // 两套循环交叉覆写同一槽位（并把 modelLoaded 写成对方的结果）
       const genAtStart = loadGeneration;
-      const aborted = () => disposed || genAtStart !== loadGeneration || loadingPromise !== null;
+      const aborted = () => disposed || genAtStart !== loadGeneration || (loadingPromise !== null && loadingPromise !== rebuildLock);
       // 重建整个池（沿用上次池大小）。逐 worker 现读现传（同 loadModel），
       // 不一次性把整套模型文件读进主线程 Map——那会让"恢复"这一步的内存峰值
       // 高于正常加载（正常加载路径已经是每 worker 单独取了就走）
@@ -253,6 +261,11 @@ function scheduleRebuild(demand: boolean): void {
       }
     } catch (err) {
       console.warn("[TTS] Worker 自动重建失败:", err);
+    } finally {
+      // 只清自己装的锁：重建期间若有新 loadModel 装入了自己的 loadingPromise，
+      // 那把锁归它管（同 loadModel finally 的"新会话不摘旧锁"口径）
+      if (loadingPromise === rebuildLock) loadingPromise = null;
+      releaseRebuildLock();
     }
   })();
 }
@@ -383,6 +396,16 @@ async function transferFilesToWorker(index: number): Promise<void> {
 function revokeWorkerBlob(index: number): void {
   const url = workerBlobUrls.get(index);
   if (url) { try { URL.revokeObjectURL(url); } catch { /* 忽略 */ } workerBlobUrls.delete(index); }
+}
+
+/**
+ * 清掉重建节流的时间戳（R6D-2 判据配套的卫生口）：
+ * `lastRebuildAt` 是模块级状态、`resetWorker` 有意不动它（真机上节流窗跨会话保留
+ * 是对的），但测试里前一条用例的重建会把时间戳留给后一条 ⇒ 后者的崩会挂进前者的
+ * 冷却窗。只做时间戳归零，不动池/队列/锁。
+ */
+export function resetRebuildThrottle(): void {
+  lastRebuildAt = 0;
 }
 
 function handleWorkerMessage(e: MessageEvent, workerIndex: number): void {

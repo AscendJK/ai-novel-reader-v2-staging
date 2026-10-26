@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
+import path from "node:path";
 
 // @ts-expect-error - 后端 JS 模块无类型声明
 const mod = await import("../../../server/lib/tts-py-worker.mjs");
@@ -239,6 +240,42 @@ describe("启动与去重", () => {
     await expect(s.worker.generate("你好", 45, 1, "alice")).rejects.toThrow("模型下载失败");
     expect(ensureModelReady).toHaveBeenCalledTimes(1);
     expect(s.spawn).not.toHaveBeenCalled();          // 模型都没下来就不该起进程
+  });
+});
+
+describe("R6G-05：sid 上界按模型自报的 numSpeakers 收口", () => {
+  it("Python 端兜底：tts-worker.py 必须拿 tts.num_speakers 校验 sid（静态）", async () => {
+    const { readFileSync } = await import("node:fs");
+    const py = readFileSync(path.resolve(__dirname, "../../../server/tts-worker.py"), "utf8");
+    expect(py, "上界要以模型自报的 num_speakers 为准，不许照旧放行").toContain("0 <= sid < tts.num_speakers");
+    // 旧口径 102 不许再出现在任何一端的夹取里（Node 闸/Python 校验都在场时它只可能是死口径残留）
+    expect(py).not.toMatch(/min\(102/);
+    const routes = readFileSync(path.resolve(__dirname, "../../../server/routes/rag.js"), "utf8");
+    expect(routes, "路由层的 0..102 夹取要拆掉（上界交给 numSpeakers 闸）").not.toMatch(/Math\.min\(102/);
+  });
+
+  it("ready 报 numSpeakers=53 ⇒ sid 53~102 的请求在 Node 侧就被拒（不许把越界 sid 喂进 sherpa-onnx）", async () => {
+    const s = setup();
+    const ref: { id?: number } = {};
+    const p = s.worker.generate("你好", 70, 1, "alice", ref);
+    await s.until(() => s.procs().length === 1, "spawn");
+    const f = s.procs()[0];
+    f.line({ type: "ready", numSpeakers: 53 });
+    await expect(p).rejects.toThrow(/音色编号/);
+    expect(f.writes(), "越界请求不许写进 stdin").toEqual([]);
+  });
+
+  it("对照臂：numSpeakers=103 时 sid=70 照常写进 stdin（上界只随模型自报值走，不写死 53）", async () => {
+    const s = setup();
+    const ref: { id?: number } = {};
+    const p = s.worker.generate("你好", 70, 1, "alice", ref);
+    await s.until(() => s.procs().length === 1, "spawn");
+    const f = s.procs()[0];
+    f.line({ type: "ready", numSpeakers: 103 }); // 对照臂：上界 103 ⇒ sid 70 合法
+    await s.until(() => f.writes().length === 1, "stdin 写入");
+    expect(JSON.parse(f.writes()[0]).sid).toBe(70);
+    f.line({ type: "result", id: ref.id, wavBase64: "AAAA" });
+    await expect(p).resolves.toMatchObject({ wavBase64: "AAAA" });
   });
 });
 

@@ -210,6 +210,20 @@ describe("_doBuild 与 Worker 三态", () => {
     });
   });
 
+  it("R6G-02：书 id 撞前缀（a vs a-b）⇒ getAllStatuses 不许把 a-b 的在跑条目反解成 a 的幻影引擎", async () => {
+    seed("a", 1);
+    seed("a-b", 1);
+    rag.buildIndex("a-b", ENG); // buildProgress 里只有 "a-b-<engine>" 一条在跑
+    try {
+      const all = rag.getAllStatuses(["a"]);
+      expect(Object.keys(all.a), "幻影引擎条目不许挂到别的书的状态面板").toEqual([]);
+    } finally {
+      // 排水：把这条在跑任务喂完，别占着模块级队列污染后续用例（断言红了也要排）
+      lastWorker().emit("message", { type: "done", vectors: [[1, 2, 3]] });
+      await waitFor(() => rag.getQueueLength() === 0);
+    }
+  });
+
   it("worker 回 error ⇒ 状态落 error、错误原文进库", async () => {
     seed("werr", 1);
     rag.buildIndex("werr", ENG);

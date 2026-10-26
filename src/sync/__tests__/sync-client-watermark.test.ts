@@ -400,3 +400,72 @@ describe("H：有 AI 活儿时这一趟同步不动，活儿完了立刻能动�
     expect(pushBodies()).toHaveLength(1);
   });
 });
+
+/**
+ * R6A-8（第六轮复审）：显式 pushNow 被锁/AI 闸/门控**静默吞掉**——孤儿重试 3 轮宽限内
+ * AI 一直跑 ⇒ 那批孤儿就此不再上行，调用方拿到的 undefined 什么都说明不了。
+ * 修法口径：跳过不再无声——pushNow 回 false 且 console.warn 点名原因（AI 闸/门控/离线/未登录）；
+ * 多标签锁那一腿**保持安静**（同账号另一标签在同步是常态，不是用户要听的）。
+ */
+describe("R6A-8：显式 pushNow 被吞要说一声（不再静默）", () => {
+  it("AI 闸吞掉那一趟 ⇒ pushNow 回 false 且 warn 点名 AI（孤儿重试点从此看得见为什么没推）", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const gather = vi.fn(async () => makeGather());
+    let aiRunning = true;
+    const client = newClient(gather, () => aiRunning);
+
+    const ok = await client.pushNow();
+    expect(ok, "这一趟没推成，调用方必须拿得到 false").toBe(false);
+    expect(warn.mock.calls.flat().join(" "), "跳过原因要点名（AI），不许一句不吭").toContain("AI");
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    // 闸松开后再推：回 true，warn 不再追加（每次 pushNow 只说这一趟自己的事）
+    warn.mockClear();
+    aiRunning = false;
+    expect(await client.pushNow()).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("登录门控吞掉那一趟 ⇒ warn 点名门控；锁定被另一标签占住 ⇒ 保持安静（常态不刷屏）", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const gather = vi.fn(async () => makeGather());
+    const client = newClient(gather);
+
+    client.setTimerSyncGate(true);
+    expect(await client.pushNow()).toBe(false);
+    expect(warn.mock.calls.flat().join(" ")).toContain("登录");
+
+    client.setTimerSyncGate(false);
+    // 多标签锁：占住锁 ⇒ 本页跳过。锁的分支要求 navigator.locks 在场
+    const anyNav = navigator as unknown as { locks?: unknown };
+    const hadLocks = "locks" in anyNav;
+    if (!hadLocks) {
+      // Web Locks 的 ifAvailable 双形状都支持：三参（带回调，产品用的形状）与两参（直接返回 Lock|null）
+      Object.defineProperty(anyNav, "locks", {
+        configurable: true,
+        value: {
+          request: async (_name: string, _opts: unknown, cb?: (lock: null) => Promise<boolean>) => {
+            if (typeof cb === "function") return await cb(null);
+            return null;
+          },
+        },
+      });
+    }
+    try {
+      // 占住锁的形状：request 回 null ⇒ 本页跳过（两参断言视图收紧为返回 null）
+      (anyNav.locks as { request: (n: string, o: unknown) => Promise<null> }).request = async (_n: string, _o: unknown, cb?: (l: null) => Promise<boolean>): Promise<null> => {
+        if (typeof cb === "function") return (await cb(null)) as unknown as null;
+        return null;
+      };
+      expect(await client.pushNow(), "另一标签在同步：这一趟确实没推").toBe(false);
+      expect(warn.mock.calls.flat().join(" "), "锁那腿不许 warn 刷屏（多开是常态，只 log）").not.toContain("another tab");
+      expect(log.mock.calls.flat().join(" ")).toContain("another tab");
+    } finally {
+      if (!hadLocks) delete (anyNav as { locks?: unknown }).locks;
+      warn.mockRestore();
+      log.mockRestore();
+    }
+  });
+});

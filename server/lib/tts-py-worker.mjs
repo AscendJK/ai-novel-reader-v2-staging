@@ -41,6 +41,7 @@ export function createTtsPyWorker(options = {}) {
 
   let pyProc = null;            // Python 子进程
   let pyReady = false;          // 是否收到 ready 消息
+  let pyNumSpeakers = 0;        // R6G-05：模型自报的音色数（ready 回执下发；0=未知，不拦）
   let pyStartPromise = null;    // 启动去重
   let pyBuffer = "";            // stdout 行缓冲
   const pyQueue = new Map();    // id → { resolve, reject, timer, username, started }
@@ -165,6 +166,8 @@ export function createTtsPyWorker(options = {}) {
             const msg = JSON.parse(line);
             if (msg.type === "ready") {
               pyReady = true;
+              // R6G-05：上界以模型自报为准（本模型 53，不写死 102）
+              pyNumSpeakers = Number.isFinite(msg.numSpeakers) ? Math.max(0, Math.floor(msg.numSpeakers)) : 0;
               pyReadyHadBeenTrue = true;
               pyLastError = "";
               pyStartFailedAt = 0;
@@ -294,6 +297,14 @@ export function createTtsPyWorker(options = {}) {
         try {
           await ensurePyProcess();
           if (!pyQueue.has(id)) return; // 已被 cancel 取消
+          // R6G-05：路由层旧的 0..102 夹取会放行 53~102 的合法形状请求，越界 sid
+          // 直达 sherpa-onnx（行为未实测：报错/空音频/进程退出都可能）。这里以
+          // 模型自报的 numSpeakers 为准收口；ready 未到（=0）时不动，由 Python 端兜底。
+          if (pyNumSpeakers > 0 && (!Number.isInteger(sid) || sid < 0 || sid >= pyNumSpeakers)) {
+            dropPyRequest(id);
+            reject(new Error(`音色编号 ${sid} 超出范围（本模型共 ${pyNumSpeakers} 个音色，有效 0~${pyNumSpeakers - 1}）`));
+            return;
+          }
           pyQueue.get(id).started = true;
           pyProc.stdin.write(JSON.stringify({ id, text, sid, speed }) + "\n");
           armGenTimer(); // 写进 stdin 才起跳：懒启动与模型下载的时间不算推理

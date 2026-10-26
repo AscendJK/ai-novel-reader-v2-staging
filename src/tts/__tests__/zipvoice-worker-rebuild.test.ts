@@ -74,7 +74,7 @@ class MockWorker {
 const mockWorkers: MockWorker[] = [];
 const globalAny = globalThis as Record<string, unknown>;
 
-import { loadModel, generateAudio, generateAudioFull, isModelLoaded, resetWorker, setWorkerPoolSize, dispose } from "../zipvoice-engine";
+import { loadModel, generateAudio, generateAudioFull, isModelLoaded, resetWorker, setWorkerPoolSize, dispose, resetRebuildThrottle } from "../zipvoice-engine";
 
 beforeEach(() => {
   mockWorkers.length = 0;
@@ -246,4 +246,64 @@ describe("generateAudioFull 的拒绝", () => {
     dispose();
     await expect(generateAudioFull("你好")).rejects.toThrow("TTS 已释放");
   });
+});
+
+/**
+ * R6D-2（第六轮复审）：worker 全崩后自动重建**不占 loadingPromise 锁**——重建进行中
+ * 用户点播放 ⇒ loadModel 并发起跑，两边 `ttsWorkers = new Array(...)` 互相覆写，
+ * 先前那轮的 worker 没人 terminate ⇒ ~400-500MB/个的孤儿进程直到刷新页面。
+ * 修法口径：重建与 loadModel 走同一把锁——重建期间 loadModel 必须**等到**（返回同一个
+ * promise），不许另起一轮。判定锚点：重建是串行逐槽 transfer（每槽一次 takeFilesForTransfer），
+ * 若 loadModel 并发插进来，它会消耗下一次 take 并新建自己的池 ⇒ 总 transfer 次数超过
+ * 重建自身需要的次数；互斥正确时，点播放只在重建完后补一轮池大小检查，不建新池。
+ */
+describe("R6D-2：自动重建与 loadModel 互斥（同一把 loadingPromise 锁）", () => {
+  it("重建进行中点播放 ⇒ loadModel 等到重建完成才返回；重建的池不被第二场加载覆写（worker 总数＝池大小）", async () => {
+    vi.useFakeTimers();
+    resetRebuildThrottle(); // 前面用例的重建留了 lastRebuildAt ⇒ 不清会把这一崩挂进别人的冷却窗
+    const loading = loadModel();
+    await vi.advanceTimersByTimeAsync(20);
+    await loading;
+    expect(isModelLoaded()).toBe(true);
+    const transfersAfterFirstLoad = mockWorkers.length;
+
+    // 崩**之前**装闸：崩那一瞬 scheduleRebuild 同步启动重建（首建 lastRebuildAt=0、
+    // Date.now 未被 fake ⇒ 冷却窗 wait<0 不挂表），重建的第一只 transfer（换桩后的
+    // 第一发）必须卡在这里
+    const ttsCache = await import("../tts-cache");
+    let takeCount = 0;
+    const gated = vi.mocked(ttsCache.takeFilesForTransfer);
+    gated.mockImplementation((async () => {
+      takeCount++;
+      if (takeCount >= 1) {
+        // 重建的第一只 transfer：挂住，模拟 380MB 现读现传还在跑
+        await new Promise<void>(() => {}); // 永不落定，直到本用例结束
+      }
+      return { files: { "model.onnx": new ArrayBuffer(64) }, transferables: [new ArrayBuffer(64)] };
+    }) as typeof ttsCache.takeFilesForTransfer);
+
+    // ── 全池崩溃：最后一次在飞任务崩 ⇒ 同步启动重建（卡在闸上）──
+    mockWorkers[0].autoRespond = false;
+    const first = generateAudio("第一段").catch((e) => e);
+    await vi.advanceTimersByTimeAsync(5);
+    mockWorkers[0].fireError("jetsam killed");
+    expect(await first).toBeInstanceOf(Error);
+    // 排空微任务链：createWorker 要过 fetch→text 两个 await 才走到 new Worker 与 take
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    const workersAtRebuild = mockWorkers.length;
+    expect(workersAtRebuild, "重建已启动（新 worker 建出来了、正卡在喂文件那一步）").toBe(transfersAfterFirstLoad + 1);
+    expect(takeCount, "重建的第一只 transfer 已进闸").toBe(1);
+
+    // 重建进行中用户点播放 ⇒ loadModel 必须等，不许另起一轮建新池
+    const secondLoad = loadModel();
+    let secondSettled = false;
+    void secondLoad.then(() => { secondSettled = true; });
+    await vi.advanceTimersByTimeAsync(100);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(secondSettled, "重建没完，loadModel 不许先落定").toBe(false);
+    expect(mockWorkers.length, "并发的 loadModel 不许建出自己的池（覆写重建正在填的数组＝孤儿 worker）").toBe(workersAtRebuild);
+    expect(takeCount, "并发的 loadModel 不许消耗自己的 transfer（消耗了＝它在真建池；闸上那一发是重建的）").toBe(1);
+    vi.useRealTimers();
+  }, 20000);
 });

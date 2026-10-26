@@ -593,9 +593,12 @@ test.describe("写腿：同 hash 不重传（㉕-A）、删本机不带走池子
     /**
      * 这一句不是装饰（刀 KE3 第一次没红就是这么来的）：`click()` 只等点击动作本身，而 `expect(值).toHaveLength()`
      * **不会重试**——扫描那一趟的尾巴（五发列＋摘格）还没跑完，这一数就已经按"没多"绿了。
-     * 假云是进程内的桩，整趟扫描 ≪ 1.2 秒，这个窗够它落定；真把这一句摘掉，KE3 那把刀就白落。
+     * R6H-5：不睡死窗（摘格逻辑将来改成异步调度，1.2s 就量不到、KE3 那把刀白落），改等
+     * **扫描真落定的边界**——`scanCloud` 收尾把 `cloudListing` 翻回 false，按钮从 disabled
+     * 恢复 enabled（文案从"读取中..."变回）。按钮没锁过＝判据前提塌了，单独一格守着。
      */
-    await page.waitForTimeout(1_200);
+    await expect(scanBtn(page), "扫描期间按钮必须锁着（这一格塌了＝disabled 链被改，下面的收敛等待在等一个不存在的信号）").toBeDisabled();
+    await expect(scanBtn(page)).toBeEnabled({ timeout: 20_000 });
     expect(deletes(cloud), "比对那一只手已经拆了：扫描那一趟不许替这台再摘任何东西").toHaveLength(afterDelete);
     expect(cloud.cloud.dataRows().filter((r) => r.kind === "notes"), "云上那一格是另一台的，这台书架空着也不许替账号摘它").toHaveLength(1);
   });

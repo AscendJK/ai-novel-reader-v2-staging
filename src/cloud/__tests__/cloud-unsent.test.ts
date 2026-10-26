@@ -239,3 +239,59 @@ describe("E4：那五格推失败要挂账、云回来了要补得回去", () =>
     expect(src, `deleteUserData 那份名单里少了 \`${UNSENT_KEY}:\${username}\``).toContain(`\`${UNSENT_KEY}:\${username}\``);
   });
 });
+
+/**
+ * R6A-5（第六轮复审）：flushUnsent 收尾 `writeAt(ledgerKey, kept)` **整份重写**——
+ * 补发在飞期间 `noteUnsent` 挂上的**新账**（另一本书推失败的）被开头快照的 kept 盖掉
+ * ＝E4 同族静默丢。修法口径：收尾逐条对账，盘上现值优先。
+ */
+describe("R6A-5：补发收尾不许盖掉在飞期间挂上的新账", () => {
+  it("补发在飞期间另一格推失败挂了新账 ⇒ 收尾后两条都在（新账不被开头快照盖掉）", async () => {
+    // 开头账上有一条：notes 失败（dataWriteForbidden 让推手自己挂账）
+    await getUserDB().notes.put({
+      id: "note-r6a5", novelId: "n1", chapterId: "n1-ch0", chapterTitle: "第一章",
+      content: "补发要补的那条", source: "user", sourceLabel: "", createdAt: 1, updatedAt: 7,
+    } as never);
+    fake.setOptions({ dataWriteForbidden: true });
+    await pushNovelCell("n1", "notes", { cloudFetch: fake.fetchImpl });
+    expect(loadUnsent()).toHaveLength(1);
+
+    // 放开写禁令：这一趟 flushUnsent 里 notes 会推成功；但在它推的**间隙**，
+    // 进度腿失败挂一条新账（另一格、同一本书的 progress 档）
+    fake.setOptions({ dataWriteForbidden: false });
+    let noteHooked = false;
+    const cloudFetch = async (input: string, init?: RequestInit) => {
+      const r = await fake.fetchImpl(input, init);
+      // 第一发（notes 的列目录）回来之后挂新账：此刻旧账还在、notes 推还没落定，
+      // flushUnsent 收尾无论用开头快照还是整写都会把这一条盖掉/保留——钉的就是收尾形状
+      if (!noteHooked) {
+        noteHooked = true;
+        noteUnsent("progress", HASH, "server");
+      }
+      return r;
+    };
+
+    const out = await flushUnsent({ cloudFetch });
+
+    expect(out.pushed, "notes 那一格要照常推上去").toBe(1);
+    const after = loadUnsent();
+    expect(after, "在飞期间挂上的 progress 新账不许被收尾盖掉（E4 同族静默丢）").toHaveLength(1);
+    expect(after[0]).toMatchObject({ kind: "progress", key: HASH });
+  });
+
+  it("对照臂：没有并发新账时收尾照旧清干净（不许为了保新账把已成功的账留成僵尸）", async () => {
+    await getUserDB().notes.put({
+      id: "note-r6a5b", novelId: "n1", chapterId: "n1-ch0", chapterTitle: "第一章",
+      content: "另一条要补的", source: "user", sourceLabel: "", createdAt: 1, updatedAt: 8,
+    } as never);
+    fake.setOptions({ dataWriteForbidden: true });
+    await pushNovelCell("n1", "notes", { cloudFetch: fake.fetchImpl });
+    expect(loadUnsent()).toHaveLength(1);
+
+    fake.setOptions({ dataWriteForbidden: false });
+    const out = await flushUnsent({ cloudFetch: fake.fetchImpl });
+
+    expect(out).toMatchObject({ pushed: 1, still: 0 });
+    expect(loadUnsent(), "推成功 ⇒ 账清空（对照臂）").toHaveLength(0);
+  });
+});
