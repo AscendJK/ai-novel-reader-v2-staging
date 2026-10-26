@@ -230,9 +230,9 @@ export async function flushUnsent(deps: UnsentDeps = {}): Promise<FlushUnsentOut
     }
     if (how === "done") {
       pushed += 1;
-      // 从**开头那把键**兜底销账：推手成功时会自己销，但它按"当时"的身份落格——
-      // 在飞期间换过身份的话销的是新那位那格（见文件尾那条【已知未修】），开头那位
-      // 那格的旧账要靠这里摘掉，否则界面那行永远挂着（推手销对格时这是 no-op）。
+      // 从**开头那把键**兜底销账：推手成功时会自己销——B1 另半之后它按的也是开头那把键
+      // （deps.ledgerKey 穿透）。这里再销一次是防御：推手哪一腿漏销时，界面那行不至于
+      // 永远挂着（推手销对格时这是 no-op）。
       clearAt(ledgerKey, entry.kind, entry.key);
     }
     else if (how === "irrelevant") {
