@@ -53,6 +53,9 @@ async function openOnline(page: Page): Promise<Backend> {
     // 导入那一腿会往服务器推（`useFileParser.ts:106`），不给桩就是 500 + 一条 warn toast
     "POST /api/novels": { body: { novelId: "srv-cloud-1" } },
     "POST /api/novels/**": { body: { ok: true } },
+    // 第七轮 P1#9：指认的后端补指纹腿（HashBackfill patchBackendHash）此前无桩恒吃 500，
+    // 回执带着「没能更新」半句而断言全是子串匹配读不到 ⇒ 钉 BC21/BC22 的正反两臂
+    "PATCH /api/novels/**": { body: { changed: true } },
     "POST /api/sync/**": { body: { ok: true } },
     "GET /api/sync/**": { body: { ok: true, data: null } },
   });
@@ -934,8 +937,8 @@ const catalogueLists = (cloud: CloudStub) =>
     h.method === "GET" && h.path.includes("/rest/v1/cloud_books") && h.url.includes("order=uploaded_at.desc"));
 
 /** 云端关着导一本 + 翻一章（那一趟必须零发）→ 回来开云端。三条用例共用。 */
-async function importWhileOff(page: Page, cloud: CloudStub): Promise<void> {
-  await openOnline(page);
+async function importWhileOff(page: Page, cloud: CloudStub): Promise<Backend> {
+  const backend = await openOnline(page);
   await importFiles(page, [txtFile(H_NAME, H_BODY)]);
   await expect(shelfTitle(page, "没指纹那本")).toBeVisible();
 
@@ -947,12 +950,13 @@ async function importWhileOff(page: Page, cloud: CloudStub): Promise<void> {
   // 演的正是制作人真机上那批：**升级之前**导的书（名单与「指认原文件」那只手只看 contentHash 在不在，
   // 不看 id 长什么样，所以 id 保持派生那枚不影响这一档要判的东西）。
   await makeLegacyRow(page, USER, "没指纹那本");
+  return backend;
 }
 
 test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () => {
   test("BC21：开云端之后界面上点名（那几本没有指纹）；指认同一只文件 ⇒ 那一格落住、进度恰好一发、`key` 是那只文件的指纹", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [] });
-    await importWhileOff(page, cloud);
+    const backend = await importWhileOff(page, cloud);
     await signInCloudAndBack(page, cloud);
 
     await expect(noHashPanel(page)).toBeVisible();
@@ -971,6 +975,15 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
     await chooser.setFiles(txtFile(H_NAME, H_BODY));
 
     await expect(hashNotice(page)).toContainText("已同步到云端");
+    // 第七轮 P1#9：指认四件事的后端腿（patchBackendHash）此前在 e2e 恒吃 500——openOnline
+    // 桩表没有 PATCH，回执带着「没能更新」半句而四条旅程的断言全是子串匹配读不到 ⇒
+    // 把 patchBackendHash 整段删掉旅程照绿。钉住：回执不许带失败半句，那一发恰好一发、
+    // 打在这本书的 /hash 上、补的是那只文件的指纹（fill-once 形状）。
+    await expect(hashNotice(page), "后端补指纹没落住会拼进回执，不许假装没事").not.toContainText("没能更新");
+    const patches = backend.seen().filter((h) => h.method === "PATCH");
+    expect(patches, "指认的后端补指纹腿恰好一发").toHaveLength(1);
+    expect(patches[0].path, "fill-once 的目标是这本书的 /hash 格").toContain("/hash");
+    expect(JSON.parse(patches[0].body ?? "{}"), "补的是那只文件的字节指纹").toMatchObject({ contentHash: H_HASH });
     await expect
       .poll(() => progressRows(cloud).length, { timeout: 20_000, message: "指认之后那一格要真落到假云表上" })
       .toBe(1);
@@ -991,7 +1004,7 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
 
   test("BC22：指认一只**名字对不上**的文件 → 先问一次；取消则一个字都不写、一发都不出去；认了才按那只文件算", async ({ page }) => {
     const cloud = await stubCloud(page, { books: [] });
-    await importWhileOff(page, cloud);
+    const backend = await importWhileOff(page, cloud);
     await signInCloudAndBack(page, cloud);
 
     const asked: string[] = [];
@@ -1016,6 +1029,8 @@ test.describe("§43 没指纹的那几本：点名与指认（乙＋丙）", () 
     expect(asked[0]).toContain("文件名");
     expect(dataWrites(cloud)).toHaveLength(0);
     expect(progressRows(cloud)).toHaveLength(0);
+    // 第七轮 P1#9 对照臂：取消连后端补指纹那一发也不许出
+    expect(backend.seen().filter((h) => h.method === "PATCH"), "取消＝后端那一格也不许动").toHaveLength(0);
     await expect(noHashRow(page, "没指纹那本")).toBeVisible();
 
     // 第二支：用户认了 ⇒ 就照他选的这只文件算（内容一样，所以指纹还是那一枚）
