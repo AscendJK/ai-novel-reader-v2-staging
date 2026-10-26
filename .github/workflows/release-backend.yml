@@ -83,7 +83,9 @@ jobs:
       # 三个地方跑出三种结论（本机默认并发连跑两次，E8／E3 各随机红一次、单跑都绿）。
       # 首次跑还要盯的已知风险：runner 上没有本机的中文字体度量，G4b（地点详情弹窗溢出）与
       # B10（跳章落点）这类**按像素判**的用例在 Linux 上可能更紧也可能更松。
-      - name: Browser journeys (全量 224 条：chromium 188 + 构建产物 8 + 管理页 28)
+      # R6H-2（2026-10-26 制作人拍）：步骤名里的分项数字（224/188/8/28）写死就必过期——
+      # 实际用例数已 245。数字从步骤名拿掉，写"全量 e2e 门"，以后用例数涨跌都不用再改这行。
+      - name: Browser journeys (全量 e2e 门：chromium + 构建产物 + 管理页)
         run: |
           npx playwright install --with-deps chromium
           npm run e2e
