@@ -6,7 +6,7 @@
 import { getUserDB } from "@/db/database";
 import { deleteGraph, deleteMap } from "@/db/repositories";
 import { showToast } from "@/lib/toast-store";
-import { scheduleStackPushGated } from "@/hooks/useCloudCellSync";
+import { scheduleCellPushGated, scheduleStackPushGated } from "@/hooks/useCloudCellSync";
 import { useSummaryStore } from "@/stores/summary-store";
 import { syncClient } from "@/sync/sync-client";
 import { Row } from "./Row";
@@ -55,6 +55,9 @@ export function DataMgr({
       }
     }
     setSummaries((prev) => prev.filter((s) => s.type !== type));
+    // 墓碑跟着云上整叠走（㉝③）：不排这发，云端那叠原样留着，另一台 pull 回来
+    // 已删内容复活——删除永不跨设备传播（第七轮 P1#8；与下方图谱/地图两腿同款）
+    void scheduleCellPushGated(novelId, "summaries");
     syncClient.pushNow();
   };
 
@@ -99,6 +102,8 @@ export function DataMgr({
       }
     }
     onNotesChanged();
+    // 同上（P1#8）：笔记那叠的墓碑也要上云
+    void scheduleCellPushGated(novelId, "notes");
     syncClient.pushNow();
   };
 

@@ -30,6 +30,8 @@ const h = vi.hoisted(() => ({
   deleteMap: vi.fn(async () => true),
   showToast: vi.fn(),
   pushNow: vi.fn(),
+  scheduleCellPushGated: vi.fn(),
+  scheduleStackPushGated: vi.fn(),
   confirm: vi.fn(() => true as boolean),
 }));
 
@@ -48,6 +50,10 @@ vi.mock("@/db/database", () => ({
 vi.mock("@/db/repositories", () => ({ deleteGraph: h.deleteGraph, deleteMap: h.deleteMap }));
 vi.mock("@/lib/toast-store", () => ({ showToast: h.showToast }));
 vi.mock("@/sync/sync-client", () => ({ syncClient: { pushNow: h.pushNow } }));
+vi.mock("@/hooks/useCloudCellSync", () => ({
+  scheduleCellPushGated: h.scheduleCellPushGated,
+  scheduleStackPushGated: h.scheduleStackPushGated,
+}));
 
 
 function setup(over: Partial<Parameters<typeof DataMgr>[0]> = {}) {
@@ -285,6 +291,27 @@ describe("DataMgr · 删图谱、地图与笔记", () => {
     await clickDelete("章节笔记 (2)");
     expect(h.putNote).toHaveLength(0);
     expect(handlers.onNotesChanged).not.toHaveBeenCalled();
+  });
+
+  // 第七轮 P1#8：墓碑要跟着云上整叠走（cell.ts 头注 ㉝③）。批删总结/笔记只催了
+  // 后端同步腿（pushNow）不排 cellPush 的话，云端那叠原样留着——另一台 pull 回来
+  // 已删内容复活/分叉，删除永不跨设备传播（同文件删图谱/地图那两腿都排了）。
+  describe("DataMgr · 删除的云上整叠推送（P1#8）", () => {
+    it("批删总结/笔记必须排云上整叠推送", async () => {
+      setup();
+      await clickDelete("全书总览");
+      expect(h.scheduleCellPushGated, "总结那叠要排").toHaveBeenCalledWith("book-1", "summaries");
+      await clickDelete("章节笔记 (2)");
+      expect(h.scheduleCellPushGated, "笔记那叠要排").toHaveBeenCalledWith("book-1", "notes");
+    });
+
+    it("对照臂：图谱/地图的整叠排送照旧", async () => {
+      setup();
+      await clickDelete("人物关系图谱");
+      expect(h.scheduleStackPushGated).toHaveBeenCalledWith("book-1", "graphs");
+      await clickDelete("小说地图");
+      expect(h.scheduleStackPushGated).toHaveBeenCalledWith("book-1", "maps");
+    });
   });
 });
 

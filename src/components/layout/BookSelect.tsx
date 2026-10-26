@@ -29,6 +29,7 @@ import { useUIStore } from "@/stores/ui-store";
 import { ensureModelReady } from "@/rag/model-loader";
 import { resolveModelKey } from "@/rag/engines";
 import { apiFetch } from "@/lib/api-client";
+import { cancelNovelTasks } from "@/lib/ai-task-queue";
 import { buildAndPollRAGIndex, downloadAndCacheIndex } from "@/rag/build-index";
 import { onCacheEviction } from "@/rag/rag-cache-utils";
 import { enqueuePendingLeave, clearPendingLeave, markCloudDelivered } from "@/sync/pending-leave";
@@ -923,6 +924,10 @@ export function BookSelect() {
       setNotice(`本机这份没删掉：《${title}》还在书架上（这台机器的浏览器存储拒绝了这次写入——无痕模式或空间不足时常见）。再试一次；要是还不行，换个窗口或先清出一点空间。`);
       return;
     }
+    // 本机删净了，这本书在飞的 AI 任务必须当场停（第七轮 P1#4）：批量总结只核身份
+    // 不核书在不在，不停的话剩余章继续逐章落库——指向已删书的孤儿行任何 GC 都收不到，
+    // 重导同文件随书复活，与上面确认框「将删除你关于此书的所有数据」的承诺相悖。
+    cancelNovelTasks(novelId);
     // ⚠ 对账号说话的两件事（记账 ＋ 后端 `leave`）必须排在 `localOk` 之后（R3-7）：
     // 排在前面的旧形状里，本机这一份没删掉就直接 return，可后端名单已经划掉、待办账也留了行——
     // 用户看到"还在书架上"，实际账号级已经退了这本，下一趟同步照着账把云上那五格摘掉。中止不是中止。

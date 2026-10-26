@@ -51,6 +51,19 @@ const parser = vi.hoisted(() => ({ parseFile: vi.fn() }));
  * （云端炸那一格 `listCloudData` 自己会收成 `failed`，测不到"抛出函数外"这条路径）。
  */
 const dbStub = vi.hoisted(() => ({ failNovels: false }));
+/** 第七轮 P1#4：删书必须接线「取消该书在飞 AI 任务」，这条桩就是量那根线的 */
+const aiQueue = vi.hoisted(() => ({
+  runAiTask: vi.fn(),
+  cancelTask: vi.fn(),
+  cancelNovelTasks: vi.fn(),
+  cancelAllAiTasks: vi.fn(),
+}));
+vi.mock("@/lib/ai-task-queue", () => ({
+  runAiTask: aiQueue.runAiTask,
+  cancelTask: aiQueue.cancelTask,
+  cancelNovelTasks: aiQueue.cancelNovelTasks,
+  cancelAllAiTasks: aiQueue.cancelAllAiTasks,
+}));
 /**
  * 「指认原文件」那一只需要一台**能落住哈希**的本机库：真代码走 `setNovelContentHash`
  * → `db.novels.update` → 只有那一行真存在才回 `true`（`repositories.ts:75-85`），
@@ -792,6 +805,7 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
     vi.mocked(clearPendingLeave).mockReset();
     vi.mocked(markCloudDelivered).mockReset();
     vi.mocked(deleteNovel).mockReset().mockResolvedValue(true);
+    aiQueue.cancelNovelTasks.mockClear();
   });
 
   it("开着云、这本有指纹 ⇒ 云上那一枚指纹那五格一行不剩，别的格照旧，回执当场报格数", async () => {
@@ -812,6 +826,18 @@ describe("㊁ 删除那一刻级联：本机硬删＋后端划卡＋云上按那
     expect(deletes().every((c) => c.path.includes("/rest/v1/cloud_data"))).toBe(true);
     expect(deletes().every((c) => c.hasSession)).toBe(true);
     await waitFor(() => expect(noticeOf(container)).toContain("已一并清除 5 条"));
+  });
+
+  // 第七轮 P1#4：`cancelNovelTasks` 全仓只有 SummaryPanel 手动停止一个调用点，删除链
+  // 没接线——批量总结在飞时删书，剩余章继续逐章落库，指向已删书的孤儿行任何 GC 都
+  // 收不到（repositories.ts 的孤儿支只收带 deleted 戳的行），重导同文件随书复活，
+  // 与删除确认框「将删除你关于此书的所有数据」的承诺相悖。
+  it("删除成功必须取消这本书在飞的 AI 任务（否则批量总结继续逐章落库成孤儿）", async () => {
+    await shelfWithBook({ enabled: false });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    fireEvent.click(screen.getByTitle("删除此书"));
+    await waitFor(() => expect(deleteNovel).toHaveBeenCalledWith("local-1"));
+    expect(aiQueue.cancelNovelTasks, "删了书，它的在飞任务必须当场停").toHaveBeenCalledWith("local-1");
   });
 
   it("云开关关着 ⇒ 假云一条 rest 都没收到，账上那一行**不带指纹**（这台此刻没资格替账号摘格）", async () => {
