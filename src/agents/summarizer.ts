@@ -234,7 +234,12 @@ class GlobalSummarizerAgent extends BaseAgent {
     try {
       context.onStatus?.("AI 正在生成分析...");
       const response = await chatWithContextRetry(env, async (b) => {
-        // 用最新预算重建 fallback prompt 并重新决定是否精简（400 自愈时上下文缩小）
+        // 用最新预算重建目录与完整 prompt（400 自愈时上下文缩小）。第七轮 P2：目录与
+        // metadataPrompt 曾在闭包外按初始预算算死——R3-22 的第五处（地图/图谱/人物/
+        // 时间线四处已修，全书总览漏了）：窗口大幅收缩的书上第二发仍带同一份大目录，
+        // 再 400 一次即整任务失败。此处 shadowing 重算，与闭包外的初值同名。
+        const chapterList = sampleChapterTitles(chapterLines, Math.floor(computeAvailableInput(b, this.reserve(b)) * 0.25)).text;
+        const metadataPrompt = this.buildMetadataPrompt(novel, chapterList, promptLabel, relevantContent);
         const reserve = this.reserve(b);
         const fb = this.buildFallbackPrompt(novel, chapterList, relevantContent, b.contextWindow);
         const est = estimateTokens(metadataPrompt);

@@ -387,3 +387,15 @@ describe("R3-20：发现缓存按 provider 分家（两家同名模型不互相�
     expect(getTokenBudget("r320-legacy").maxOutputTokens).toBe(4096);
   });
 });
+
+describe("extractContextLength 的输出侧守卫（第七轮 P2）", () => {
+  it("毒化形：『上下文与输出限制：max_tokens 不得超过 4096』不得被缓存成窗口", () => {
+    expect(extractContextLength("上下文与输出限制：max_tokens 不得超过 4096")).toBeNull();
+  });
+  it("对照臂：OpenAI 经典形（全文含 completion，但窗口数字附近是 context）照常学到 8192", () => {
+    expect(extractContextLength("This model's maximum context length is 8192 tokens. However, you requested 5000 completion tokens.")).toBe(8192);
+  });
+  it("对照臂：纯上下文消息照常", () => {
+    expect(extractContextLength("context length is 32768 tokens")).toBe(32768);
+  });
+});

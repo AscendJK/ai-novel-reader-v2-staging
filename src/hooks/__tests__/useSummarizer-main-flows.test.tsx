@@ -216,6 +216,21 @@ describe("批量总结所有章节", () => {
     expect(m.statusCalls).toContain("所有章节已有总结");
   });
 
+  // 第七轮 P2：系统性失败（key 失效/厂商挂/429）不许逐章打完整本书——连败 3 章即熔断，
+  // 根因要透传（旧形状只报「N 章失败」，401 被盖住，用户不知道该去改 key）。
+  it("连续 3 章失败 ⇒ 熔断中止且根因透传", async () => {
+    m.summaryToArray.mockResolvedValue([]);
+    m.summarizerRun.mockResolvedValue({ success: false, error: "401 invalid api key" });
+
+    const hook = setup();
+    await act(async () => { await hook.result.current.summarizeAllChapters(); });
+
+    expect(m.summarizerRun, "连败 3 章就停，不许把整本书打完").toHaveBeenCalledTimes(3);
+    const msg = useAiTaskStore.getState().errorByNovel[NOVEL];
+    expect(msg).toContain("连续");
+    expect(msg, "根因要透传，不许被「N 章失败」盖住").toContain("401");
+  });
+
   it("R6B-1：软删墓碑不算「已有」——删光之后批量重建要动手", async () => {
     // DataMgr 的删除是软删（墓碑行留在库里，只从界面收走）。批量总结的"跳过已有"
     // 直接查裸表，把墓碑章也数成"已有" ⇒ 用户删光总结后点批量，永远回"所有章节已有总结"。

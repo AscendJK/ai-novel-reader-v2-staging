@@ -195,8 +195,18 @@ export function extractContextLength(text: string): number | null {
   // 其次匹配 context/window 附近的数字（含中文"长度/限制"场景）
   const nearLength = text.match(/(?:context|context length|window|上下文|长度|限制)[^0-9]{0,20}(\d{4,8})/i);
   if (nearLength) {
-    const n = parseInt(nearLength[1], 10);
-    if (isValidContextLength(n)) return n;
+    // 第七轮 P2：输出侧守卫必须看**匹配点邻近**而不是全文——"maximum context length
+    // is 8192 tokens, however you requested 5000 completion tokens" 全文含 completion，
+    // 但窗口数字附近的词是 context（按全文一刀切会把 OpenAI 这类现有自愈形修死）；
+    // 而"上下文与输出限制：max_tokens 不得超过 4096"里 4096 附近才是 max_tokens，
+    // 全文守卫却护不住它（守卫只用在 withUnit 分支）。邻近窗：匹配起点前 10 字符、
+    // 匹配全长后 24 字符——覆盖"限制：max_tokens 不得超过 4096"的毒化形。
+    const at = nearLength.index ?? 0;
+    const around = text.slice(Math.max(0, at - 10), at + nearLength[0].length + 24);
+    if (!/max[_ ]?tokens|completion|输出/.test(around)) {
+      const n = parseInt(nearLength[1], 10);
+      if (isValidContextLength(n)) return n;
+    }
   }
   // 不做"任意 4-8 位数字"兜底：错误体中的请求 ID、时间戳会被误当上下文长度
   // 写入 discoveredContextWindows 且无失效机制，会污染整个会话的 token 预算

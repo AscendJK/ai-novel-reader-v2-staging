@@ -404,6 +404,9 @@ export function useSummarizer() {
         if (!fullNovel) throw new Error("小说数据未找到");
 
         let failedCount = 0;
+        let consecutiveFailures = 0;
+        let lastError = "";
+        let circuitBreak = false;
         for (let i = 0; i < chaptersToSummarize.length; i++) {
           if (signal.aborted) break;
           status(`正在总结第 ${i + 1}/${chaptersToSummarize.length} 章...`);
@@ -419,13 +422,28 @@ export function useSummarizer() {
             // R6B-3：整包 success:true 但条条是失败占位 ⇒ 一条都没落＝这一章按失败计，
             // 回执的「N 章失败」才说得出口；正常落库的照旧不算失败。
             const saved = await saveChapterSummary(novel.id, chaptersToSummarize[i].id, result);
-            if (saved === 0) failedCount++;
+            if (saved === 0) { failedCount++; consecutiveFailures++; }
+            else consecutiveFailures = 0;
           } else {
             failedCount++;
+            consecutiveFailures++;
+            lastError = result.error || lastError;
+          }
+          // 第七轮 P2：系统性失败（key 失效/厂商挂/429）不许逐章打完整本书——每章
+          // 一个新 run 实例让 summarizer.ts 的 MAX_CONSECUTIVE_FAILURES 永远从 0 起步，
+          // 800 章的书章章 401/150 秒超时也照打到底，根因被「N 章失败」一句盖住。
+          // 连败 3 章（与单章路径同数）即熔断，最后一次错误透传。
+          if (consecutiveFailures >= 3) {
+            circuitBreak = true;
+            break;
           }
           report({ current: i + 1, total: chaptersToSummarize.length });
         }
-        if (failedCount > 0) failTask(novel.id, `批量总结完成，${failedCount} 章失败`);
+        if (circuitBreak) {
+          failTask(novel.id, `连续 3 章失败，已中止批量总结（最后一次错误：${lastError || "未知"}）——检查 API 配置或网络后重试；已成功的章节不受影响`);
+        } else if (failedCount > 0) {
+          failTask(novel.id, `批量总结完成，${failedCount} 章失败`);
+        }
       } catch (err) {
         // 取消不是失败：不写错误条
         if (!signal.aborted) handleError(err);

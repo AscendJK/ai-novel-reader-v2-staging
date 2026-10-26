@@ -20,6 +20,7 @@ import type { Novel } from "@/parsers/types";
 import { mapAgent } from "../map-agent";
 import { characterGraphAgent } from "../graph-agent";
 import { characterAnalysisAgent, timelineAgent } from "../analyzers";
+import { globalSummarizerAgent } from "../summarizer";
 import { APIError, handleFetchError } from "@/api/error-handler";
 
 const repo = vi.hoisted(() => ({ loadNovel: vi.fn() }));
@@ -84,6 +85,8 @@ const CASES = [
   { label: "图谱", agent: characterGraphAgent, ok: reply(GRAPH_JSON), model: "r322-graph-agent" },
   { label: "人物关系分析", agent: characterAnalysisAgent, ok: reply("一段分析。"), model: "r322-char-agent" },
   { label: "剧情时间线", agent: timelineAgent, ok: reply("1. **【起】**（第1章 · 开端）遇异。→ 无。"), model: "r322-timeline-agent" },
+  // 第七轮 P2：R3-22 的第五处——全书总览的目录/完整 prompt 曾在闭包外按初始预算算死
+  { label: "全书总览", agent: globalSummarizerAgent, ok: reply("全书分析。"), model: "r322-global-agent" },
 ] as const;
 
 beforeEach(() => {
