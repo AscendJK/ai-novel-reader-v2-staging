@@ -450,6 +450,35 @@ describe("排队、取消与断开", () => {
     expect(py, "abort 协议一并撤掉（Node 侧已改杀进程）").not.toContain('"abort"');
   });
 
+  it("R6G-03（静态）：/tts/status 的 ready 要查模型**齐套**（MODEL_REQUIRED_FILES），不许只摸 model.onnx 一个文件", async () => {
+    const { readFileSync } = await import("node:fs");
+    const routes = readFileSync(path.resolve(__dirname, "../../../server/routes/rag.js"), "utf8");
+    expect(
+      routes,
+      "checkServerInferenceReady 必须用 cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES)——voices/lexicon/dict 缺一个都说不了 ready",
+    ).toContain("cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES)");
+    // 旧形状（existsSync(model.onnx) 单文件判定）不许残留
+    expect(routes).not.toContain('fs.existsSync(path.join(TTS_MODEL_CACHE, "model.onnx"))');
+  });
+
+  it("R6G-03：gen 计时从**写 stdin**起跳——启动窗内挂着的请求不许被推理超时踢死", async () => {
+    // 形状：genTimeoutMs=50 远小于启动窗。spawn 后**迟迟不给 ready**（台架侧拖着），
+    // 请求停在"等进程就绪"：
+    //  - 旧形状（入队即计时）⇒ 50ms 时 reject「推理超时」⇒ 台架随后再给 ready 也救不回；
+    //  - 修法（写 stdin 才计时）⇒ 计时根本没 arm，ready 一到照常写入并收 result。
+    const s = setup({ genTimeoutMs: 50, startTimeoutMs: 60000 });
+    const ref: { id?: number } = {};
+    const p = s.worker.generate("启动窗里的请求", 45, 1, "alice", ref);
+    await s.awaitSpawn();
+    await new Promise((r) => setTimeout(r, 120)); // 窗口已过 50ms 的两倍：旧形状此刻已死
+    const f = s.procs()[0];
+    f.line({ type: "ready", numSpeakers: 53 }); // 此刻才 ready
+    await s.until(() => f.writes().length === 1, "stdin 写入（请求活到了 ready 之后）");
+    expect(JSON.parse(f.writes()[0]).text).toBe("启动窗里的请求");
+    f.line({ type: "result", id: ref.id, wavBase64: "QUFBQQ==" });
+    await expect(p, "启动窗没踢人 ⇒ ready 后正常出音频").resolves.toMatchObject({ wavBase64: "QUFBQQ==" });
+  });
+
   it("非 JSON 的进度噪音不许把请求误判成完成，也不许抛出来", async () => {
     const s = setup();
     const { p, f, id } = await s.started();

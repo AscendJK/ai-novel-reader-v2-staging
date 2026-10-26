@@ -163,13 +163,15 @@ router.get("/statuses/all", (req, res) => {
 // GET /api/rag/tts/status — 检查 TTS 资源是否就绪（含服务端推理可用性）
 router.get("/tts/status", async (req, res) => {
   const wasmExists = fs.existsSync(path.join(TTS_WASM_CACHE, "sherpa-onnx-wasm-main-tts.wasm"));
-  const modelExists = fs.existsSync(path.join(TTS_MODEL_CACHE, "model.onnx"));
+  // R6G-03：modelReady 同样按**齐套**说（只摸 model.onnx 的旧形状会把" voices/lexicon/dict
+  // 缺一个"的残缺缓存说成 ready——与 serverInference 的齐套判定同源）
+  const modelReady = cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES);
   // 服务端推理可用性（不触发下载，仅探测）；探测失败按"不支持"上报
   const serverInference = await checkServerInferenceReady()
     .catch((e) => ({ supported: false, ready: false, reason: e.message }));
   res.json({
     wasmReady: wasmExists,
-    modelReady: modelExists,
+    modelReady,
     vocoderReady: true,
     serverInference,
   });
@@ -856,8 +858,11 @@ const pyWorker = createTtsPyWorker({
 export async function checkServerInferenceReady() {
   const pyCmd = await pyWorker.detectPythonCommand();
   if (!pyCmd) return { supported: false, ready: false, reason: "服务器未安装 Python 或 sherpa-onnx（pip install sherpa-onnx）" };
-  const modelExists = fs.existsSync(path.join(TTS_MODEL_CACHE, "model.onnx"));
-  if (!modelExists) return { supported: true, ready: false, reason: "模型未下载（设置页启用服务端推理时自动下载）" };
+  // R6G-03：ready 要查**齐套**（与解压验证同一份 MODEL_REQUIRED_FILES 清单）——
+  // 旧形状只摸 model.onnx 一个文件，voices/lexicon/dict 缺任何一个都说 ready，
+  // 前端真去合成才在 Python 端炸（启动即崩、真因藏在 stderr 里）。
+  const modelComplete = cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES);
+  if (!modelComplete) return { supported: true, ready: false, reason: "模型未下载或缓存不完整（设置页启用服务端推理时自动下载）" };
   return { supported: true, ready: true, reason: "" };
 }
 
