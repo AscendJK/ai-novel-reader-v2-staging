@@ -28,6 +28,8 @@ import {
 
 const CONFIG_PREFIX = "cloud-config";
 import { notifyCloudGateChanged } from "./status";
+import { resetCloudSchedules } from "./reset-schedules";
+import { clearAllCellMarks } from "./marks";
 
 const SESSION_PREFIX = "cloud-auth";
 
@@ -104,12 +106,28 @@ export async function loadCloudSession(user?: string): Promise<CloudSession | nu
 }
 
 export async function saveCloudSession(session: CloudSession, user?: string): Promise<void> {
+  // 第七轮 P1#6：换「云账号」总闸。三份 lastSent（cell/stack/progress）按内容记键、
+  // GC 水位（marks）只按后端用户分格——都**不带云身份**。登出 A 登入 B 后不重置的话，
+  // 本机没改过的内容推 B 全落 unchanged：一发不发、回执说「云端已经是最新的」假话、
+  // E4 待补账被销，GC 还会按 A 的水位把 B 从未收过的墓碑物理删掉（拉取后已删内容复活）。
+  // 续期是同一身份（userSub 相同）照常过，不惊动任何账；冷启动首登没有上一份可比。
+  const prev = await loadCloudSession(user);
+  if (prev && prev.userSub !== session.userSub) {
+    resetCloudSchedules();
+    clearAllCellMarks();
+  }
   await sharedDB.settings.put({ key: cloudScopedKey(SESSION_PREFIX, user), value: session });
   notifyCloudGateChanged();
 }
 
 export async function clearCloudSession(user?: string): Promise<void> {
+  const prev = await loadCloudSession(user);
   await sharedDB.settings.delete(cloudScopedKey(SESSION_PREFIX, user));
+  if (prev) {
+    // 登出（含续期失败清会话那一支）：把"上一位收过哪一叠"的账一起收掉，同 saveCloudSession 注
+    resetCloudSchedules();
+    clearAllCellMarks();
+  }
   notifyCloudGateChanged();
 }
 

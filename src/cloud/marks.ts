@@ -69,6 +69,19 @@ export function dropCellMarks(novelId: string): void {
   } catch { /* 抹不掉只是让 GC 继续保守，不影响退仓本身 */ }
 }
 
+/**
+ * 第七轮 P1#6：换「云账号」时整表清。水位记的是"上一位云账号收到过哪一叠"，键只按
+ * 后端登录名分格、**不带云身份**——留给下一位，GC 会拿它把人家从未收过的墓碑物理删掉
+ * （从新账号拉取时已删内容复活）。清掉顶多让 GC 多保守一阵，不丢数据。
+ * 挂点在 `auth.ts` 的会话咽喉（saveCloudSession/clearCloudSession），不挂在后端身份切换
+ * ——那是另一回事（E6 的三格）。
+ */
+export function clearAllCellMarks(): void {
+  try {
+    localStorage.removeItem(userKey(CLOUD_CELL_MARK_KEY));
+  } catch { /* 抹不掉只是让 GC 继续保守，不影响换绑本身 */ }
+}
+
 /** 只往前走，不往后退：同一本推了两次，水位取更后的那一枚 */
 export function markCellSynced(kind: CellMarkKind, novelId: string, ms: number): void {
   if (!novelId || !Number.isFinite(ms) || ms <= 0) return;
