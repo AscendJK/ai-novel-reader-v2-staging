@@ -159,6 +159,7 @@ function makeCallbacks() {
     onModelLoaded: vi.fn(),
     onPrepareProgress: vi.fn(),
     onBufferChange: vi.fn(),
+    onGenerating: vi.fn(),
   };
 }
 
@@ -610,6 +611,48 @@ describe("A2 暂停中 seek：只挪位置，等 resume 才出声", () => {
     manager.stop();
     await chain;
     manager.destroy();
+  }, 15000);
+
+  /**
+   * 第七轮 P1#2：上一段播完、下一段还在预生成（分钟级窗口，zipvoice 常态）时
+   * speakNextChunk 走 waitPrefetchDone 等待并已发 onGenerating(true)；此刻用户
+   * 暂停再拖进度条 → seekToChunk 的 clearPrefetch 唤醒等待者，那条路径
+   * `stopped → return` 早退——旧形状不发 onGenerating(false)，store.generating
+   * 永久 true，播放栏卡死在"生成中"、播放键永久禁用（catch 分支发了，唯独这条漏了）。
+   */
+  it("P1#2：等预生成时暂停中 seek ⇒ onGenerating 必须收回 false，播放键不许卡死", async () => {
+    let releaseChunk1: (() => void) | null = null;
+    vi.mocked(generateAudio).mockImplementation(async (t, _o, onChunk) => {
+      if (String(t).includes("第二段")) {
+        // 挂住不回：模拟 zipvoice 分钟级推理，等预生成的窗口要宽到能插进暂停+seek
+        await new Promise<void>((r) => { releaseChunk1 = r; });
+        onChunk?.(new Float32Array(24000));
+        return;
+      }
+      await new Promise(r => setTimeout(r, 5));
+      onChunk?.(new Float32Array(24000));
+    });
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(1);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    // 等状态到位而不是死等毫秒：首段要"缓冲命中开播（200ms 自然播完）→ 进第二段等预生成"，
+    // 开播前的引擎前摇有可变时长，固定 flush 会抢跑
+    await vi.waitFor(() => expect(cb.onGenerating).toHaveBeenCalledWith(true), { timeout: 3000, interval: 20 });
+
+    manager.pause();         // 暂停中……
+    await flush(10);
+    manager.seekToChunk(1);  // ……拖进度条（目标＝当前在生成的那段）
+    await flush(40);
+
+    expect(cb.onGenerating.mock.calls.at(-1),
+      "seek 唤醒的早退必须收回生成中（旧形状 store.generating 永久 true）").toEqual([false]);
+
+    manager.stop();
+    await chain;
+    manager.destroy();
+    releaseChunk1?.();
   }, 15000);
 });
 

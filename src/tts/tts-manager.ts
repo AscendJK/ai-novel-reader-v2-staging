@@ -1404,7 +1404,13 @@ export class TTSManager {
           // 只认同代次的在途标记：旧一轮残留的任务不会为这一轮产出可用音频
           if (!this.preparing && this.inFlightPrefetch.get(this.currentChunkIndex) === genId) {
             await this.waitPrefetchDone(this.currentChunkIndex, genId);
-            if (this.stopped || this.generationId !== genId) return;
+            if (this.stopped || this.generationId !== genId) {
+              // 第七轮 P1#2：clearPrefetch（暂停中 seek/停止/新 speak）唤醒的早退也要把
+              // "生成中"收回去——上面已发 onGenerating(true)，这条 return 不发 false 的话
+              // store.generating 永久 true，播放键永久禁用（catch 分支早发了，唯独这条漏）
+              this.callbacks.onGenerating?.(false);
+              return;
+            }
             const readyIdx = this.buffered.findIndex(b => b.index === this.currentChunkIndex);
             if (readyIdx >= 0) {
               buffer = this.buffered[readyIdx].buffer;

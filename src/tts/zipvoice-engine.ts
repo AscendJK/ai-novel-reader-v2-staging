@@ -200,10 +200,7 @@ function scheduleRebuild(demand: boolean): void {
             if (disposed || loadingPromise) return;
             await transferFilesToWorker(missing);
             console.log(`[TTS] Worker #${missing} 已自动补建`);
-            while (taskQueue.length > 0) {
-              const next = taskQueue.shift();
-              if (next) dispatchTask(next);
-            }
+            dispatchQueuedAfterRebuild();
           } catch (err) { console.warn(`[TTS] Worker #${missing} 补建失败:`, err); }
         })();
       }
@@ -254,11 +251,8 @@ function scheduleRebuild(demand: boolean): void {
       const aliveNow = ttsWorkers.filter(Boolean).length;
       modelLoaded = aliveNow > 0;
       console.log(`[TTS] Worker 自动重建完成（${aliveNow}/${targetSize} 个可用）`);
-      // 重建后派发排队任务
-      while (taskQueue.length > 0) {
-        const next = taskQueue.shift();
-        if (next) dispatchTask(next);
-      }
+      // 重建后派发排队任务（有界：见 dispatchQueuedAfterRebuild）
+      dispatchQueuedAfterRebuild();
     } catch (err) {
       console.warn("[TTS] Worker 自动重建失败:", err);
     } finally {
@@ -276,6 +270,23 @@ function onWorkerIdle(index: number): void {
   workerBusy[index] = false;
   const next = taskQueue.shift();
   if (next) dispatchTask(next);
+}
+
+/**
+ * 重建完成后派发排队任务。**派不出去就停**：dispatchTask 在没有空闲 worker 时会把
+ * 任务原样回队，旧形状的 `while(taskQueue.length>0){shift;dispatchTask}` 于是同步
+ * 打转——队列任务数 > 空闲 worker 数时主线程冻结（第七轮 P1#1；池 1+预取 3、播放中
+ * 常态"1 在飞+2 排队"，worker 崩溃自愈重建完成那一刻必中）。剩下的队列交给
+ * onWorkerIdle：每个在飞任务完成时自然接手下一发。
+ */
+function dispatchQueuedAfterRebuild(): void {
+  while (taskQueue.length > 0) {
+    const before = taskQueue.length;
+    const next = taskQueue.shift();
+    if (!next) break;
+    dispatchTask(next);
+    if (taskQueue.length >= before) break; // 原样回队了＝没有空闲 worker，停手
+  }
 }
 
 /** 调度：找有效空闲 worker 分配任务；无可用则入队等待 */
