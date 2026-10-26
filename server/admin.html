@@ -90,6 +90,20 @@ async function del(path) {
   return r.json();
 }
 
+// R6G-09：写操作统一走这两只——fetch 只在网络层失败才 reject，服务端 400/500
+// 不看 r.ok 就弹「已保存」＝假成功（备份那格最贵：以为有备份、实际没有）。
+async function put(path, body) {
+  const r = await fetch(API + path, { method: "PUT", headers: authH(), body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json().catch(() => ({}));
+}
+
+async function post(path) {
+  const r = await fetch(API + path, { method: "POST", headers: authH() });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json().catch(() => ({}));
+}
+
 // Helpers
 function h(s) { return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"); }
 function fmt(ts) { return ts ? new Date(ts).toLocaleDateString("zh-CN") : "-"; }
@@ -301,24 +315,18 @@ function updateTimeoutPreview(ms) {
 async function saveTimeout() {
   const ms = parseInt(document.getElementById("perChunkMs").value, 10);
   try {
-    await fetch(API + "/settings/timeout", {
-      method: "PUT", headers: authH(),
-      body: JSON.stringify({ perChunkMs: ms }),
-    });
+    await put("/settings/timeout", { perChunkMs: ms });
     toast("已保存", true);
     loadSettings();
-  } catch(e) { toast("保存失败", false); }
+  } catch(e) { toast("保存失败：" + (e instanceof Error ? e.message : "未知错误"), false); }
 }
 
 async function saveMirror(mirrorHost) {
   try {
-    await fetch(API + "/settings/mirror", {
-      method: "PUT", headers: authH(),
-      body: JSON.stringify({ mirrorHost }),
-    });
+    await put("/settings/mirror", { mirrorHost });
     toast("已保存", true);
     loadSettings();
-  } catch(e) { toast("保存失败", false); }
+  } catch(e) { toast("保存失败：" + (e instanceof Error ? e.message : "未知错误"), false); }
 }
 
 // Backups
@@ -330,16 +338,28 @@ async function loadBackups() {
   const backups = backupData.backups || [];
   const rows = backups.map(b => {
     const date = new Date(b.createdAt).toLocaleString("zh-CN");
+    // R6G-08：文件名不再进内联 onclick——HTML 实体解码先于 JS 解析，h() 挡不住
+    // 单引号闭合（潜伏注入面）。走 addEventListener + data-filename，与页内其余按钮同款。
     return `<tr>
       <td>${h(b.filename)}</td>
       <td>${fmtSize(b.size)}</td>
       <td>${date}</td>
       <td style="display:flex;gap:4px">
-        <button class="primary" style="font-size:12px" onclick="restoreBackup('${h(b.filename)}')">恢复</button>
-        <button class="danger" onclick="deleteBackup('${h(b.filename)}')">删除</button>
+        <button class="primary" style="font-size:12px" data-act="restore" data-filename="${h(b.filename)}">恢复</button>
+        <button class="danger" data-act="delete-bak" data-filename="${h(b.filename)}">删除</button>
       </td>
     </tr>`;
   }).join("");
+
+  // 事件委托：备份表是 innerHTML 重建的，监听器挂在外层容器上
+  document.getElementById("content").addEventListener("click", function(ev) {
+    var t = ev.target;
+    var btn = t && t.closest ? t.closest("button[data-act]") : null;
+    if (!btn) return;
+    var filename = btn.getAttribute("data-filename") || "";
+    if (btn.getAttribute("data-act") === "restore") restoreBackup(filename);
+    if (btn.getAttribute("data-act") === "delete-bak") deleteBackup(filename);
+  });
 
   document.getElementById("content").innerHTML = `
     <div class="card">
@@ -389,21 +409,18 @@ async function saveBackupConfig() {
     intervalHours: parseInt(document.getElementById("backupIntervalHours").value, 10),
   };
   try {
-    await fetch(API + "/backups/config", {
-      method: "PUT", headers: authH(),
-      body: JSON.stringify(config),
-    });
+    await put("/backups/config", config);
     toast("已保存", true);
     loadBackups();
-  } catch(e) { toast("保存失败", false); }
+  } catch(e) { toast("保存失败：" + (e instanceof Error ? e.message : "未知错误"), false); }
 }
 
 async function createBackup() {
   try {
-    await fetch(API + "/backups/create", { method: "POST", headers: authH() });
+    await post("/backups/create");
     toast("备份已创建", true);
     loadBackups();
-  } catch(e) { toast("备份失败", false); }
+  } catch(e) { toast("备份失败：" + (e instanceof Error ? e.message : "未知错误"), false); }
 }
 
 async function restoreBackup(filename) {
@@ -432,10 +449,10 @@ async function deleteBackup(filename) {
 
 async function cleanBackups() {
   try {
-    await fetch(API + "/backups/clean", { method: "POST", headers: authH() });
+    await post("/backups/clean");
     toast("清理完成", true);
     loadBackups();
-  } catch(e) { toast("清理失败", false); }
+  } catch(e) { toast("清理失败：" + (e instanceof Error ? e.message : "未知错误"), false); }
 }
 
 // ── 云端（丁-4：管理面自己配一把管理员云账号）──

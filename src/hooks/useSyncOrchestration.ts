@@ -594,6 +594,13 @@ const applySyncData = useCallback(async (data: SyncData) => {
     const newName = prompt("请输入新的用户名：", conflictUsername + "-2");
     if (newName && newName.trim() && newName.trim() !== conflictUsername) {
       const trimmedName = newName.trim();
+      // R6A-7：撞上本机既有账号必须拒绝——migrateUserData 会把旧用户整库 bulkPut 进
+      // 那位既有用户的库（同 id 行 LWW 覆盖）然后物理删旧库，两个账号的数据静默并成一份。
+      if (getLocalUsers().includes(trimmedName)) {
+        showToast(`「${trimmedName}」这台设备上已经有一个同名账号，换个别的名字（同名会把两份数据并在一起）`, "warn");
+        showToast("已跳过冲突解决，稍后同步时会再次提示。", "info");
+        return "rename";
+      }
       try {
         await migrateUserData(conflictUsername, trimmedName);
       } catch (e) {
@@ -807,6 +814,10 @@ const applySyncData = useCallback(async (data: SyncData) => {
             const newName = window.prompt("请输入新的用户名：", username + "-local");
             if (newName && newName.trim() && newName.trim() !== username) {
               const trimmedName = newName.trim();
+              // R6A-7：同一道闸（见 handleSyncConflict）——撞既有账号不许并库
+              if (getLocalUsers().includes(trimmedName)) {
+                showToast(`「${trimmedName}」这台设备上已经有一个同名账号，换个别的名字（同名会把两份数据并在一起）`, "warn");
+              } else {
               try {
                 await migrateUserData(username, trimmedName);
                 try {
@@ -819,6 +830,7 @@ const applySyncData = useCallback(async (data: SyncData) => {
                 } catch { /* server unreachable */ }
               } catch (e) {
                 console.error("[AppLayout] data migration failed:", e);
+              }
               }
             }
           } else {

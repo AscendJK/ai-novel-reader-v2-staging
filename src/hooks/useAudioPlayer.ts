@@ -260,7 +260,10 @@ export function useAudioPlayer({
     const totalParaCount = prepared.reduce((sum, c) => sum + c.paragraphIndices.length, 0);
     setParagraphProgress(0, totalParaCount);
     if (prepared.length === 0) {
+      // R6D-5：整章清洗后无一段可朗读（全是装饰行/短段）时，早退必须说一声——
+      // 不然顶栏"朗读"点了毫无反应，用户只会以为按钮坏了。
       setGenerating(false);
+      showToast("本章没有可朗读的内容（正文全是符号、标记或过短的段落）", "warn");
       return;
     }
 
@@ -294,6 +297,10 @@ export function useAudioPlayer({
         setGenerating(false);
         setPlaying(true);
         setError(null); // R3F3: 手动重试成功，清除错误
+        // R6D-4：手动重试成功就把计数归零——只按章归零的话，同一章内吃满 3 次自动重试
+        // 之后，下一次瞬时错误直接弹红（本可自愈的不自愈），错误行还谎报"已重试3次"。
+        retryCountRef.current = 0;
+        setRetryCount(0);
         setPrepareProgress(0, 0); // 预生成阶段结束
       },
       onPrepareProgress: (ready, total) => {

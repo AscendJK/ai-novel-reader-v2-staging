@@ -429,6 +429,22 @@ describe("登录冲突：服务器和本地都有数据", () => {
     expect(syncClient.syncOnce.mock.calls.some((c) => (c[0] as { force?: boolean } | undefined)?.force === true)).toBe(true);
   });
 
+  it("R6A-7：改名撞上本机既有账号 ⇒ 拒绝迁移并提示，不许把整库并进那个人", async () => {
+    localStorage.setItem("sync-username", USER_OLD);
+    // 本机已有 "taken" 这个账号——prompt 的第二个答案（冲突改名那一问）填它
+    getLocalUsers.mockReturnValue(["taken"]);
+    bothSidesHaveData(["3", "taken"]);
+    const { result } = hook();
+    await act(async () => { await result.current.handleLogin(USER_NEW); });
+
+    // 并库的形状＝migrateUserData 把旧用户整库 bulkPut 进既有同名库、随后旧库被物理删。
+    // 两个账号的数据静默合一份 ⇒ 这条路必须被入口拦下：被拒的名字不许真的换上去
+    //（setUsername/setCurrentUser 是迁移成功后的动作，也是这里唯一可观察的面）。
+    expect(syncClient.setUsername, "撞既有账号还把名字换上去＝并库已经发生").not.toHaveBeenCalledWith("taken");
+    expect(setCurrentUser, "身份不许落到既有账号上").not.toHaveBeenCalledWith("taken");
+    getLocalUsers.mockReturnValue([]);
+  });
+
   it("直接回车（空答案）⇒ 按合并走：不清库、不改名、照常强同步", async () => {
     localStorage.setItem("sync-username", USER_OLD);
     bothSidesHaveData([""]);

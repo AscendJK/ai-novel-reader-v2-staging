@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { ProviderConfig } from "@/api/types";
 import { sharedDB as db } from "@/db/database";
+import { showToast } from "@/lib/toast-store";
 
 interface APIState {
   providers: ProviderConfig[];
@@ -21,21 +22,24 @@ function userKeys() {
 
 async function persist(providers: ProviderConfig[], activeId: string | null) {
   const k = userKeys();
+  const write = () => Promise.all([
+    db.settings.put({ key: k.providers, value: providers }),
+    db.settings.put({ key: k.active, value: activeId }),
+  ]);
   try {
-    await Promise.all([
-      db.settings.put({ key: k.providers, value: providers }),
-      db.settings.put({ key: k.active, value: activeId }),
-    ]);
+    await write();
   } catch (e) {
     console.error("[api-store] persist failed, retrying:", e);
     try {
       await new Promise((r) => setTimeout(r, 100));
-      await Promise.all([
-        db.settings.put({ key: k.providers, value: providers }),
-        db.settings.put({ key: k.active, value: activeId }),
-      ]);
+      await write();
     } catch (e2) {
+      // R6E-3：终态失败必须说出来并回滚——API key 是"落下取不回"的一类数据，
+      // 内存态留着＝界面照常显示、刷新后凭空消失。谁发起的 persist 谁收摊。
       console.error("[api-store] persist retry failed:", e2);
+      showToast("API 配置没能存进本机（存储写入失败，可能被占满或被占用）——界面已回滚到上一次保存的状态，请重试一次", "warn");
+      // 回滚＝按库里的真值重读（persist 不知道调用前的旧值，猜会引入第二处真相）
+      await useAPIStore.getState().loadFromDB();
     }
   }
 }

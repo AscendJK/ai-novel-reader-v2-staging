@@ -208,6 +208,41 @@ describe("出错自动重试", () => {
     expect(hook.result.current.error).toBe("boom-4");
     expect(showToast).toHaveBeenCalledWith("朗读出错: boom-4", "warn");
   });
+
+  it("R6D-4：手动重试成功（onPlay 到达）⇒ 重试计数归零，下一次瞬时错误还能自动自愈", async () => {
+    vi.useFakeTimers();
+    const hook = setup();
+    await act(async () => { await hook.result.current.play(); });
+    await act(async () => { vi.advanceTimersByTime(50); });
+
+    // 吃满 3 次自动重试
+    for (let i = 1; i <= 3; i++) {
+      act(() => { (h.callbacks().onError as (e: string, i: unknown) => void)(`boom-${i}`, { retryable: true }); });
+      await act(async () => { vi.advanceTimersByTime(2000); });
+    }
+    // 用户点重试成功：onPlay 到达（真相射进来的那一刻）
+    act(() => { (h.callbacks().onPlay as () => void)(); });
+    expect(hook.result.current.retryCount, "成功之后计数必须归零").toBe(0);
+
+    // 同一章内再来一次瞬时错误：必须还能自动重试（1/3），不许直接弹红
+    act(() => { (h.callbacks().onError as (e: string, i: unknown) => void)("again", { retryable: true }); });
+    expect(hook.result.current.error, "归零后下一发瞬时错误该走自动重试，不该直接弹红").toContain("自动重试 1/3");
+  });
+});
+
+describe("空章早退（R6D-5）", () => {
+  it("整章清洗后无一段可朗读 ⇒ 有看得见的提示，不许点了毫无反应", async () => {
+    vi.spyOn(await import("@/tts/text-preprocess"), "prepareTextForTTS").mockReturnValue([]);
+    vi.useFakeTimers();
+    const hook = setup();
+    await act(async () => { await hook.result.current.play(); });
+    vi.restoreAllMocks();
+    expect(showToast, "空章早退不许静默").toHaveBeenCalledWith(
+      expect.stringContaining("没有可朗读的内容"),
+      "warn",
+    );
+    expect(useTTSStore.getState().generating, "生成态必须收掉，不许永远转圈").toBe(false);
+  });
 });
 
 describe("管理器回调同步到 store", () => {

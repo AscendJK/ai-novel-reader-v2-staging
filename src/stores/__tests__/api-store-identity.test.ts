@@ -15,12 +15,27 @@ import { useAPIStore } from "../api-store";
 
 const A = "api-user-a";
 const B = "api-user-b";
-const provider = (id: string) => ({ id, name: id, baseUrl: "https://api.example.test", apiKey: `sk-${id}`, model: "m" });
+const provider = (id: string) => ({ id, name: id, baseUrl: "https://api.example.test", apiKey: `sk-${id}`, model: "m", format: "openai" as const });
 
 beforeEach(async () => {
   localStorage.clear();
   await sharedDB.settings.clear();
   useAPIStore.setState({ providers: [], activeProviderId: null, loaded: false });
+});
+
+describe("R6E-3：写库失败必须有看得见的失败（key 是落下取不回的一类）", () => {
+  it("persist 终态失败 ⇒ 回滚内存态＋弹失败 toast，不许界面照常显示、刷新后凭空消失", async () => {
+    localStorage.setItem("sync-username", A);
+    const putSpy = vi.spyOn(sharedDB.settings, "put").mockRejectedValue(new Error("quota"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // addProvider 同步先落内存、persist 异步追赶；等它的两连败走完
+    useAPIStore.getState().addProvider(provider("doomed"));
+    await new Promise((r) => setTimeout(r, 250));
+    putSpy.mockRestore();
+    // 内存态必须回滚：库里没有这一条，界面却显示着＝刷新后凭空消失
+    expect(useAPIStore.getState().providers, "写库失败还留着内存态＝界面假话").toEqual([]);
+    expect(useAPIStore.getState().activeProviderId, "active 同样不许留着").toBeNull();
+  });
 });
 
 describe("API 凭证按身份分家", () => {
