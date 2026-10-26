@@ -136,6 +136,32 @@ beforeEach(async () => {
   useNovelStore.setState({ novels: [], currentNovel: null, readingPositions: {} });
 });
 
+describe("R6A-6：认亲/补传圈中途换身份 ⇒ 剩余的本地书这一趟不再处理", () => {
+  it("两本都要补传，第一本上传途中换身份 ⇒ 第二本不再上传（旧 udb 不许替新用户干活）", async () => {
+    await seedLocalOnShelf("b1");
+    await seedLocalOnShelf("b2");
+    // 两本都"见过但名单里没有" ⇒ 进 knownMissing；确认框点确定 ⇒ 逐本补传
+    localStorage.setItem(`novel-reader-seen-on-server:${USER}`, JSON.stringify(["b1", "b2"]));
+    vi.stubGlobal("confirm", () => true);
+    let uploads = 0;
+    apiFetch.mockImplementation(async (url: string, init?: { method?: string }) => {
+      const method = init?.method ?? "GET";
+      if (method === "GET" && url.startsWith("/api/novels?")) return { ok: true, status: 200, json: async () => [] };
+      if (method === "POST" && /\/api\/novels$/.test(url)) {
+        uploads++;
+        // 第一本传完之后别的标签页换了人
+        if (uploads === 1) localStorage.setItem("sync-username", "someone-else");
+        return { ok: true, status: 200, json: async () => ({ novelId: `srv-${uploads}` }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    await run();
+    expect(uploads, "换身份之后剩余的书不许再上传").toBe(1);
+    localStorage.setItem("sync-username", USER);
+    vi.unstubAllGlobals();
+  });
+});
+
 describe("判据 T3｜自动搬完正文 ⇒ 紧跟着把那五格拉下来（顺序反过来＝搬回来一本空书）", () => {
   it("新设备那一趟：卡上两本都不在架 ⇒ 两本正文落库＋那五格各拉一次", async () => {
     serve([srv("mv-1"), srv("mv-2")]);

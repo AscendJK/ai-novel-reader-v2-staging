@@ -108,8 +108,12 @@ export class EmbeddingRetriever {
    */
   loadFromBuffer(buffer: ArrayBuffer, chunks: Chunk[], dim: number): void {
     const f32 = new Float32Array(buffer);
-    this.vectors = Array.from({ length: chunks.length }, (_, i) => f32.subarray(i * dim, (i + 1) * dim));
-    this.chunks = chunks;
+    // R6C-6：chunks 数与向量区可容纳的行数取小——服务端版本偏斜/坏包会让两者不一致，
+    // 硬按 chunks.length 切视图会越界读 undefined ⇒ NaN 分数上屏（TF-IDF 侧
+    // retriever.ts 的 usable 同族防线，嵌入侧补齐）。
+    const usable = Math.min(chunks.length, dim > 0 ? Math.floor(f32.length / dim) : chunks.length);
+    this.vectors = Array.from({ length: usable }, (_, i) => f32.subarray(i * dim, (i + 1) * dim));
+    this.chunks = chunks.slice(0, usable);
     this.dim = dim;
   }
 

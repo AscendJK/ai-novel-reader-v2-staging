@@ -360,6 +360,20 @@ describe("search：编码回退链与打分", () => {
 });
 
 describe("索引本体的几个小决定", () => {
+  it("R6C-6：chunks 数超过向量区行数 ⇒ 按 usable 装载，每条向量与 dim 同长", () => {
+    // 服务端坏包（chunks.length > 向量区行数）：向量区只有 2 行，chunks 给 4 条。
+    // 旧形状硬按 chunks.length 切视图 ⇒ 第 3/4 条是长度 0 的空视图，点积里
+    // qVec[j] * undefined = NaN，上屏就是「[相关度: NaN]」。
+    const dim = 2;
+    const buf = new Float32Array([1, 0, 0, 1]).buffer; // 两行
+    const chunks = Array.from({ length: 4 }, (_, i) => ({ id: `c${i}`, content: `块${i}` }));
+    const r = m.EmbeddingRetriever.fromArrayBuffer(buf, chunks as never, dim, ENGINE);
+    const data = r.toData();
+    expect(data.chunks).toHaveLength(2);
+    expect(data.vectors).toHaveLength(2);
+    for (const v of data.vectors) expect(v.length).toBe(dim);
+  });
+
   it("loadFromBuffer 是视图不是拷贝：改缓冲里的字节，向量要跟着变", () => {
     const buf = new ArrayBuffer(2 * 4 * 4);
     new Float32Array(buf).set([1, 2, 3, 4, 5, 6, 7, 8]);

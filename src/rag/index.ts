@@ -188,7 +188,8 @@ export async function buildIndex(
   // Lock: prevent concurrent builds for the same key
   if (buildingNow.has(cacheKey)) {
     ragLog(`索引正在构建中, 跳过重复请求`);
-    throw new Error("Build already in progress");
+    // R6C-5：这条会漏到搜索框错误条上——中文说清"稍后再试"，别把开发话术上屏
+    throw new Error("索引正在构建中，请稍候再试一次");
   }
   buildingNow.add(cacheKey);
 

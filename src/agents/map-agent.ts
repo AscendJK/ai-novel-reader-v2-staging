@@ -430,8 +430,18 @@ ${chapterList}
 
     // 验证地点层级和父子关系
     for (const place of mapData.places) {
+      // R6B-5：level 先归一化再校验——模型不听指令回 "abc"/true 这类值时，
+      // 旧判断 `!place.level || place.level < 1` 对它们恒 false，恰好全不拦
+      //（toCoord 档头注释点破过的同一族："非数字在数值比较里恒 false，会一路
+      // 穿过校验入库"），下游 `level > 1` 的比较也恒 false，父子关系错位。
+      const rawLevel: unknown = place.level;
+      const asNum = typeof rawLevel === "string" && (rawLevel as string).trim() !== "" ? Number(rawLevel) : rawLevel;
+      if (typeof asNum !== "number" || !Number.isFinite(asNum) || asNum < 1) {
+        return `地点 ${place.name} 的 level 无效: ${String(place.level)}`;
+      }
+      place.level = Math.floor(asNum);
       if (!place.level || place.level < 1) {
-        return `地点 ${place.name} 的 level 无效: ${place.level}`;
+        return `地点 ${place.name} 的 level 无效: ${String(place.level)}`;
       }
       const x = toCoord(place.x);
       const y = toCoord(place.y);

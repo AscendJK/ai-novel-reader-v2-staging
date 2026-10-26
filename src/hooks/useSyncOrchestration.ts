@@ -217,6 +217,12 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       }
 
       for (const local of localNovels) {
+        // R6A-6：圈内每轮迭代过身份闸——上传/认亲是慢 await，中途别的标签页换了人，
+        // 旧 udb 的后续迭代会把上一位的书/进度写进新用户的库与 store（R3-9 同族）。
+        if (localStorage.getItem("sync-username") !== username) {
+          console.warn("[sync] 认亲/补传圈中途换了身份，剩余的本地书这一趟不再处理");
+          break;
+        }
         if (serverNovelIds.has(local.id)) continue;
         // H7：**这台说过不要它了**（用户点过【取消】，或这台刚把它删了）⇒ 不补传。
         // 少了这一句，取消之后下面那条"本机有、名单里没有 ⇒ 补传"照样会把它传回去（判据③抓到过）。

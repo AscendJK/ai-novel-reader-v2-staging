@@ -124,11 +124,11 @@ describe("buildIndex（TF-IDF 主路）", () => {
     expect(getRetriever(N1, "tfidf")).toBeUndefined();
   });
 
-  it("并发同 key 构建：第二发报 Build already in progress（闸真咬）", async () => {
+  it("并发同 key 构建：第二发被闸住，错误是用户能读的中文（R6C-5：这条会漏到搜索框错误条）", async () => {
     await seedNovel();
     // 流式构建带 setTimeout(0) 让出，两发确实重叠
     const p1 = buildIndex(N1, [], "tfidf", undefined, undefined, 3);
-    await expect(buildIndex(N1, [], "tfidf")).rejects.toThrow("Build already in progress");
+    await expect(buildIndex(N1, [], "tfidf")).rejects.toThrow("索引正在构建中，请稍候再试一次");
     await p1;
     expect(getRetriever(N1, "tfidf")).toBeTruthy();
   });

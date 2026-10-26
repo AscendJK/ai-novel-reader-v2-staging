@@ -109,6 +109,8 @@ export function useContinuousScroll({
   const containerRef = useRef<HTMLDivElement>(null);
   const topSentinelRef = useRef<HTMLDivElement>(null);
   const bottomSentinelRef = useRef<HTMLDivElement>(null);
+  /** R6D-7：跳章轮询的取消手（组件卸载/换书时叫停，别让 setTimeout 链拖着跑） */
+  const pollCleanupsRef = useRef<Array<() => void>>([]);
   const addChapters = useNovelStore((s) => s.addChapters);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const isLoadingRef = useRef(false);
@@ -394,18 +396,28 @@ export function useContinuousScroll({
             addChapters(loaded);
             // 轮询等待 React 渲染完成（addChapters 触发的状态更新可能需要多帧）
             let attempts = 0;
+            let cancelled = false;
             const poll = () => {
+              if (cancelled) return; // 组件卸载/换书：别再排帧
               const el = containerRef.current?.querySelector(
                 `.chapter-section[data-chapter-id="${chapterId}"]`
               );
               if (el) {
                 applyScroll(el);
-              } else if (attempts < 30) {
+              } else {
+                // R6D-7：内容已落库、React 必然会渲染——旧形状 30 帧等不到就静默
+                // 放弃（目录高亮跳了、正文没动）。低端机 500ms 不够是常态而不是
+                // 异常，这里改成继续等（每 60ms 一帧的上限轮询），等不到只 warn。
                 attempts++;
-                requestAnimationFrame(poll);
+                if (attempts % 50 === 0) {
+                  console.warn(`[continuous-scroll] 跳章后已轮询 ${attempts} 帧仍未等到章节 DOM（chapterId=${chapterId}）`);
+                }
+                setTimeout(poll, 60);
               }
             };
             requestAnimationFrame(poll);
+            // 卸载时叫停轮询（挂到这个回调自己的清理上）
+            pollCleanupsRef.current.push(() => { cancelled = true; });
           }
         });
       }
@@ -511,6 +523,9 @@ export function useContinuousScroll({
     return () => {
       clearTimeout(timer);
       suppressChapterDetectionRef.current = false;
+      // R6D-7：换书/卸载时叫停还在等的跳章轮询
+      for (const fn of pollCleanupsRef.current) fn();
+      pollCleanupsRef.current = [];
     };
   }, [novelId, enabled, chapters, initialChapterId, initialChapterOffset, chapterIndexMap]);
 

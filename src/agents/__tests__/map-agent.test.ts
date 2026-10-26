@@ -826,6 +826,19 @@ describe("父级对不上时的可见降级", () => {
     expect(r.error).toContain("level 无效");
   });
 
+  it("R6B-5：level 是非数字（\"abc\"/true）⇒ 也要被拦下，不许恒 false 穿过校验入库", async () => {
+    // 旧判断 `!place.level || place.level < 1` 对 "abc"/true 恒 false，
+    // 带病 level 入库后下游 `level > 1` 恒 false，父子关系错位只表现为"少了点线"。
+    for (const bad of ["abc", true, null]) {
+      const r = await runWithMap(mapWith([place({ level: bad as never })]));
+      expect(r.success, `level=${String(bad)} 应整图失败`).toBe(false);
+      expect(r.error).toContain("level 无效");
+    }
+    // 字符串数字（"3"）归一化后放行
+    const ok = await runWithMap(mapWith([place({ level: "3" as never })]));
+    expect(ok.success).toBe(true);
+  });
+
   // ↓ 批次 W：环。`ids.has(parentId)` 对"互指"恒为真，所以这一类坏法一直过检
   //   （自引用那格在 `0e92e6b` 修掉了，同类里只剩环）。
   type PlacesOf = { id: string; name: string; parentId: string; level: number }[];
