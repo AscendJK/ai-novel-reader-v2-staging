@@ -5,6 +5,7 @@ export interface ShortcutBinding {
   ctrl?: boolean;
   shift?: boolean;
   alt?: boolean;
+  meta?: boolean;
   action: () => void;
   description: string;
   when?: () => boolean;
@@ -18,8 +19,11 @@ export function useKeyboardShortcuts(bindings: ShortcutBinding[]) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      if ((e.target as HTMLElement | null)?.isContentEditable) return; // 与 useAutoRead/useContinuousScroll 的同类守卫对齐
       for (const b of bindingsRef.current) {
-        if (e.key === b.key && !!e.ctrlKey === !!b.ctrl && !!e.shiftKey === !!b.shift && !!e.altKey === !!b.alt) {
+        // metaKey 也进比较：macOS 的 Cmd 系快捷键（⌘←/⌘→/⌘空格）不带 ctrl，
+        // 不比的话会被这里当"无修饰键"抢走 preventDefault（第七轮 P3）
+        if (e.key === b.key && !!e.ctrlKey === !!b.ctrl && !!e.shiftKey === !!b.shift && !!e.altKey === !!b.alt && !!e.metaKey === !!b.meta) {
           if (b.when && !b.when()) continue;
           e.preventDefault();
           b.action();

@@ -229,9 +229,16 @@ export function BookTab({
               setMapData(result);
               setMapUpdatedAt(Date.now());
               onMapDataChange?.(result);
+            } else {
+              // 第七轮 P3：重生成失败（旧图已在 deleteMap 里删掉）⇒ 界面必须跟着空——
+              // 显着旧图而库里已空，刷新即消失，界面说了假话
+              setMapData(null);
+              onMapDataChange?.(null);
             }
           } catch (err) {
             console.error("Map regeneration failed:", err);
+            setMapData(null);
+            onMapDataChange?.(null);
           }
         }}
       />

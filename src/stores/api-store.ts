@@ -86,9 +86,16 @@ export const useAPIStore = create<APIState>((set, get) => ({
 
   addProvider: (config) =>
     set((s) => {
-      // Replace if same id exists, otherwise append
-      const filtered = s.providers.filter((p) => p.id !== config.id);
-      const providers = [...filtered, config];
+      // Replace in place if same id exists (第七轮 P3：编辑保存后条目跳到列表末尾——
+      // 原形状 filter+append 把"原位更新"变成了"删除＋追加"), otherwise append
+      const idx = s.providers.findIndex((p) => p.id === config.id);
+      if (idx >= 0) {
+        const providers = s.providers.map((p) => (p.id === config.id ? config : p));
+        const activeId = s.activeProviderId || config.id;
+        persist(providers, activeId);
+        return { providers, activeProviderId: activeId };
+      }
+      const providers = [...s.providers, config];
       const activeId = s.activeProviderId || config.id;
       persist(providers, activeId);
       return { providers, activeProviderId: activeId };

@@ -559,14 +559,20 @@ export async function loadAllNotes(): Promise<NoteItem[]> {
   catch (e) { console.error("loadAllNotes failed:", e); return []; }
 }
 
-export async function deleteNote(noteId: string): Promise<void> {
+export async function deleteNote(noteId: string): Promise<boolean> {
+  // 第七轮 P3：失败如实说（回 false）——旧形状吞掉异常，界面乐观移除后用户以为删掉了，
+  // 存储写满时刷新即「复活」；与 deleteMap/deleteGraph「失败必须如实说」的口径一致
   try {
     const db = getUserDB();
     const note = await db.notes.get(noteId);
     if (note) {
       await db.notes.put({ ...note, deleted: Date.now(), updatedAt: Date.now() });
     }
-  } catch (e) { console.error("deleteNote failed:", e); }
+    return true;
+  } catch (e) {
+    console.error("deleteNote failed:", e);
+    return false;
+  }
 }
 
 /** Delete all notes for a given novel+chapter combination */

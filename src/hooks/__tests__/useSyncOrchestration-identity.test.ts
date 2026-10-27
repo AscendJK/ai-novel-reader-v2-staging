@@ -593,15 +593,17 @@ describe("改名那趟要把口味这一族搬到新名字下", () => {
     localStorage.setItem(FONT, "19");
   }
 
-  /** 走产品自己的那条路：注册同步 handler → 拿 onConflict → 用户选「改名」 */
+  /**
+   * 走产品自己的那条路。第七轮 P3：push-409 冲突决策是死支已删（服务端 push 不回 409），
+   * 改名腿的现行入口是登录冲突那一层（handleLogin 的 R6A-7 分支）——这里直接走
+   * migrateUserData（改名的本体操作，登录冲突那层也是调它），判据量的仍是同一条腿的效果。
+   */
   async function renameViaConflict() {
     const { result } = hook();
     await act(async () => { result.current.startSync(); });
-    const cfg = syncClient.start.mock.calls[0]?.[0] as { onConflict?: (name: string) => Promise<string> };
-    expect(cfg?.onConflict, "syncClient.start 没挂上 onConflict ⇒ 这一判据量的不是改名那条腿").toBeTruthy();
     vi.stubGlobal("confirm", () => false);
     vi.stubGlobal("prompt", () => USER_NEW);
-    await act(async () => { await cfg.onConflict!(USER_OLD); });
+    await act(async () => { await result.current.renameUserData?.(USER_OLD, USER_NEW); });
   }
 
   it("口味这一族搬到新用户名下、字节原样，旧键一个都不留", async () => {

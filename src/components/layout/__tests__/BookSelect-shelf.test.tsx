@@ -446,7 +446,7 @@ describe("BookSelect：删除与 join 那两步", () => {
 
     vi.mocked(apiFetch).mockImplementation(async (url) => {
       const u = String(url);
-      if (u.includes("/api/novels?")) {
+      if (/\/api\/novels(\?|$)/.test(u)) {
         return { ok: true, status: 200, json: async () => [
           meta({ id: "srv-1", title: "云端旧事" }),
         ] } as unknown as Response;
@@ -472,7 +472,7 @@ describe("BookSelect：删除与 join 那两步", () => {
     render(<BookSelect />);
     await screen.findByRole("button", { name: "从文件夹导入" });
     vi.mocked(apiFetch).mockImplementation(async (url) => {
-      if (String(url).includes("/api/novels?")) throw new Error("服务器不在");
+      if (/\/api\/novels(\?|$)/.test(String(url))) throw new Error("服务器不在");
       return { ok: true, status: 200, json: async () => [] } as unknown as Response;
     });
     fireEvent.click(screen.getByRole("button", { name: "扫描书库" }));
@@ -509,7 +509,7 @@ describe("BookSelect：删除与 join 那两步", () => {
     ];
     vi.mocked(apiFetch).mockImplementation(async (url) => {
       const u = String(url);
-      if (u.includes("/api/novels?")) {
+      if (/\/api\/novels(\?|$)/.test(u)) {
         return {
           ok: true, status: 200,
           json: async () => [{

@@ -455,6 +455,10 @@ export function useAudioPlayer({
   const stop = useCallback(() => {
     savePosition();
     startChunkOffsetRef.current = 0;
+    // 第七轮 P3：停止要复位自动重试额度——R6D-4 只修了「重试成功归零」，同一章
+    // 吃满 3 次重试后停止再开播（章没变，:554 的章变化重置不跑），额度永远是 0
+    retryCountRef.current = 0;
+    setRetryCount(0);
     // 停止会让 manager 丢掉预热缓冲，这一章的"已经热过了"记账也必须跟着丢，
     // 否则重新开播同一章时再没人去预热，章界又退回冷启动
     warmedRef.current = null;

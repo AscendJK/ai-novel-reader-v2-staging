@@ -72,7 +72,7 @@ const h = vi.hoisted(() => ({
   novels: [] as NovelMeta[],
   loadAllNotes: vi.fn(),
   loadAllNovelMeta: vi.fn(),
-  deleteNote: vi.fn(async () => {}),
+  deleteNote: vi.fn(async () => true),
   pushNow: vi.fn(),
   confirm: vi.fn(() => true as boolean),
 }));

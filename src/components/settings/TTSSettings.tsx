@@ -190,6 +190,9 @@ export function TTSSettings() {
 
   useEffect(() => () => {
     if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    // 第七轮 P3：卸载停掉 Web Speech 试听——zipvoice/server 两支都停了，就这支漏了；
+    // 不停的话试听继续念完且 previewing 随组件销毁，无任何出口可停
+    try { window.speechSynthesis?.cancel(); } catch { /* 忽略 */ }
   }, []);
 
   /**
@@ -299,9 +302,11 @@ export function TTSSettings() {
   const serverPreviewSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const serverPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 刷新服务端推理可用性（不触发下载，仅探测）
+  // 刷新服务端推理可用性（不触发下载，仅探测）。
+  // 第七轮 P3：30s 轮询不再每发先置 checking——之前每 30 秒界面闪一次「检测中」；
+  // 只有首检（还没有读数）才显示检测态，后续静默换读数。
   const refreshServerStatus = useCallback(async () => {
-    setServerChecking(true);
+    setServerChecking((checking) => checking || serverStatus === null);
     const st = await checkServerInference();
     setServerStatus(st);
     setServerChecking(false);

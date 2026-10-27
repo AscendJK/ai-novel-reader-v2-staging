@@ -54,7 +54,9 @@ export function DataMgr({
         await db.summaries.put({ ...existing, deleted: now, updatedAt: now });
       }
     }
-    setSummaries((prev) => prev.filter((s) => s.type !== type));
+    // 第七轮 P3：带 novelId 过滤（防御）——批量总结在飞时换书，store 会短暂多书共存，
+    // 无 novelId 的过滤会把在飞那本刚生成的视图连带抹掉
+    setSummaries((prev) => prev.filter((s) => s.novelId === novelId && s.type !== type));
     // 墓碑跟着云上整叠走（㉝③）：不排这发，云端那叠原样留着，另一台 pull 回来
     // 已删内容复活——删除永不跨设备传播（第七轮 P1#8；与下方图谱/地图两腿同款）
     void scheduleCellPushGated(novelId, "summaries");

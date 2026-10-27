@@ -196,7 +196,7 @@ export function ReadingPanel() {
               : "fixed top-12 left-0 right-0 bottom-12 z-40 bg-card flex flex-col overflow-hidden"
           }
         >
-          <LocalErrorBoundary name="SummaryPanel">
+          <LocalErrorBoundary name="SummaryPanel" key={currentNovelId ?? "none"}>
             <Suspense fallback={null}>
               <SummaryPanel value={mobileAiTab} onValueChange={setMobileAiTab} />
             </Suspense>

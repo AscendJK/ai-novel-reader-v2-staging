@@ -8,6 +8,7 @@ import { loadNotes, saveNote, deleteNote } from "@/db/repositories";
 import type { NoteItem } from "@/db/repositories";
 import { syncClient } from "@/sync/sync-client";
 import { scheduleCellPushGated } from "@/hooks/useCloudCellSync";
+import { showToast } from "@/lib/toast-store";
 import { uuid } from "@/parsers/utils";
 
 interface UseNotesOptions {
@@ -128,16 +129,16 @@ export function useNotes({
   // 删除笔记
   const handleDeleteNote = useCallback(async (noteId: string) => {
     if (!confirm("确定删除这条笔记？")) return;
-    try {
-      await deleteNote(noteId);
-      setNotes((prev) => prev.filter((n) => n.id !== noteId));
-      syncClient.pushNow();
-      // `novelId` 必须进这一支的依赖：`[]` 那份闭包拿的是**挂上这一次**的书，换了书它还是上一本——
-      // 本机删除按 id 走看不出问题，云端那一叠推的却是错的那本书
-      void scheduleCellPushGated(novelId, "notes");
-    } catch (err) {
-      console.error("[useNotes] deleteNote error:", err);
+    // 第七轮 P3：失败不乐观移除（同 GlobalNotes）——写库失败还收行＝刷新复活
+    if (!(await deleteNote(noteId))) {
+      showToast("笔记没删掉：本机写入失败（存储可能被占满），稍后再试一次", "warn");
+      return;
     }
+    setNotes((prev) => prev.filter((n) => n.id !== noteId));
+    syncClient.pushNow();
+    // `novelId` 必须进这一支的依赖：`[]` 那份闭包拿的是**挂上这一次**的书，换了书它还是上一本——
+    // 本机删除按 id 走看不出问题，云端那一叠推的却是错的那本书
+    void scheduleCellPushGated(novelId, "notes");
   }, [novelId]);
 
   // 开始编辑笔记

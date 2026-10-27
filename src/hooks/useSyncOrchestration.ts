@@ -943,5 +943,8 @@ const applySyncData = useCallback(async (data: SyncData) => {
     syncJoinedNovels,
     loginError,
     deleteBlocked,
+    // 改名腿的本体（登录冲突 R6A-7 分支与测试同用这一只；第七轮 P3 后 push-409
+    // 死支已删，这是改名的唯一入口）
+    renameUserData: migrateUserData,
   };
 }

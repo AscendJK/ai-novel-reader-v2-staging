@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { loadAllNotes, deleteNote, loadAllNovelMeta, type NoteItem } from "@/db/repositories";
+import { showToast } from "@/lib/toast-store";
 import type { NovelMeta } from "@/parsers/types";
 import { syncClient } from "@/sync/sync-client";
 import { scheduleCellPushGated } from "@/hooks/useCloudCellSync";
@@ -59,7 +60,11 @@ export function GlobalNotes({ onBack }: Props) {
   const handleDelete = async (id: string) => {
     if (!confirm("确定删除这条笔记？")) return;
     const gone = notes.find((n) => n.id === id);
-    await deleteNote(id);
+    // 第七轮 P3：失败不乐观移除——写库失败还收行＝刷新复活，界面说了假话
+    if (!(await deleteNote(id))) {
+      showToast("笔记没删掉：本机写入失败（存储可能被占满），稍后再试一次", "warn");
+      return;
+    }
     setNotes((prev) => prev.filter((n) => n.id !== id));
     syncClient.pushNow();
     // 那一叠按**书**归类，所以得先认出这条挂在哪本上（这一页是跨书的列表，手里没有 currentNovel）
