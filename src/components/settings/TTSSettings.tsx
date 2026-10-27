@@ -304,10 +304,12 @@ export function TTSSettings() {
 
   // 刷新服务端推理可用性（不触发下载，仅探测）。
   // 第七轮 P3：30s 轮询不再每发先置 checking——之前每 30 秒界面闪一次「检测中」；
-  // 只有首检（还没有读数）才显示检测态，后续静默换读数。
+  // 用「已有读数」标志代替依赖 serverStatus 本体（避免 exhaustive-deps 拉进轮询重建）。
+  const hasServerStatusRef = useRef(false);
   const refreshServerStatus = useCallback(async () => {
-    setServerChecking((checking) => checking || serverStatus === null);
+    setServerChecking((checking) => checking || !hasServerStatusRef.current);
     const st = await checkServerInference();
+    hasServerStatusRef.current = true;
     setServerStatus(st);
     setServerChecking(false);
   }, []);
