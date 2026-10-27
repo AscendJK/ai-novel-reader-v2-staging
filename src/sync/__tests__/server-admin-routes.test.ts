@@ -138,7 +138,6 @@ describe("鉴权与盘点", () => {
       { method: "POST", path: "/api/admin/backups/x.db/restore" },
       { method: "DELETE", path: "/api/admin/backups/x.db" },
       { method: "POST", path: "/api/admin/backups/clean" },
-      { method: "GET", path: "/api/admin/token" },
     ];
     for (const r of routes) {
       const no = await call(r.path, { method: r.method, body: r.body, token: null });
@@ -266,8 +265,5 @@ describe("备份与 token", () => {
     expect((await call("/api/admin/backups/nope.db/restore", { method: "POST" })).status).toBe(400);
   });
 
-  it("token 端点把当前这把原样交回（管理页刷新用）", async () => {
-    const r = await call("/api/admin/token");
-    expect(r).toEqual({ status: 200, json: { token: adminToken } });
-  });
+  // 第七轮 P3：/api/admin/token 死端点已删（admin.html 从不调用，「持 token 换 token」只多一块面）
 });

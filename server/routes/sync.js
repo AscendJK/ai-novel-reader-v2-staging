@@ -74,8 +74,12 @@ router.post("/register", rateLimit(30), (req, res) => {
 
   if (!exists) db.createUser(trimmed);
 
-  // 优先使用客户端发送的 clientId，没有则生成新的
-  const clientId = req.body.clientId || crypto.randomBytes(12).toString("hex");
+  // 优先使用客户端发送的 clientId，没有则生成新的。
+  // 第七轮 P3：形状校验（≤64 可打印 ASCII）——旧形状原样持久化进 user_settings，
+  // 50MB 的 clientId 会让每次心跳/push 都把这块巨型字符串读回来解析一遍
+  let clientId = typeof req.body.clientId === "string" && /^[ -~]{1,64}$/.test(req.body.clientId)
+    ? req.body.clientId
+    : crypto.randomBytes(12).toString("hex");
   const token = createSession(trimmed);
   const activeCount = register(trimmed, clientId, token);
   const lastSyncAt = Date.now();

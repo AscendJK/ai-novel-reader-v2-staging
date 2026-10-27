@@ -216,7 +216,7 @@ export function getUserDevices(username) {
 //  "cloud-pending:*" is the not-yet-uploaded list — book titles plus why each one failed, also per-person)
 const SENSITIVE_PREFIXES = ["api-providers", "api-active-provider", "cloud-config", "cloud-auth", "cloud-pending"];
 function isSensitiveKey(key) {
-  return SENSITIVE_PREFIXES.some((p) => key === p || key.startsWith(p + ":"));
+  return SENSITIVE_PREFIXES.some((p) => key.startsWith(p)) // 与客户端 isSensitiveSettingKey（user-utils.ts）同款谓词：无冒号门槛，宁可多挡（P3 镜像窄半格）;
 }
 
 // ── payload 归一化 ──

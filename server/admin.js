@@ -276,10 +276,4 @@ export function mountAdminRoutes(app, hooks = {}) {
     } catch (e) { res.status(500).json({ error: "清理失败" }); }
   });
 
-  // ── Token ──
-
-  app.get("/api/admin/token", (req, res) => {
-    if (!auth(req, res)) return;
-    res.json({ token: ADMIN_TOKEN });
-  });
 }

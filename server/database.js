@@ -522,7 +522,7 @@ export function upsertSummary(s) {
     -- summaries.id 是客户端生成的 UUID，跨用户不会相撞，故单列主键即可
     ON CONFLICT(id) DO UPDATE SET
       content = @content, tokens_used = @tokensUsed, type = @type, updated_at = @updatedAt, deleted = @deleted, used_fallback = @usedFallback, truncated = @truncated
-    WHERE @updatedAt >= updated_at
+    WHERE username = @username AND @updatedAt >= updated_at
   `).run({ ...s, updatedAt: s.updatedAt || Date.now(), deleted: s.deleted || 0, usedFallback: s.usedFallback ? 1 : 0, truncated: s.truncated ? 1 : 0 });
 }
 
@@ -538,16 +538,22 @@ export function upsertNote(n) {
     VALUES (@id, @novelId, @chapterId, @chapterTitle, @username, @content, @source, @sourceLabel, @createdAt, @updatedAt, @deleted)
     ON CONFLICT(id) DO UPDATE SET
       content = @content, source = @source, source_label = @sourceLabel, updated_at = @updatedAt, deleted = @deleted
-    WHERE @updatedAt >= updated_at
+    WHERE username = @username AND @updatedAt >= updated_at
   `).run({ ...n, updatedAt: n.updatedAt || Date.now(), deleted: n.deleted || 0 });
 }
 
+/**
+ * ⚠ 死导出防误接（第七轮 P3）：server 侧零调用（同名在前端 Dexie 层），且语义是
+ * **物理级翻转墓碑之外的硬操作**——真要接进路由必须走软删语义并过 username 隔离，
+ * 直接接线会绕过 LWW 与删用户对账。
+ */
 export function deleteNote(noteId, username) {
   // 强制按用户删除，避免误删其他用户的笔记；无 username 时不执行
   if (!username) return;
   db.prepare("DELETE FROM notes WHERE id = ? AND username = ?").run(noteId, username);
 }
 
+/** ⚠ 同上：死导出防误接（第七轮 P3）。 */
 export function deleteNotesByChapter(username, novelId, chapterId) {
   db.prepare("DELETE FROM notes WHERE username = ? AND novel_id = ? AND chapter_id = ?").run(username, novelId, chapterId);
 }
@@ -675,7 +681,7 @@ export function gatherSyncData(username, since = 0) {
   const settings = {};
   for (const s of settingRows) {
     if (INTERNAL_SYNC_KEYS.has(s.key)) continue;
-    if (SENSITIVE_PREFIXES.some((p) => s.key === p || s.key.startsWith(p + ":"))) continue;
+    if (SENSITIVE_PREFIXES.some((p) => s.key.startsWith(p))) continue; // 与客户端 isSensitiveSettingKey 同款谓词（P3 镜像窄半格）
     try { settings[s.key] = JSON.parse(s.value); } catch { settings[s.key] = s.value; }
   }
 
