@@ -134,16 +134,18 @@ describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死�
   });
 
   it("慢但在动（每 10 秒来一块）⇒ 看门狗不许掐活链路", async () => {
-    vi.useFakeTimers();
+    // toFake 只假钟不假 setImmediate：下面的「真微任务让步」靠它，假掉就死锁（实测）
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     dripFirst = true;
     let settled = false;
     let failure: unknown = null;
     const attempt = downloadAndCache();
     attempt.then(() => { settled = true; }, (e) => { settled = true; failure = e; });
     let fed = 0;
-    // 第七轮 P2 实录：全量并发下这一圈曾 20 次没跑完（新增 4 只测试文件改变并行构图，
-    // 重内存文件的 GC 停顿挤占真微任务排空）。循环上限给六倍余量——settled 即退出，
-    // 绿态成本为零；判据自身坏没坏看 detail 里的 fed/dripController。
+    // 第七轮 P2 实录：全量并发下这一圈曾 20 次没跑完——后来发现根因不是 GC 停顿：
+    // `advanceTimersByTimeAsync` 对**流式 body 的微任务链**排空能力有限（fed=7 全喂完、
+    // failure=null、settled 仍 false）。改用「假钟推进 + 真微任务让步」交替：每轮喂完
+    // 块后让出真实事件循环一拍，流管线自己走完。
     for (let i = 0; i < 120 && !settled; i++) {
       await vi.advanceTimersByTimeAsync(10_000);
       if (dripController && fed < 7) {
@@ -151,6 +153,7 @@ describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死�
         fed++;
         if (fed === 7) dripController.close(); // 7×1024=contentLength：喂满即收口
       }
+      await new Promise<void>((r) => setImmediate(r));
     }
     expect(settled, `喂着狗的下载没跑完（判据自己坏了）：fed=${fed} dripController=${dripController ? "有" : "无"} failure=${failure}`).toBe(true);
     expect(failure, "活着的慢链路被 60 秒闲置闸掐死了").toBeNull();
