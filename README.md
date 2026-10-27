@@ -44,6 +44,8 @@
 
 包内的 `admin.bat` / `admin.sh` 在依赖还没装时走同一条装依赖逻辑。源码仓库那一侧也一样：`start.bat` / `start.sh` 与 `admin.bat` / `admin.sh` 见到 `node_modules` 不在就先 `npm ci`（跟着仓库根的 `package-lock.json`，装的是前端那一套依赖），没有锁或 `npm ci` 失败才回退 `npm install`。
 
+> **包里有什么**：只有 `server/` 源码（含服务端推理脚本 `tts-worker.py`）、`package.json`（5 个后端依赖）、`package-lock.json`（钉住这 5 个的版本）、启停脚本、`scripts/cleanup-processes.*` 与 `README.txt`（部署说明）；全包额外带构建好的 `dist/`。运行期数据（数据库、模型缓存、证书）在服务器首次启动时自动创建。
+
 > **如何更新后端包**：下载新版 zip，直接解压到旧版目录覆盖即可。
 > 后端包不包含 `server/data/` 目录，你的数据库（小说、笔记、阅读进度等）不会丢失。
 > 如果之前修改过 `start.bat`（如自定义端口号），覆盖后需重新修改。
@@ -603,7 +605,7 @@ admin.bat        # Windows 双击
 ├─ 用户名系统 + Session Token 认证 + 服务端中心化同步（自动重注册）
 ├─ 三级 RAG 缓存：内存 LRU（100MB）→ IndexedDB（100-500MB）→ 服务端 SQLite
 ├─ 定时 WAL checkpoint + 自动数据库备份（24h）
-└─ 质量闸门：`npm run verify` = tsc 双配置 + ESLint（含 server/，零警告）+ 单测（Vitest + Testing Library）+ 五个服务端探针；用例数以运行结果为准
+└─ 质量闸门：`npm run verify` = tsc 三配置 + ESLint（含 server/，零警告）+ 单测（Vitest + Testing Library）+ 十二个服务端探针；用例数以运行结果为准
 ```
 
 ---

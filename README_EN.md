@@ -96,6 +96,21 @@ The terminal will display:
 [sync] http://0.0.0.0:5173 (full)
 ```
 
+### 8.5 The "Connection Status" button in the top bar
+
+The button at the top-right shows **two things at once**: whether `Backend` and `Cloud library` are each reachable (one icon and color each).
+Click it to open a small panel that spells everything out:
+
+- **Backend server**: online / paused (you paused it) / offline (server unreachable, auto-switched) / signed out; that row has "pause backend sync / resume backend sync".
+- **Cloud library**: off / signed out / online / fault (with the cloud's own message, e.g. "the cloud hasn't authorized this login role"); that row has "pause cloud uploads & fetches".
+
+This button **no longer toggles offline mode on a single click** (one mis-click can't kill sync anymore) — actions live in the panel.
+The cloud row runs a tiny read-only probe every 3 minutes (`select=content_hash&limit=1`, measured at ~2.2 KB per call; not sent while the page is hidden).
+Two consecutive failures count as offline (a network blip doesn't); config/auth errors count immediately.
+
+**The rule is unchanged**: this button only governs "does this device talk to the outside"; the **Offline mode** item **still only governs the backend leg** —
+the cloud is the other leg; to stop it, turn off "Enable cloud library" (the panel's "pause the cloud too" presses both at once).
+
 ### Connection Modes (frontend ↔ backend)
 
 One backend instance supports all of the modes below at the same time — pick by scenario:
@@ -431,7 +446,7 @@ Same username automatically syncs: reading progress, AI summaries, notes.
 - Server restart triggers automatic re-registration, no manual re-login needed
 - Automatic pull of latest server data on reconnection, with toast notification
 - Offline-created novels auto-upload to server library when server recovers
-- Deleted novels and notes sync via soft delete, ensuring multi-device consistency
+- Deleting a novel removes its chapters/notes/summaries/maps/graphs **on this device** and tells the server to take it off the shelf (your server-side copy of the book, with its notes and progress, is removed along with it; the novel itself stays in the server library, untouched for others). Individually deleted notes still sync via soft delete, ensuring multi-device consistency
 - Large data sets automatically batch sync to avoid timeouts
 - **Single-device online**: only one device per username allowed online at a time; new login kicks the old device
 
@@ -450,6 +465,8 @@ There are three copies of your data: ① **this browser** (the primary one), ②
 3. Press "Sign in to cloud". Cloud accounts have to be created by you in the cloud console — there is no sign-up flow in the app (the free tier's registration endpoint returns 429 straight away). A cloud account is a separate thing from your server login name.
 4. Create the schema: paste `server/cloud-schema.sql` from this repository into the cloud console's SQL editor and run it once. It is idempotent — a second run neither duplicates anything nor deletes what you already have. Three things SQL cannot do, so they stay console-only: creating accounts, granting the admin stamp `app_metadata.role = 'admin'`, and toggling "allow anonymous sign-in". **If your cloud project was created before 2026-10-21, run the whole script once more**: step 5b adds the note/summary merge functions and step 5c adds the compare-and-set function `put_cloud_cell_if_newer` used by progress/maps/graphs (functions only; tables and existing data are untouched). Until then all five kinds fail with an explicit upgrade message instead of silently falling back to the old overwrite path. The 2026-10-21 revision also changes the step-5b **merge rule**: a device stamp more than 24 hours in the future is clamped to the arrival time by the cloud (same yardstick as step 5c). Without that, one device with a clock set to the future poisons that cell — nobody's later edits can ever win, and the next pull overwrites what this device just wrote. Function names and counts are unchanged, so confirm the install with arm 12 of `npm run probe:cloud-merge` (`CLAMP=ok`).
 5. Press "Check": four probe lines tell you whether the cloud is actually readable (this version only verifies read access; it never writes on your behalf).
+
+**How to fix the red lines** (the "Check" lines and the top-bar panel show the same readings): `Wrong address or key (Invalid API key)` = the project URL and the key are not from the same cloud, or the URL is one character off (copy both again from the cloud console's Settings → API → Save → sign out of the cloud and back in); `Cloud account not signed in` = not signed in or the session expired (sign in again); `Cloud library not initialized / this account has not been granted access / bucket missing` = the setup script didn't run to completion (follow `CLOUD-SETUP.md` once through).
 
 **What lives in the cloud**:
 
@@ -584,7 +601,7 @@ Backend: Local server (Express + better-sqlite3), HTTP :5173 / HTTPS :8443 (mkce
 ├─ Username system + Session Token auth + server-side centralized sync (automatic re-registration)
 ├─ Three-tier RAG cache: Memory LRU (100MB) → IndexedDB (100-500MB) → Server SQLite
 ├─ Periodic WAL checkpoint + automatic database backup (24h)
-└─ Quality gate: `npm run verify` = tsc (two configs) + ESLint covering server/ with zero warnings + unit tests (Vitest + Testing Library) + five server probes; test counts are whatever the run reports
+└─ Quality gate: `npm run verify` = tsc (three configs) + ESLint covering server/ with zero warnings + unit tests (Vitest + Testing Library) + twelve server probes; test counts are whatever the run reports
 ```
 
 ---
