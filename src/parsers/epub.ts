@@ -101,7 +101,9 @@ export async function parseEpub(file: File, opts?: EpubParseOptions): Promise<Pa
   };
 
   // Extract text from all spine items
-  let fullText = "";
+  // 第七轮 P2：攒数组最后 join 一次（旧形状逐段 += 每次都生成新串，峰值约为体积闸
+  // 自报预算的两倍以上——内存受限设备上接近 120MB 闸的大部头可崩页）
+  const fullTextParts: string[] = [];
   const chapterTexts: string[] = [];
   // 累计**真解进来**的正文长度——上面那道体积闸从这里量，不再看 zip 头里自报的值
   let decompressedChars = 0;
@@ -153,12 +155,13 @@ export async function parseEpub(file: File, opts?: EpubParseOptions): Promise<Pa
 
     if (text.length > 50) {
       chapterTexts.push(text);
-      fullText += text + "\n\n";
+      // text 本身已被 chapterTexts 持有，这里只是引用，零拷贝
+      fullTextParts.push(text, "\n\n");
     }
   }
 
   // Normalize line endings before chapter detection
-  fullText = fullText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const fullText = fullTextParts.join("").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const detected = detectChapters(fullText);
   const chapters = splitByChapters(fullText, detected);
 

@@ -99,3 +99,11 @@ describe("rag/index.ts 的 IDB 淘汰清理（P2）", () => {
     expect(block, "淘汰回调里必须释放嵌入检索层的 LRU 引用").toMatch(/lruDelete\(e\.id\)/);
   });
 });
+
+describe("EPUB 解析的内存峰值（P2）", () => {
+  it("全文聚合必须走数组 join（逐段 += 每次生成新串，峰值约为体积闸预算两倍）", () => {
+    const src = read("src/parsers/epub.ts");
+    expect(src, "必须攒数组最后 join").toMatch(/fullTextParts.join(/);
+    expect(src, "不许再逐段 +=").not.toMatch(/fullText += text/);
+  });
+});
