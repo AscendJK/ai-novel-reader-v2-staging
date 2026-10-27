@@ -1084,6 +1084,16 @@ export async function deleteUserData(username: string, hooks?: { onBlocked?: () 
     // 键名照写不 import：`sync/seen-on-server.ts` 与 `sync/server-missing.ts` 都 import 库层，import 它们会起循环依赖。
     `novel-reader-seen-on-server:${username}`,
     `novel-reader-missing-on-server:${username}`,
+    // H9 那两枚（`src/sync/sync-client.ts` 的 fullRescanKey/lastFullRescanKey 写入）：留着＝
+    // 下一个用同名登录的人一开机就退回全量重扫一遍（半格：登录本身会把水位清 0，后果轻，
+    // 但「这个人名下的一切当场消失」的账本契约不该有例外——第七轮 P3 键账本族）。
+    `novel-reader-need-full-rescan:${username}`,
+    `novel-reader-last-full-rescan:${username}`,
+    // 历史全局键（旧版本写、现已按人分键）：裸键 `novel-reader-tts-position` 会被
+    // useAudioPlayer 的兜底读捡起来跨用户恢复段落号；裸 `map-data-<novelId>` 已无写者，
+    // 这里顺手清掉残页（第七轮 P3 键账本族）。
+    "novel-reader-tts-position",
+    ...deletedUserNovelIds.map((id) => `map-data-${id}`),
     // E4 那张「掉线期间改的那几格还没上云」的待补推账（`src/cloud/unsent.ts` 的 `UNSENT_KEY` 写入）：
     // 留着＝下一个用同名登录的人一开机就替他往那几格推一份内容。键名字面量照写不 import，
     // 是这份文件顶上那条规矩（`cloud/unsent.ts` import 库层，import 它会起循环依赖）；

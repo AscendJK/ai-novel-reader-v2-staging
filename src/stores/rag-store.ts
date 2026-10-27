@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import type { EngineId } from "@/rag/engines";
+// 第七轮 P3 键账本族：口味五枚走 prefs 的按人机制（readPref 自带裸键懒迁）
+import { readPref, writePref } from "@/lib/prefs";
 
 // Migration: old short engine IDs → new full Xenova paths
 const ENGINE_ID_MIGRATION: Record<string, string> = {
@@ -9,12 +11,12 @@ const ENGINE_ID_MIGRATION: Record<string, string> = {
 
 function loadPref(): EngineId {
   try {
-    const stored = localStorage.getItem("novel-reader-rag-engine");
+    const stored = readPref("novel-reader-rag-engine");
     if (stored && stored.length > 0) {
       // Migrate old short keys to new full paths
       const migrated = ENGINE_ID_MIGRATION[stored] || stored;
       if (migrated !== stored) {
-        localStorage.setItem("novel-reader-rag-engine", migrated);
+        writePref("novel-reader-rag-engine", migrated);
       }
       return migrated;
     }
@@ -24,20 +26,20 @@ function loadPref(): EngineId {
 
 function loadSavedModels(): { key: string; name: string; size: string }[] {
   try {
-    const stored = localStorage.getItem("novel-reader-rag-custom-models");
+    const stored = readPref("novel-reader-rag-custom-models");
     return stored ? JSON.parse(stored) : [];
   } catch { return []; }
 }
 
 function saveModels(models: { key: string; name: string; size: string }[]) {
   try {
-    localStorage.setItem("novel-reader-rag-custom-models", JSON.stringify(models));
+    writePref("novel-reader-rag-custom-models", JSON.stringify(models));
   } catch { /* ignore */ }
 }
 
 function loadCacheSize(): number {
   try {
-    const v = parseInt(localStorage.getItem("novel-reader-rag-cache-mb") || "", 10);
+    const v = parseInt(readPref("novel-reader-rag-cache-mb") || "", 10);
     return (v >= 100 && v <= 500) ? v : 100;
   } catch { return 100; }
 }
@@ -54,7 +56,7 @@ const DEFAULT_TOPK = 30;
 
 function loadTopKConfig(): { default: number; tiers: TopKTier[] } {
   try {
-    const stored = localStorage.getItem("novel-reader-topk-config");
+    const stored = readPref("novel-reader-topk-config");
     if (stored) {
       const parsed = JSON.parse(stored);
       if (typeof parsed.default === "number" && Array.isArray(parsed.tiers)) {
@@ -76,7 +78,7 @@ function saveTopKConfig(config: { default: number; tiers: TopKTier[] }) {
       ...config,
       tiers: config.tiers.map((t) => ({ ...t, maxChunks: t.maxChunks === Infinity ? 0 : t.maxChunks })),
     };
-    localStorage.setItem("novel-reader-topk-config", JSON.stringify(serializable));
+    writePref("novel-reader-topk-config", JSON.stringify(serializable));
   } catch { /* ignore */ }
 }
 
@@ -84,13 +86,13 @@ function saveTopKConfig(config: { default: number; tiers: TopKTier[] }) {
 
 function loadDownloadedModels(): Set<string> {
   try {
-    const stored = localStorage.getItem("novel-reader-downloaded-models");
+    const stored = readPref("novel-reader-downloaded-models");
     return stored ? new Set(JSON.parse(stored)) : new Set();
   } catch { return new Set(); }
 }
 
 function saveDownloadedModels(models: Set<string>) {
-  try { localStorage.setItem("novel-reader-downloaded-models", JSON.stringify([...models])); } catch { /* ignore */ }
+  try { writePref("novel-reader-downloaded-models", JSON.stringify([...models])); } catch { /* ignore */ }
 }
 
 // ── State interface ──
@@ -148,7 +150,7 @@ export const useRAGStore = create<RAGState>((set, get) => ({
   topKTiers: _topKConfig.tiers,
 
   setEngine: (engine, name, size) => {
-    try { localStorage.setItem("novel-reader-rag-engine", engine); } catch { /* ignore */ }
+    try { writePref("novel-reader-rag-engine", engine); } catch { /* ignore */ }
     if (name && engine.includes("/")) {
       const models = get().savedCustomModels;
       if (!models.some((m) => m.key === engine)) {
@@ -174,7 +176,7 @@ export const useRAGStore = create<RAGState>((set, get) => ({
 
   setCacheSizeMB: (size) => {
     const clamped = Math.max(100, Math.min(500, size));
-    try { localStorage.setItem("novel-reader-rag-cache-mb", String(clamped)); } catch { /* ignore */ }
+    try { writePref("novel-reader-rag-cache-mb", String(clamped)); } catch { /* ignore */ }
     set({ cacheSizeMB: clamped });
   },
 

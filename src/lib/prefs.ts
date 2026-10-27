@@ -39,6 +39,13 @@ export const PREFS_SCOPED_KEYS = [
   "novel-reader-auto-read-speed",
   "novel-reader-graph-char-limit",
   PREFS_TTS_KEY,
+  // 第七轮 P3 键账本族：RAG 口味四枚从裸键改按人（与上面十二格同口径——
+  // 名单漏一格＝下一个用同名登录的人继承上一个的检索引擎与 TopK）
+  "novel-reader-rag-engine",
+  "novel-reader-rag-custom-models",
+  "novel-reader-rag-cache-mb",
+  "novel-reader-topk-config",
+  "novel-reader-downloaded-models",
 ] as const;
 
 /**
