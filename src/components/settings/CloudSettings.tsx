@@ -28,6 +28,7 @@ import {
 } from "@/cloud/auth";
 import { CLOUD_ERROR_TEXT, probeCloud, type CloudConfig, type CloudErrorKind, type CloudProbe } from "@/cloud/client";
 import { reconcileCloudAfterSignIn } from "@/cloud/after-signin";
+import { onCloudGateChanged } from "@/cloud/status";
 
 type Phase = "loading" | "off" | "on-signed-out" | "on-signed-in";
 
@@ -108,6 +109,20 @@ export function CloudSettings() {
       .catch(() => { /* 本机库读不到就停在"没配过云端"那一态，那本来就是默认态 */ });
     return () => { alive = false; };
   }, [applyState]);
+
+  // 第七轮 P2：gate 通知（SyncPage 的「暂停云端上传与取回」、软踢等都会喊一嗓子）时把
+  // cfg 重读一遍——cfg 只在挂载时读的话，这块停在旧态：开关看着勾着、一次点不回"开"
+  // （用户按提示去开开关，第一下发出的还是 enabled:false）。直接挂通知监听器：
+  // 探针 hook 不一定挂载着，store 值也不保证有人翻。
+  useEffect(() => {
+    let alive = true;
+    const reread = () => {
+      loadCloudConfig().then((c) => { if (alive) setCfg(c); }).catch(() => { /* 读不到就保持现状 */ });
+    };
+    reread();
+    const unsub = onCloudGateChanged(reread);
+    return () => { alive = false; unsub(); };
+  }, []);
 
   const phase = phaseOf(cfg, hasSession);
 

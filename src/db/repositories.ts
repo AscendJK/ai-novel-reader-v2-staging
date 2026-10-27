@@ -606,7 +606,12 @@ export async function saveMap(novelId: string, data: MapData): Promise<boolean> 
 }
 
 /** 清洗旧的/不规范的图谱数据，避免渲染时访问 undefined.length 崩溃 */
-function sanitizeGraphData(data: unknown): GraphData | null {
+/**
+ * 清洗图谱数据并**导出**（第七轮 P2）：DB 读路径与 SummaryPanel 的生成直通路径共用。
+ * 除滤缺 id 节点外，group 缺省补「其他」——CharacterGraph 的 getColor(n.group) 对
+ * undefined 调 .split 即崩（旧版本存量行与 AI 直通返回都会走到）。
+ */
+export function sanitizeGraphData(data: unknown): GraphData | null {
   if (!data || typeof data !== "object") return null;
   const d = data as Record<string, unknown>;
   if (!Array.isArray(d.nodes) || (d.nodes as unknown[]).length === 0) return null;
@@ -617,7 +622,7 @@ function sanitizeGraphData(data: unknown): GraphData | null {
   );
   if (nodes.length === 0) return null;
   return {
-    nodes,
+    nodes: nodes.map((n) => (typeof (n as { group?: unknown }).group === "string" ? n : { ...n, group: "其他" })),
     edges: Array.isArray(d.edges) ? (d.edges as GraphData["edges"]) : [],
   };
 }

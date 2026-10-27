@@ -7,6 +7,7 @@ import { loadAllNovelMeta } from "@/db/repositories";
 import type { NovelMeta } from "@/parsers/types";
 import { exportNovelAsJSON, exportNovelAsTXT, exportAllAsJSON, importFromJSON } from "@/lib/export";
 import { useSettingsJobs, selectImportBusy, selectImportResult } from "@/stores/settings-jobs-store";
+import { showToast } from "@/lib/toast-store";
 
 export function ExportPanel() {
   const [novels, setNovels] = useState<NovelMeta[]>([]);
@@ -37,7 +38,12 @@ export function ExportPanel() {
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    useSettingsJobs.getState().beginImport();
+    // 第七轮 P2：单飞闸拒了第二趟要当场说，不许静默吞掉这次选择
+    if (!useSettingsJobs.getState().beginImport()) {
+      showToast("另一趟导入正在进行，请等它结束后再试一次", "warn");
+      if (fileRef.current) fileRef.current.value = "";
+      return;
+    }
     try {
       const result = await importFromJSON(file);
       // 丢弃不许静默：用户会以为"恢复了却找不到自己的服务商"是这功能坏了

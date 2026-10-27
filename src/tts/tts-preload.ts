@@ -38,6 +38,16 @@ function setStatus(s: TTSPreloadStatus): void {
 }
 
 /**
+ * 第七轮 P2：清完 TTS 缓存必须把预载状态归位——模块级 lastStatus 停在 "ready" 的话，
+ * 朗读页永远显示「已就绪」、重下按钮不再出现（会话内设置页无重下入口，刷新才恢复）。
+ * 挂点在 StorageManager 的 cleanTTS。
+ */
+export function resetTTSPreloadStatus(): void {
+  preloadPromise = null;
+  lastStatus = "idle";
+}
+
+/**
  * 登录后调用：检测 ZipVoice 资源，必要时拉取到 IndexedDB。
  * 任何情况下都不抛异常（登录/主流程绝不因语音预加载失败而中断）。
  */

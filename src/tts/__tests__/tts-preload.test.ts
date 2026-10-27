@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { preloadZipVoice, getTTSPreloadStatus } from "../tts-preload";
+import { preloadZipVoice, getTTSPreloadStatus, resetTTSPreloadStatus } from "../tts-preload";
 
 // mock tts-cache
 vi.mock("../tts-cache", () => ({
@@ -167,5 +167,20 @@ describe("preloadZipVoice", () => {
 
     expect(status).toBe("ready");
     expect(mockDownloadAndCache).toHaveBeenCalled();
+  });
+});
+
+// 第七轮 P2：清完 TTS 缓存必须把预载状态归位——模块级 lastStatus 停在 ready 的话，
+// 朗读页永远「已就绪」、重下按钮不再出现（会话内设置页无重下入口，刷新才恢复）
+describe("清缓存后的预载状态归位（P2）", () => {
+  it("resetTTSPreloadStatus 把 lastStatus 拉回 idle", async () => {
+    mockIsCacheReady.mockResolvedValue(true);
+    mockDownloadAndCache.mockResolvedValue("ready" as never);
+    mockIsLoggedIn.mockReturnValue(true);
+    const st = await preloadZipVoice();
+    expect(st).toBe("ready");
+    expect(getTTSPreloadStatus()).toBe("ready");
+    resetTTSPreloadStatus();
+    expect(getTTSPreloadStatus(), "清了缓存，预载状态必须回到未触发").toBe("idle");
   });
 });

@@ -34,7 +34,7 @@ interface SettingsJobsState {
   /** 最后一次清理的回执 */
   cleanupMessage: SettingsJobResult | null;
 
-  beginImport: () => void;
+  beginImport: () => boolean;
   setImportResult: (result: string) => void;
   endImport: () => void;
   beginCleanup: (id: string) => void;
@@ -50,7 +50,13 @@ export const useSettingsJobs = create<SettingsJobsState>((set) => ({
   cleanupMessage: null,
 
   // 新一趟开始就摘掉上一趟的回执：在飞的那一发不许顶着旧数字
-  beginImport: () => set({ importBusy: true, importResult: null, importOwner: getCurrentUsername() }),
+  // 第七轮 P2：busy 是单值、owner 是单值——两趟重叠时甲的收尾会把乙的「导入中」掐断、
+  // 把甲的回执挂到乙脸上。busy 期间一律拒开第二趟（读侧的 owner 过滤只管显示）。
+  beginImport: () => {
+    if (useSettingsJobs.getState().importBusy) return false;
+    set({ importBusy: true, importResult: null, importOwner: getCurrentUsername() });
+    return true;
+  },
   setImportResult: (result) => set({ importResult: result }),
   endImport: () => set({ importBusy: false }),
 

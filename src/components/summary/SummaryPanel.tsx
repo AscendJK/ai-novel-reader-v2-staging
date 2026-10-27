@@ -194,7 +194,9 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
         },
       });
       useBuildStore.getState().finishBuild(currentNovel.id, buildEngine);
-      setIndexReady(true);
+      // 第七轮 P2：构建在飞时可能已切书——回执只许归发起那本，别把新书标成「索引已就绪」
+      // （B 书的警告与搜索拦截页都会被错误收掉）
+      if (useNovelStore.getState().currentNovel?.id === currentNovel.id) setIndexReady(true);
     } catch (err) {
       const message = err instanceof Error ? err.message : "构建失败";
       useBuildStore.getState().failBuild(currentNovel.id, buildEngine, message);
@@ -232,8 +234,10 @@ export function SummaryPanel({ defaultTab = "chapter", value, onValueChange }: {
 
   // 图谱的落库已经在任务里做掉了（`useSummarizer.runGraphTask`），这里只刷本地视图；
   // 删除路径（DataMgr）保持原样：它本来就只清当前视图
+  // 第七轮 P2：当次生成的返回值此前不落库不清洗直接进视图——AI 返回缺 id/group 的
+  // 节点时 CharacterGraph 渲染即崩（被面板边界接住，但整块翻「加载失败」要花钱重生成）
   const handleSaveGraph = (gd: GraphData | null) => {
-    setCharacterGraphData(gd);
+    setCharacterGraphData(gd ? sanitizeGraphData(gd) : null);
   };
 
   // 三期甲：那一份图谱是从库里换回来的，而画的是这里 state 里那一份 ⇒ 重读一次库

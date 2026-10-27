@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 // 这些模块在 import 期会拉起 embedding/下载逻辑，测试里全部换成空壳
 vi.mock("@/rag/model-loader", () => ({
@@ -9,7 +9,7 @@ vi.mock("@/rag/model-loader", () => ({
   getMirrorOptions: () => [],
 }));
 vi.mock("@/rag/index", () => ({ clearCache: vi.fn() }));
-vi.mock("@/rag/rag-cache-utils", () => ({ updateRagCacheSize: vi.fn() }));
+vi.mock("@/rag/rag-cache-utils", () => ({ updateRagCacheSize: vi.fn(), ragCacheRowCount: vi.fn(async () => 0) }));
 
 // 跨标签通知必须走共享 broadcast 单例：mock 掉它并捕获订阅，用来抓"又手写一个
 // BroadcastChannel"的回归（R-75 的病因就是收发两端通道名/载荷格式都不一致）
@@ -106,5 +106,27 @@ describe("「当前」那枚徽章的主色从哪儿来", () => {
     const cls = (screen.getByText("当前") as HTMLElement).className.split(/\s+/);
     expect(cls).toContain("bg-primary");
     expect(cls).toContain("text-xs");
+  });
+});
+
+// 第七轮 P2：clearCache 对全站清空分支吞异常＋无条件把占用清成 0——旧形状按钮
+// 未 await、失败静默、进度条说假话（StorageManager 同族已修，这只没修）
+vi.mock("@/lib/toast-store", () => ({ showToast: vi.fn() }));
+
+describe("清除全部缓存的回执真话（P2）", () => {
+  it("清库没清干净（行还在）⇒ toast 当场说，不许装成功", async () => {
+    vi.stubGlobal("confirm", () => true);
+    const { clearCache } = await import("@/rag/index");
+    const { ragCacheRowCount } = await import("@/rag/rag-cache-utils");
+    const { showToast } = await import("@/lib/toast-store");
+    vi.mocked(clearCache).mockResolvedValue(undefined);
+    vi.mocked(ragCacheRowCount).mockResolvedValue(3);
+
+    render(<RAGSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "清除全部缓存" }));
+    await waitFor(() => {
+      expect(showToast, "还剩 3 行必须说出来").toHaveBeenCalledWith(expect.stringContaining("还剩 3 行"), "warn");
+    });
+    vi.unstubAllGlobals();
   });
 });

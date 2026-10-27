@@ -316,3 +316,18 @@ describe("登录途中关掉开关：旧配置不许把它写回去", () => {
     }
   });
 });
+
+// 第七轮 P2：SyncPage 的「暂停云端上传与取回」走 saveCloudConfig({enabled:false}) →
+// gate 翻 off——cfg 只在挂载时读一次的话，同屏上方这块停在旧态（开关看着勾着、一次点不回「开」）
+describe("gate 翻动后 cfg 必须重读（P2）", () => {
+  it("外部把云端关掉 ⇒ 复选框跟着取消勾选", async () => {
+    const checkbox = await renderPanel();
+    fireEvent.click(checkbox); // 打开（handleToggle 落库 enabled:true）
+    await waitFor(() => expect(checkbox).toBeChecked());
+
+    const { saveCloudConfig } = await import("@/cloud/auth");
+    await saveCloudConfig({ enabled: false });
+
+    await waitFor(() => expect(checkbox, "停在旧态＝用户一次点不回「开」").not.toBeChecked());
+  });
+});

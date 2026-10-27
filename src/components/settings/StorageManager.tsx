@@ -16,6 +16,7 @@ import {
 import { getStorageBreakdown, formatBytes, type StorageBreakdown } from "@/lib/storage-stats";
 import { clearCache as clearRAGCache } from "@/rag/index";
 import { clearCache as clearTTSCache, cleanupOrphanFiles } from "@/tts/tts-cache";
+import { resetTTSPreloadStatus } from "@/tts/tts-preload";
 import { clearAllModelCache, deleteModelCache, getTransformersCacheInfo, type TransformersCacheInfo } from "@/rag/model-loader";
 import { useRAGStore } from "@/stores/rag-store";
 import { useSettingsJobs } from "@/stores/settings-jobs-store";
@@ -120,6 +121,9 @@ export function StorageManager() {
       } catch { /* 无活跃 manager 忽略 */ }
       await clearTTSCache();
       try { resetWorker(); } catch { /* 模型未加载忽略 */ }
+      // 第七轮 P2：预载状态归位——tts-preload 的模块级 lastStatus 停在 "ready" 的话
+      // 朗读页永远「已就绪」、重下按钮不再出现（会话内设置页无重下入口，刷新才恢复）
+      try { resetTTSPreloadStatus(); } catch { /* 忽略 */ }
     },
   );
 

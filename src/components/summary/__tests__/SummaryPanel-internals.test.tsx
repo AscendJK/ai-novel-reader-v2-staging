@@ -74,8 +74,12 @@ const prepended = (prev: unknown[]) => {
 };
 
 vi.mock("@/stores/novel-store", () => ({
-  useNovelStore: (sel: (s: Bag) => unknown) =>
-    sel({ currentNovel: m.novel.current, selectedChapterId: m.novel.selectedChapterId }),
+  // getState 也要在：P2 的构建回执归属校验走它读「此刻真的开的是哪本」
+  useNovelStore: Object.assign(
+    (sel: (s: Bag) => unknown) =>
+      sel({ currentNovel: m.novel.current, selectedChapterId: m.novel.selectedChapterId }),
+    { getState: () => ({ currentNovel: m.novel.current }) },
+  ),
 }));
 vi.mock("@/stores/rag-store", () => ({
   useRAGStore: (sel: (s: Bag) => unknown) =>
@@ -126,6 +130,8 @@ vi.mock("@/db/repositories", () => ({
   loadGraph: (id: string) => (m.repo.loadGraph as Fn)(id) as unknown,
   loadMap: (id: string) => (m.repo.loadMap as Fn)(id) as unknown,
   saveNote: (n: unknown) => (m.repo.saveNote as Fn)(n) as unknown,
+  // P2：handleSaveGraph 直通清洗用；桩里给直通（行为级清洗在 db 层判）
+  sanitizeGraphData: (d: unknown) => d,
 }));
 vi.mock("@/lib/api-client", () => ({ apiFetch: (u: string) => (m.net.apiFetch as Fn)(u) as unknown }));
 vi.mock("@/sync/sync-client", () => ({ syncClient: { pushNow: () => (m.net.pushNow as Fn)() } }));
@@ -540,6 +546,27 @@ describe("SummaryPanel：横幅上那枚「立即构建」（面板这条路）"
     fireEvent.click(screen.getByRole("button", { name: "立即构建" }));
     await flush();
     expect(m.build.failBuild).toHaveBeenLastCalledWith("A", BGE, "构建失败");
+  });
+
+  // 第七轮 P2：构建在飞时切书，完成回执不许把新书标成「索引已就绪」——
+  // setIndexReady(true) 不校验发起书还是不是当前书，B 书的警告与搜索拦截页都被错误收掉
+  it("构建在飞时切书 ⇒ 完成回执只许归发起那本", async () => {
+    await openWithBanner();
+    let release!: (v: unknown) => void;
+    m.rag2.buildAndPoll = vi.fn(async () => new Promise((r) => { release = r; })) as never;
+    fireEvent.click(screen.getByRole("button", { name: "立即构建" }));
+    await flush();
+
+    // 构建在飞时切到书 B（无索引）：横幅如实回来
+    m.novel.current = book("B", "书乙");
+    await again();
+    expect(screen.getByText(/该引擎索引未构建/)).toBeInTheDocument();
+
+    // A 的构建这才落地：不许把 B 标成已就绪
+    release({});
+    await flush();
+    expect(lastOf("search").indexReady, "旧书的回执不许污染新书").toBe(false);
+    expect(screen.getByText(/该引擎索引未构建/)).toBeInTheDocument();
   });
 });
 

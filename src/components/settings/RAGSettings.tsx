@@ -4,6 +4,8 @@ import { useUIStore } from "@/stores/ui-store";
 import { ALL_ENGINES, downloadModel, getMirrorOptions } from "@/rag/model-loader";
 import { clearCache } from "@/rag/index";
 import { updateRagCacheSize } from "@/rag/rag-cache-utils";
+import { ragCacheRowCount } from "@/rag/rag-cache-utils";
+import { showToast } from "@/lib/toast-store";
 import { broadcast } from "@/lib/broadcast";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -233,12 +235,21 @@ export function RAGSettings() {
               variant="outline"
               size="sm"
               className="h-7 text-[10px] text-destructive hover:bg-destructive/10"
-              onClick={() => {
-                if (window.confirm("确认清除所有 RAG 索引缓存？清除后需要重新构建。")) {
-                  clearCache();
-                  // 重新计算缓存大小
-                  updateRagCacheSize();
+              onClick={async () => {
+                if (!window.confirm("确认清除所有 RAG 索引缓存？清除后需要重新构建。")) return;
+                // 第七轮 P2：await＋按真行数判成败——clearCache 的全站分支吞异常，旧行状
+                // 未 await 且无条件把占用清成 0：清库失败时进度条说 0、界面无任何回执
+                // （StorageManager 同族已修，这只没修）
+                try {
+                  await clearCache();
+                  const remaining = await ragCacheRowCount();
+                  if (remaining > 0) {
+                    showToast(`清除没做完：缓存里还剩 ${remaining} 行（可能被占用），稍后再试一次`, "warn");
+                  }
+                } catch {
+                  showToast("清除失败（存储可能被占满或被占用）——请重试一次", "warn");
                 }
+                updateRagCacheSize();
               }}
             >
               清除全部缓存
