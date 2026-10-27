@@ -36,8 +36,9 @@ async function openReaderAt390(page: Page, table: StubTable = {}): Promise<Backe
 /** 阅读器底部那六枚按钮（`ReadingPanel.tsx:74-99`，只有窄屏才有这一条） */
 const dockButton = (page: Page, name: string): Locator => page.getByRole("button", { name, exact: true });
 
-/** 窄屏这一份面板：整屏那个容器，不是桌面侧栏 */
-const aiPanel = (page: Page): Locator => page.locator("[data-mobile-ai-panel]");
+/** 窄屏这一份面板：第七轮拍板后面板单实例（[data-summary-host]，fixed 形态），
+ *  不再住在 [data-mobile-ai-panel] 容器里（那里只剩标题栏）。整屏断言按 host 量。 */
+const aiPanel = (page: Page): Locator => page.locator("[data-summary-host]");
 const navDrawer = (page: Page): Locator => page.locator("[data-mobile-nav-drawer]");
 
 /** 窄屏上摸任何一枚底栏按钮之前，先把 Toast 请走（见函数内注释） */
@@ -130,8 +131,9 @@ test("G3 整屏 AI 面板：五格 tab 不滚就得都摸得到，关闭按钮�
   const panel = aiPanel(page);
   await expect(panel).toBeVisible();
   const box = await panel.boundingBox();
-  // 自称整屏就得真是整屏：`h-dvh` + `fixed top-0`（`ReadingPanel.tsx:150`）
-  expect(box?.height).toBeGreaterThanOrEqual(800);
+  // 自称整屏就得真是整屏：fixed 形态（top-12/bottom-12 让开标题栏与底栏，
+  //  390×844 下高度≈748；第七轮单实例改造后的形态口径）
+  expect(box?.height).toBeGreaterThanOrEqual(740);
 
   // 面板顶栏五格是 `flex-1` + `whitespace-nowrap` 挤在 390-2.5*2 里（`SummaryPanel.tsx:327-332`）。
   // 这里**不做任何滚动**：窄屏上"要点一下才能看见"的那一格 tab 就等于不存在。
