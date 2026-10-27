@@ -14,13 +14,48 @@ export interface ScrollControl {
   suppressIO: (targetChapterId?: string) => () => void;
 }
 
+/** 桌面侧栏断点（与 Tailwind 的 `md:` 同一条线） */
+const MD_QUERY = "(min-width: 768px)";
+
 export function ReadingPanel() {
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobileAiOpen, setMobileAiOpen] = useState(false);
-  const [mobileAiTab, setMobileAiTab] = useState("chapter");
   const [immersive, setImmersive] = useState(false);
   const scrollControlRef = useRef<ScrollControl | null>(null);
+
+  // 第七轮制作人拍板：AI 面板收成**单实例**＋响应式布局。
+  // 旧形状常驻两份 SummaryPanel（桌面侧栏一份＋移动整屏 display:none 一份），两份各持
+  // 各的 state——竖屏问的问答，横屏切到桌面那份就从界面上消失。现在实例只挂一份
+  // （根级末尾的宿主，组件树固定位置、永不重挂），桌面侧栏与移动整屏是同一份实例的
+  // 两种 **CSS 呈现形态**：断点翻动只切 className，不触碰 React 树。
+  // tab 状态提到这里（单一真相），受控传给面板。
+  const [mobileAiTab, setMobileAiTab] = useState("chapter");
+  const [isWide, setIsWide] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(MD_QUERY).matches
+      : true,
+  );
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(MD_QUERY);
+    const onChange = (e: MediaQueryListEvent) => {
+      setIsWide(e.matches);
+      // 两个方向都要承接，否则断点翻动会把开着的面板整个弄丢：
+      // 翻宽：移动整屏开着 ⇒ 桌面侧栏承接为展开态（桌面侧只认 summaryOpen）
+      if (e.matches && mobileAiOpen) {
+        setSummaryOpen(true);
+        setMobileAiOpen(false);
+      }
+      // 翻窄：桌面侧栏展开着 ⇒ 移动整屏承接（移动侧只认 mobileAiOpen）
+      if (!e.matches && summaryOpen) {
+        setMobileAiOpen(true);
+        setSummaryOpen(false);
+      }
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [mobileAiOpen, summaryOpen]);
 
   // Toggle CSS class on <html> for immersive reading
   useEffect(() => {
@@ -48,6 +83,10 @@ export function ReadingPanel() {
 
   // 抽屉里点定章节就把自己收掉：稳定引用，`ChapterNav` 是 memo 的，桌面那份不传这个 prop
   const closeMobileNav = useCallback(() => setMobileNavOpen(false), []);
+
+  // 可见性：桌面=展开态；移动=整屏开着。两态互斥由上面的承接逻辑保证。
+  const panelVisible = (summaryOpen && isWide) || (mobileAiOpen && !isWide);
+  const panelForm = isWide ? "desktop" : "mobile";
 
   return (
     <div className="flex h-full relative">
@@ -115,26 +154,8 @@ export function ReadingPanel() {
           )}
         </button>
 
-        {/* SummaryPanel — 打开时才挂载，避免章节切换时不必要的重渲染 */}
-        {summaryOpen && (
-          <LocalErrorBoundary name="SummaryPanel">
-            <Suspense fallback={
-              <div className="md:w-80 w-full border-l md:border-l border-t md:border-t-0 bg-card h-full shrink-0 flex flex-col overflow-hidden">
-                <div className="p-2.5 border-b shrink-0">
-                  <div className="h-4 w-20 bg-muted rounded animate-pulse" />
-                </div>
-                <div className="flex-1 p-3 space-y-3">
-                  <div className="h-3 w-3/4 bg-muted rounded animate-pulse" />
-                  <div className="h-3 w-1/2 bg-muted rounded animate-pulse" />
-                  <div className="h-3 w-5/6 bg-muted rounded animate-pulse" />
-                  <div className="h-3 w-2/3 bg-muted rounded animate-pulse" />
-                </div>
-              </div>
-            }>
-              <SummaryPanel />
-            </Suspense>
-          </LocalErrorBoundary>
-        )}
+        {/* 桌面落点：纯占位（给文档流预留 320px），面板本体在根级末尾以 absolute 盖在这里 */}
+        <div data-summary-slot className="md:w-80 w-full border-l md:border-l border-t md:border-t-0 bg-card h-full shrink-0" style={{ display: isWide && summaryOpen ? undefined : "none" }} />
       </div>
 
       {/* Mobile: chapter nav drawer (left) */}
@@ -153,20 +174,35 @@ export function ReadingPanel() {
         </>
       )}
 
-      {/* Mobile: AI panel (fullscreen) — kept mounted for running tasks */}
-      <div className="md:hidden fixed top-0 left-0 right-0 h-dvh z-50 bg-card flex flex-col" data-mobile-ai-panel style={{ display: mobileAiOpen ? undefined : "none" }}>
+      {/* Mobile: AI panel 容器——面板本体搬去了根级末尾的单实例宿主（fixed 盖满整屏，
+          top-12/bottom-12 让开标题栏与底栏）。容器保持原定位符与标题栏，e2e 分域
+          选择器（[data-mobile-ai-panel]）不变。 */}
+      <div className="md:hidden fixed top-0 left-0 right-0 h-dvh z-50 bg-card flex flex-col" data-mobile-ai-panel style={{ display: mobileAiOpen && !isWide ? undefined : "none" }}>
           <div className="flex items-center justify-between p-3 border-b shrink-0">
             <span className="font-semibold text-sm">AI 分析</span>
             <button onClick={() => setMobileAiOpen(false)} aria-label="关闭 AI 分析" className="p-1 rounded hover:bg-accent"><X className="h-4 w-4" /></button>
           </div>
-          <div className="flex-1 min-h-0">
-            <LocalErrorBoundary name="SummaryPanel">
-              <Suspense fallback={null}>
-                <SummaryPanel value={mobileAiTab} onValueChange={setMobileAiTab} />
-              </Suspense>
-            </LocalErrorBoundary>
-          </div>
+      </div>
+
+      {/* 单实例面板本体（全应用仅此一份）：组件树固定位置、永不重挂；
+          两种呈现形态只切 className——desktop=absolute 盖进桌面侧栏占位区，
+          mobile=fixed 盖满整屏（top-12/bottom-12 让开移动容器的标题栏与底栏）。 */}
+      {panelVisible && (
+        <div
+          data-summary-host
+          className={
+            panelForm === "desktop"
+              ? "absolute top-0 bottom-0 right-0 w-80 border-l border-t bg-card flex flex-col overflow-hidden"
+              : "fixed top-12 left-0 right-0 bottom-12 z-40 bg-card flex flex-col overflow-hidden"
+          }
+        >
+          <LocalErrorBoundary name="SummaryPanel">
+            <Suspense fallback={null}>
+              <SummaryPanel value={mobileAiTab} onValueChange={setMobileAiTab} />
+            </Suspense>
+          </LocalErrorBoundary>
         </div>
+      )}
     </div>
   );
 }

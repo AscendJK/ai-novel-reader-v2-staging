@@ -18,7 +18,7 @@ import type { Novel } from "@/parsers/types";
 const cap = vi.hoisted(() => ({
   nav: [] as unknown[],
   content: [] as unknown[],
-  panel: [] as { value?: string; onValueChange?: (v: string) => void; memo: string }[],
+  panel: [] as { value?: string; onValueChange?: (v: string) => void; memo?: string }[],
   novel: { current: null as unknown },
   tasks: { current: [] as unknown[] },
 }));
@@ -104,8 +104,6 @@ const { ReadingPanel } = await import("../ReadingPanel");
 
 const flush = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
 const instances = () => screen.queryAllByTestId("summary-panel");
-const desktopSlot = () => document.querySelector("[data-sidebar='summary-panel'] [data-summary-slot]");
-const mobileSlot = () => document.querySelector("[data-mobile-ai-panel] [data-summary-slot]");
 
 beforeEach(() => {
   cap.nav.length = 0;
@@ -129,7 +127,6 @@ describe("AI 面板单实例＋响应式（制作人拍板）", () => {
 
   it("同一时刻 DOM 里恰好一份面板实例（旧形状两份常驻）", async () => {
     await openPanel();
-    console.log("DBG instances-after-open:", instances().length, "panel-calls:", cap.panel.length, "mobile-open:", !!document.querySelector("[data-mobile-ai-panel]"), "slot:", !!mobileSlot());
     setNarrow(false); // 宽屏也要看过一眼
     await flush();
     expect(instances().length, "两份常驻＝状态分家，收成一份").toBe(1);
@@ -153,7 +150,7 @@ describe("AI 面板单实例＋响应式（制作人拍板）", () => {
     // 用几何关系判定「呈现在桌面形态」——宿主不带移动整屏的 fixed 定位
     const host = instances()[0].closest("[data-summary-host]") as HTMLElement;
     expect(host.className, "翻宽后必须是桌面形态（absolute 侧栏宽），不是 fixed 整屏").toContain("absolute");
-    expect(host.className).not.toContain("fixed top-0 left-0 right-0 h-dvh");
+    expect(host.className).not.toContain("fixed top-12");
   });
 
   it("对照臂：翻窄回去，实例回到移动整屏容器且依旧没有重挂", async () => {
@@ -165,6 +162,6 @@ describe("AI 面板单实例＋响应式（制作人拍板）", () => {
     await flush();
     expect(cap.panel.filter((p) => p.memo).at(-1)!.memo).toBe(before.memo);
     const host = instances()[0].closest("[data-summary-host]") as HTMLElement;
-    expect(host.className, "翻窄后必须是移动形态（fixed 整屏）").toContain("fixed top-0 left-0 right-0 h-dvh");
+    expect(host.className, "翻窄后必须是移动形态（fixed 整屏）").toContain("fixed top-12");
   });
 });

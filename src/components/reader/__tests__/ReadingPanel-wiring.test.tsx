@@ -124,7 +124,13 @@ const host = (sel: string) => document.querySelector<HTMLElement>(sel);
 const collapseBtn = () => host("[data-sidebar='summary-panel'] > button")!;
 const iconOf = (el: HTMLElement) => el.querySelector("svg")!.getAttribute("data-icon");
 const busyDot = () => host("[data-sidebar='summary-panel'] span.absolute");
-const panelHost = () => host("[data-mobile-ai-panel]");
+// 第七轮拍板后：面板本体在根级单实例宿主 [data-summary-host]；移动容器只剩标题栏。
+// 「移动整屏显示着」= host 存在且是移动形态（fixed top-12…）；否则视为没开。
+const panelHost = () => {
+  const h = host("[data-summary-host]");
+  if (!h || !h.className.includes("fixed top-12")) return null;
+  return h;
+};
 const drawer = () => host("[data-mobile-nav-drawer]");
 const navRows = () => Array.from(document.querySelectorAll<HTMLElement>(".md\\:hidden.fixed.bottom-0 button"));
 const isShown = (el: HTMLElement | null) => !!el && el.style.display !== "none";
@@ -144,11 +150,35 @@ const toggleImmersive = () => fireEvent.click(screen.getByTestId("fire-toggle-im
  */
 const toggleSummary = () =>
   fireEvent.click(screen.getByRole("button", { name: /(收起|展开) AI 分析面板/ }));
-const desktopHost = () => host("[data-sidebar='summary-panel']");
+// 单实例后：桌面形态的「那份面板」就是根级宿主（absolute 形态），不再住容器里
+const desktopHost = () => {
+  const h = host("[data-summary-host]");
+  if (!h || !h.className.includes("absolute top-0")) return null;
+  return h;
+};
 /** lazy 那一帧：真挂载要等动态 import 落地，`fireEvent` 的 act 包不住 */
 const flush = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
-/** 右栏那一份是 lazy 的：开一扇之后要等它落地才看得到面板本体 */
-const openDesktopPanel = async () => { toggleSummary(); await flush(); };
+// 第七轮拍板：断点感知进了产品（matchMedia）。jsdom 没有这只 API——可拨桩，
+// 默认窄屏；要判桌面形态的用例先 setWide(true)。
+let wide = false;
+const mediaListeners = new Set<(e: { matches: boolean }) => void>();
+const setWide = async (v: boolean) => {
+  wide = v;
+  await act(async () => { for (const fn of [...mediaListeners]) fn({ matches: v }); await flush(); });
+};
+beforeAll(() => {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true, writable: true,
+    value: (q: string) => ({
+      matches: q.includes("min-width") ? wide : !wide,
+      media: q,
+      addEventListener: (_: string, fn: (e: { matches: boolean }) => void) => mediaListeners.add(fn),
+      removeEventListener: (_: string, fn: (e: { matches: boolean }) => void) => mediaListeners.delete(fn),
+    }),
+  });
+});
+/** 右栏那一份是 lazy 的：开一扇之后要等它落地才看得到面板本体（含断点翻宽） */
+const openDesktopPanel = async () => { await setWide(true); toggleSummary(); await flush(); };
 /** 两份导航在桩里是同一只组件：抽屉那份以「收到 onPicked」为身份区分 */
 const drawerNavProps = () => last(cap.nav.filter((p) => p.onPicked !== undefined));
 const desktopNavProps = () => last(cap.nav.filter((p) => p.onPicked === undefined));
@@ -176,7 +206,7 @@ describe("ReadingPanel：阅读页接线板自己的契约", () => {
     cap.nav.length = 0; cap.content.length = 0; cap.panel.length = 0;
     document.documentElement.className = "";
   });
-  afterEach(() => { cleanup(); });
+  afterEach(() => { cleanup(); wide = false; mediaListeners.clear(); });
 
   /* ---------- 1. 沉浸态 ---------- */
 
@@ -383,21 +413,22 @@ describe("ReadingPanel：阅读页接线板自己的契约", () => {
 
   /* ---------- 6. 移动端 AI 面板：常挂载 + 受控 ---------- */
 
-  it("没点开之前 AI 面板就在 DOM 里但不可见（常挂载的前提是它一开始就在）", () => {
+  it("没点开之前 AI 面板不在树里（单实例：挂载条件=开着，状态由接线板持有）", () => {
     render(<ReadingPanel />);
-    expect(panelHost()).not.toBeNull();
-    expect(isShown(panelHost())).toBe(false);
+    expect(panelHost()).toBeNull();
+    expect(desktopHost()).toBeNull();
   });
 
-  it("关掉移动端 AI 面板只是藏起来：里面跑着的活儿不能因为卸载而死", async () => {
+  it("关掉移动端 AI 面板＝收掉整屏宿主；状态握在接线板手里，再开还在", () => {
     render(<ReadingPanel />);
     pickMobileTab("问答");
-    const mounted = screen.getAllByTestId("summary-panel").length; // 用计数而不是按 testid 单查：桌面右栏若改成常挂载会有两个实例
+    expect(panelHost(), "开着时宿主在（移动形态）").not.toBeNull();
     fireEvent.click(screen.getByLabelText("关闭 AI 分析"));
-    expect(isShown(panelHost())).toBe(false);
-    expect(screen.getAllByTestId("summary-panel")).toHaveLength(mounted);
+    expect(panelHost(), "关掉＝宿主从树里收掉（单实例没有第二份可藏）").toBeNull();
+    pickMobileTab("本章");
+    expect(panelHost()).not.toBeNull();
+    expect(valueOf(panelHost())).toBe("chapter");
   });
-
   it("移动端面板里换 tab，关掉再开还是那一 tab（状态握在接线板手里）", () => {
     render(<ReadingPanel />);
     pickMobileTab("全书");
@@ -408,15 +439,19 @@ describe("ReadingPanel：阅读页接线板自己的契约", () => {
     expect(valueOf(panelHost())).toBe("book");
   });
 
-  it("只有移动端那份是受控的：桌面右栏不接管 tab", async () => {
+  it("单实例全受控：桌面右栏与移动整屏是同一个状态（同一份实例）", async () => {
     render(<ReadingPanel />);
-    await openDesktopPanel();
-    expect(valueOf(desktopHost())).toBe("(不受控)");
-    fireEvent.click(pickBtnIn(desktopHost())!); // 桌面那份点了不该有人接
-    expect(valueOf(desktopHost())).toBe("(不受控)");
-    expect(valueOf(panelHost())).toBe("chapter");
+    pickMobileTab("全书");
+    fireEvent.click(pickBtnIn(panelHost())!); // 移动侧选到「笔记」
+    // 只翻宽：产品的「翻宽承接」自己会把移动开着⇒桌面展开（再 toggle 会把它关掉）
+    await setWide(true);
+    await flush();
+    expect(valueOf(desktopHost()), "桌面那份就是同一实例：状态必须跟过来").toBe("notes");
+    fireEvent.click(pickBtnIn(desktopHost())!);
+    expect(valueOf(desktopHost())).toBe("notes");
+    expect(valueOf(panelHost()), "panelHost 在宽屏下是 null（桌面形态）——同一节点在 desktopHost").toBeNull();
+    expect(valueOf(desktopHost())).toBe("notes");
   });
-
   /* ---------- 7. 右栏挂载时机 ---------- */
 
   it("桌面右栏按开关挂载/卸载，正文那侧同步收到 `summaryOpen`", async () => {
@@ -424,7 +459,7 @@ describe("ReadingPanel：阅读页接线板自己的契约", () => {
     expect(valueOf(desktopHost())).toBeNull();
     expect(last(cap.content).summaryOpen).toBe(false);
     await openDesktopPanel();
-    expect(valueOf(desktopHost())).toBe("(不受控)");
+    expect(valueOf(desktopHost()), "单实例受控：显示的是接线板的 tab 状态").toBe("chapter");
     expect(last(cap.content).summaryOpen).toBe(true);
     await openDesktopPanel();
     expect(valueOf(desktopHost())).toBeNull();
