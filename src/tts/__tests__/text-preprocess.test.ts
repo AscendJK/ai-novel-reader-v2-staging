@@ -308,3 +308,42 @@ describe("prepareTextForTTS", () => {
     });
   });
 });
+
+/**
+ * 第七轮 P2：长段拆分的段落映射坐标系。
+ * splitBySentence 对每句 trim() 后，旧形状用 trim 后的长度累计 charOffset——而
+ * m.breaks 是合并前原文（含「。」分隔符）的坐标。句读后带空白（s+ 折叠成半角空格，
+ * 全角空格 U+3000 也中）的文本两者必然漂移：拆分片段的 breaks 错位（高亮先指前一段
+ * 再跳回）、paragraphIndices 多含上一段（totalParagraphs 虚高，出现过 91/90 的读数）、
+ * seek 落点偏一段。判据：三段合并组（第一段内含「。 」）拆成两片后，第二片必须**恰好**
+ * 覆盖它该覆盖的段落——首段不含第二段、段落数各归各。
+ */
+describe("长段拆分的段落映射坐标系（P2）", () => {
+  it("句读后带空格：拆分片的 breaks 与本片文本对齐（不许指进上一片）", () => {
+    // 触发形状：**单段**超上限、段内句读后带空白（\s+ 折叠后保留半角空格）——
+    // splitBySentence 对每句 trim，旧形状按 trim 后长度累计偏移，而 breaks 是
+    // 原文坐标：拆出的第二片 partStart 偏小，把第一片的 breaks 区间又扫一遍。
+    // 多段合并组（150 内）里塞一个带句读空白的段，让整组超过上限走拆分：
+    // 段 0=64 字（内含「。 」），段 1=70 字，段 2=60 字；上限 130 ⇒ 组内必拆两片，
+    // 拆分点落在段 1 内部——旧形状（trim 后坐标累计）的 partStart 偏小，会把
+    // 段 1 的 breaks 区间多带一段进来（idx 重复计段）。
+    const S1 = "一".repeat(30) + "。 " + "二".repeat(31); // 64 字，内含句读空白
+    const S2 = "三".repeat(70);
+    const S3 = "四".repeat(60);
+    const NL = String.fromCharCode(10);
+    const text = S1 + NL + S2 + NL + S3;
+    const chunks = prepareTextForTTS(text, 130);
+    expect(chunks.length, "这条形状必须真的走长段拆分（判据自身别空转）").toBeGreaterThanOrEqual(2);
+
+    const total = buildOrderedParaIndices(chunks);
+    const seen = new Map<number, number>();
+    for (const c of chunks) for (const i of c.paragraphIndices) seen.set(i, (seen.get(i) ?? 0) + 1);
+    for (const [i, n] of seen) expect(n, "段 " + i + " 被计了 " + n + " 次＝坐标系漂移").toBe(1);
+    for (const c of chunks) {
+      expect(c.paragraphBreaks[0], "每片的段落映射必须从本片文本的段落起点（0）起算——偏了就是高亮指进上一片").toBe(0);
+      for (let i = 1; i < c.paragraphBreaks.length; i++) {
+        expect(c.paragraphBreaks[i], "breaks 必须递增（段落映射单调）").toBeGreaterThan(c.paragraphBreaks[i - 1]);
+      }
+    }
+  });
+});
