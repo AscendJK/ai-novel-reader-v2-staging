@@ -65,10 +65,12 @@ if (isMainThread) {
       console.log(`[main] ✅ ${name}: 耗时 ${msg.ms.toFixed(1)}s, ${msg.samples} samples, ${msg.sampleRate} Hz`);
       nextTest(w);
     } else if (msg.type === "error") {
-      console.log(`[main] ❌ ${TESTS[testIdx].name}: ${msg.message}`);
+      errors.push(TESTS[testIdx].name);
+      nextTest(w);
       nextTest(w);
     }
   });
+  var errors = [];
   function nextTest(w) {
     testIdx++;
     if (testIdx < TESTS.length) {
@@ -76,6 +78,10 @@ if (isMainThread) {
       w.postMessage({ type: "generate", text: LONG_TEXT, sid: 0, speed: 1.0, id: testIdx, ...TESTS[testIdx].opts });
     } else {
       console.log(`\n[main] 全部完成，总耗时 ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+      if (errors.length > 0) {
+        console.log(`[main] ${errors.length} 项失败: ${errors.join('、')}`);
+        process.exit(1);
+      }
       process.exit(0);
     }
   }
