@@ -8,9 +8,14 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
-// 与 tts-py-worker.test.ts 同款：产品自己的 server lib 直接进判据（同一份实现，不养第二真相）
-import { dirsComplete } from "../../../server/lib/tts-archive-checks.mjs";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+// 与 tts-py-worker.test.ts 同款：产品自己的 server lib 直接进判据（同一份实现，不养第二真相）。
+// 动态 import + @ts-expect-error：server 的 .mjs 无类型声明（先例见 tts-py-worker.test.ts:15）
+let dirsComplete: (dir: string, dirs: string[]) => boolean;
+beforeAll(async () => {
+  // @ts-expect-error - 后端 JS 模块无类型声明
+  ({ dirsComplete } = await import("../../../server/lib/tts-archive-checks.mjs"));
+});
 
 // 收尾形状按 test-temp-hygiene 的尺子写：mkdtemp 的赋值目标与 rmSync 的第一个参数
 // 必须同名（尺子按变量名配对「起了」与「收了」）

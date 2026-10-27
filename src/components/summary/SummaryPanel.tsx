@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useNovelStore } from "@/stores/novel-store";
+import { sanitizeGraphData } from "@/db/repositories";
 import { useRAGStore } from "@/stores/rag-store";
 import { useBuildStore } from "@/stores/build-store";
 import type { BuildStatusType } from "@/stores/build-store";

@@ -335,7 +335,6 @@ describe("长段拆分的段落映射坐标系（P2）", () => {
     const chunks = prepareTextForTTS(text, 130);
     expect(chunks.length, "这条形状必须真的走长段拆分（判据自身别空转）").toBeGreaterThanOrEqual(2);
 
-    const total = buildOrderedParaIndices(chunks);
     const seen = new Map<number, number>();
     for (const c of chunks) for (const i of c.paragraphIndices) seen.set(i, (seen.get(i) ?? 0) + 1);
     for (const [i, n] of seen) expect(n, "段 " + i + " 被计了 " + n + " 次＝坐标系漂移").toBe(1);

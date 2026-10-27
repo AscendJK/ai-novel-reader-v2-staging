@@ -58,7 +58,7 @@ describe("构建轮询的单飞与超时（P2）", () => {
   it("三发都带显式超时（无 timeoutMs 的 fetch 在 lib 层没有任何 AbortSignal）", async () => {
     vi.useFakeTimers();
     apiFetch.mockImplementation(async () => ({ ok: true, status: 200, json: async () => ({ status: "building", current: 1, total: 2 }) } as never));
-    const run = buildAndPollRAGIndex({ novelId: "n1", engine: "Xenova/bge-small-zh-v1.5" }).catch((e) => e);
+    void buildAndPollRAGIndex({ novelId: "n1", engine: "Xenova/bge-small-zh-v1.5" }).catch(() => {});
     await vi.advanceTimersByTimeAsync(10_000);
 
     const calls = apiFetch.mock.calls as unknown as Array<[string, { timeoutMs?: number } | undefined]>;
