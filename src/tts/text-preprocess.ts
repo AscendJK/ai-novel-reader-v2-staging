@@ -146,13 +146,16 @@ export function prepareTextForTTS(
         paragraphBreaks: m.breaks,
       });
     } else {
-      // 长段落拆分：按句子边界切分
+      // 长段落拆分：按句子边界切分。**返回原始跨度**：句子会被 trim（句读后的空白），
+      // 若用 trim 后的长度累计偏移，与 m.breaks 的原文坐标系必然漂移——拆分片段的
+      // paragraphBreaks 错位（高亮先指前一段再跳回）、paragraphIndices 多含上一段
+      // （totalParagraphs 虚高）、seek 落点偏一段（第七轮 P2）
       const parts = splitBySentence(m.text, maxChunkLength);
-      // 计算每个 part 覆盖哪些段落
+      // 计算每个 part 覆盖哪些段落（偏移按**原始跨度**累计，与 breaks 同一坐标系）
       let charOffset = 0;
       for (const part of parts) {
         const partStart = charOffset;
-        const partEnd = charOffset + part.length;
+        const partEnd = charOffset + part.raw.length;
         // 找到起始和结束的段落索引
         let startPara = 0;
         let endPara = m.breaks.length - 1;
@@ -160,15 +163,23 @@ export function prepareTextForTTS(
           if (m.breaks[i] <= partStart) startPara = i;
           if (m.breaks[i] < partEnd) endPara = i;
         }
-        const indices = m.indices.slice(startPara, endPara + 1);
-        const breaks = m.breaks.slice(startPara, endPara + 1).map(b => b - partStart);
+        // 平移到本片坐标后**成对剔除**落在本片文本之外的段落：trim 吃掉的前导空白
+        // 会把起点段落推到负坐标（本片文本从它的中后部起），那种段落不归这一片——
+        // 只滤 break 不滤 indices 的话段 0 会被重复计（totalParagraphs 虚高的根）。
+        const textLen = part.text.length;
+        const pairs: { index: number; br: number }[] = [];
+        for (let i = startPara; i <= endPara; i++) {
+          const br = m.breaks[i] - partStart - (part.raw.length - part.raw.trimStart().length);
+          if (br >= 0 && br < textLen) pairs.push({ index: m.indices[i], br });
+        }
+        if (pairs.length === 0) pairs.push({ index: m.indices[startPara], br: 0 });
         chunks.push({
-          text: part,
-          paragraphIndex: indices[0],
-          paragraphIndices: indices,
-          paragraphBreaks: breaks,
+          text: part.text,
+          paragraphIndex: pairs[0].index,
+          paragraphIndices: pairs.map((p) => p.index),
+          paragraphBreaks: pairs.map((p) => p.br),
         });
-        charOffset += part.length;
+        charOffset += part.raw.length;
       }
     }
   }
@@ -181,8 +192,12 @@ export function prepareTextForTTS(
  * 优先按句号拆分，无标点时按逗号分割；
  * 保证句子完整：单个句子超过 maxLength 时整句独立成一个 chunk（宁超不拆），
  * 不会把一句话硬切成两段朗读。
+ *
+ * 返回**原始跨度**（raw）+ 清洗后的文本（text）：调用方按 raw.length 累计偏移才能与
+ * m.breaks 的原文坐标系对齐——句子 trim 掉的前导空白不再让后续片的段落映射漂移
+ * （第七轮 P2）。
  */
-function splitBySentence(text: string, maxLength: number): string[] {
+function splitBySentence(text: string, maxLength: number): { raw: string; text: string }[] {
   // 按中文句号、问号、叹号、分号分割
   let sentences = text.split(/(?<=[。！？；\n])/);
 
@@ -191,32 +206,35 @@ function splitBySentence(text: string, maxLength: number): string[] {
     sentences = text.split(/(?<=[，,])/);
   }
 
-  const parts: string[] = [];
-  let current = "";
+  const parts: { raw: string; text: string }[] = [];
+  let currentRaw = "";
 
   for (const raw of sentences) {
     const sentence = raw.trim();
     if (!sentence) continue;
     // 单句超过上限：不硬切，整句独立成一个 chunk（保证句子完整）
     if (sentence.length > maxLength) {
-      if (current.trim().length > 0) parts.push(current.trim());
-      parts.push(sentence);
-      current = "";
+      if (currentRaw.trim().length > 0) parts.push({ raw: currentRaw, text: currentRaw.trim() });
+      parts.push({ raw, text: sentence });
+      currentRaw = "";
       continue;
     }
-    if ((current + sentence).length > maxLength && current.length > 0) {
-      parts.push(current.trim());
-      current = sentence;
+    if ((currentRaw + raw).trim().length > maxLength && currentRaw.length > 0) {
+      parts.push({ raw: currentRaw, text: currentRaw.trim() });
+      currentRaw = raw;
     } else {
-      current += sentence;
+      currentRaw += raw;
     }
   }
 
-  if (current.trim().length > 0) {
-    const tail = current.trim();
+  if (currentRaw.trim().length > 0) {
+    const tail = currentRaw.trim();
     // 短尾句不单开一片，但**不能丢掉**（旧写法 `<5` 直接不 push＝那句永不朗读、段落索引少一格）：并进上一片
-    if (tail.length >= 5 || parts.length === 0) parts.push(tail);
-    else parts[parts.length - 1] += tail;
+    if (tail.length >= 5 || parts.length === 0) parts.push({ raw: currentRaw, text: tail });
+    else {
+      const last = parts[parts.length - 1];
+      parts[parts.length - 1] = { raw: last.raw + currentRaw, text: last.text + tail };
+    }
   }
 
   return parts;
