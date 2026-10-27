@@ -194,7 +194,7 @@ export function createAnthropicProvider(config: ProviderConfig): AIProvider {
       return parseStreamedResponse(response);
     }
 
-    const raw = await response.text();
+    const raw = await Promise.race([response.text(), new Promise<never>((_, rej) => setTimeout(() => rej(new Error("响应体读取超时（60s）")), 60_000))]); // 第七轮 P3 同 openai：非流式 body 看门狗
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(raw);

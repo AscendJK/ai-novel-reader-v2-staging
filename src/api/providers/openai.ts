@@ -184,7 +184,7 @@ export function createOpenAIProvider(config: ProviderConfig): AIProvider {
       return parseStreamedResponse(response);
     }
 
-    const raw = await response.text();
+    const raw = await Promise.race([response.text(), new Promise<never>((_, rej) => setTimeout(() => rej(new Error("响应体读取超时（60s）——头已到但 body 迟迟不来，连接可能被静默掐断")), 60_000))]); // 第七轮 P3：非流式 body 无看门狗，NAT 静默掐死时任务停在生成中到用户手动取消
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(raw);

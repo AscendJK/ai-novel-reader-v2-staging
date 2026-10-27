@@ -507,7 +507,7 @@ export async function prepareTTS(onStep: (step: string, detail: string) => void)
             throw new Error(data.message);
         }
       } catch (e) {
-        if (e instanceof Error && e.message !== "服务器连接失败") throw e;
+        if (e instanceof Error) throw e; // 第七轮 P3：死字符串条件摘除（全仓无该消息的生产者，曾经的守卫纯噪音）
       }
     }
   }

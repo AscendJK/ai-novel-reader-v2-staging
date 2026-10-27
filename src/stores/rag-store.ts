@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { EngineId } from "@/rag/engines";
 // 第七轮 P3 键账本族：口味五枚走 prefs 的按人机制（readPref 自带裸键懒迁）
 import { readPref, writePref } from "@/lib/prefs";
+import { invalidateQaContext } from "@/rag/qa-context-cache";
 
 // Migration: old short engine IDs → new full Xenova paths
 const ENGINE_ID_MIGRATION: Record<string, string> = {
@@ -150,6 +151,9 @@ export const useRAGStore = create<RAGState>((set, get) => ({
   topKTiers: _topKConfig.tiers,
 
   setEngine: (engine, name, size) => {
+    // 第七轮 P3：换引擎失效问答上下文缓存——旧形状只 clearCache 清，引擎切了缓存里的
+    // 检索正文还是旧引擎切的段（同话题追问最多 3 问都在用旧引擎的段落）
+    try { invalidateQaContext(); } catch { /* ignore */ }
     try { writePref("novel-reader-rag-engine", engine); } catch { /* ignore */ }
     if (name && engine.includes("/")) {
       const models = get().savedCustomModels;
