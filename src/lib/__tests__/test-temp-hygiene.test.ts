@@ -75,6 +75,7 @@ describe("测试不许在 %TEMP% 里留垃圾（谁起谁删）", () => {
     ).toEqual([]);
     // 对照臂：这把尺子今天到底量到几只文件。数字掉下去＝扫法自己坏了（换了目录名、换了删法），
     // 不能让它悄悄变成"没扫到任何文件"的绿（坑 339 同族）。
-    expect(creators.length, `应当扫到 11 只起临时目录的测试，现在只扫到 ${creators.length} 只`).toBe(11);
+    // 第七轮 P2：11→12，新增 tts-archive-dirs（收尾已按尺子的配对规则写）
+    expect(creators.length, `应当扫到 12 只起临时目录的测试，现在只扫到 ${creators.length} 只`).toBe(12);
   });
 });
