@@ -107,3 +107,15 @@ describe("EPUB 解析的内存峰值（P2）", () => {
     expect(src, "不许再逐段 +=").not.toContain("fullText += text");
   });
 });
+
+describe("发版 .bat 的 install 守卫（P2）", () => {
+  for (const f of ["start.bat", "start-backend.bat", "start-full-backend.bat"]) {
+    it(`${f} 括号块内不许用解析期展开的 %errorlevel%`, () => {
+      const src = read(f);
+      // 块内 %errorlevel% 在整块解析期展开（npm 还没跑）＝守卫死代码；
+      // 顶层不在块内的那几处是对的，只拦块内形状（缩进 4 空格起）
+      expect(src, `${f} 的块内守卫必须用 !errorlevel! 延迟展开`).not.toMatch(/^ {4}if %errorlevel%/m);
+      expect(src).toMatch(/enabledelayedexpansion/);
+    });
+  }
+});

@@ -236,9 +236,11 @@ describe("enforceIndexedDBQuota", () => {
 
   it("超出限制时尝试淘汰", async () => {
     mockStore.cacheSizeMB = 1; // 1MB limit
+    // 第七轮 P2：显式清掉当前书保护（同文件他条设过 getter 的话 entry 会被护住不淘汰）
+    setCurrentNovelIdGetter(() => undefined);
     mockDb.ragCache.each.mockImplementation((callback: (entry: unknown) => void) => {
-      // 2MB
-      callback({ vectorsBuffer: new ArrayBuffer(2 * 1024 * 1024), dim: 384, chunkCount: 100, chunks: [] });
+      // 按 computeRagCacheSize 的口径（chunkCount*dim*4）造超限：1000×384×4 ≈ 1.5MB > 1MB 限
+      callback({ id: "stale-entry", novelId: "novel-2", engine: "tfidf", vectorsBuffer: new ArrayBuffer(2 * 1024 * 1024), dim: 384, chunkCount: 1000, chunks: [], createdAt: 0, accessCount: 0 });
       return Promise.resolve();
     });
     mockDb.ragCache.toArray.mockResolvedValue([
@@ -256,7 +258,11 @@ describe("enforceIndexedDBQuota", () => {
     ]);
     mockDb.ragCache.delete.mockResolvedValue(undefined);
 
+    // 第七轮 P2：这一条的标题承诺「淘汰」，旧断言只查 updateRagCacheSize 被调——
+    // 把淘汰分支整段删掉（只留更新尺寸）它照绿。钉住真行为：delete 被调、淘汰
+    // 事件带着被淘汰的 id 发出去
     await enforceIndexedDBQuota();
+    expect(mockDb.ragCache.delete, "超限必须真删（淘汰分支）").toHaveBeenCalled();
     expect(mockStore.updateRagCacheSize).toHaveBeenCalled();
   });
 

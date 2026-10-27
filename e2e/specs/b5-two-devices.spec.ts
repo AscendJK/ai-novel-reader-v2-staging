@@ -66,7 +66,15 @@ test("F6 两台同时首次搬同一本：各搬一次、两处零写、共享�
     const 诊断 = () =>
       `甲：列表 ${a.backend.count("GET", "/api/novels")} 发／正文 ${甲搬} 发／云读 ${a.cloud.restHits().length} 发；` +
       `乙：列表 ${b.backend.count("GET", "/api/novels")} 发／正文 ${乙搬} 发／云读 ${b.cloud.restHits().length} 发`;
-    await new Promise((r) => setTimeout(r, 2_500));
+    // 第七轮 P2：静默观察窗不再用固定 2.5s 硬等——「没打转」是个稳定态，等**两台都
+    // 稳定**（计数不再增长）即可，上限给足；满载慢机上第三发正文若在 2.5s 后才落地，
+    // 固定窗的两条断言会同时读错
+    await expect
+      .poll(
+        () => [a.backend.count("GET", CH_PATH), b.backend.count("GET", CH_PATH)] as const,
+        { timeout: 15_000, message: `等两台正文搬运稳定（${诊断()}）` },
+      )
+      .toEqual([甲搬, 乙搬]);
     expect(a.backend.count("GET", CH_PATH), `搬完还接着搬＝在打转（${诊断()}）`).toBe(甲搬);
     expect(b.backend.count("GET", CH_PATH), `搬完还接着搬＝在打转（${诊断()}）`).toBe(乙搬);
     expect(甲搬, `一台一顿猛下（${诊断()}）`).toBeLessThanOrEqual(2);

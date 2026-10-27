@@ -148,7 +148,11 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       reporter: ["text", "json", "html"],
-      exclude: ["node_modules/", "src/test/"],
+      // 第七轮 P2：all 报告——没有它，从未被任何测试 import 的全新 src 文件不进
+      // 覆盖率报告，逐文件下限（src/** 40/40/40/25）抓不到「完全没判据的新文件」
+      all: true,
+      include: ["src/**"],
+      exclude: ["node_modules/", "src/test/", "src/**/__tests__/**", "src/**/*.{test,spec}.*"],
       /**
        * 服务端不在下面这组 `thresholds` 里：`coverage.include` 会把没有单测的服务端入口也按 0% 计入，
        * 把全局均值砸穿。服务端逐文件下限由 `scripts/check-server-coverage.mjs` 在

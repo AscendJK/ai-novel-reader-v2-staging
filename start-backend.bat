@@ -66,8 +66,13 @@ if not exist "node_modules\" (
     REM The package ships package-lock.json so npm ci installs exactly the versions
     REM the real-backend bench verified; fall back to npm install when the lock is
     REM missing (old extracted dirs) or ci fails (hand-edited package.json).
+    REM P2: errorlevel must be delay-expanded -- inside a parenthesized block
+    REM %errorlevel% is expanded at parse time (before npm even runs), so the old
+    REM guard never fired and install failures silently continued.
+    set "INSTALL_OK=1"
     if exist "package-lock.json" ( call npm ci || call npm install ) else ( call npm install )
-    if %errorlevel% neq 0 (
+    if !errorlevel! neq 0 set "INSTALL_OK=0"
+    if "!INSTALL_OK!"=="0" (
         echo [ERROR] npm install failed.
         pause
         exit /b 1

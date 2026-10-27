@@ -104,6 +104,9 @@ export default async function preflight(): Promise<() => void> {
 
   let version = await versionOf();
   const teardowns: Array<() => void> = [];
+  // 第七轮 P2：baseline 在 spawn 之前打（boot 相的迁移/证书写入也要被红线覆盖），
+  // boot 等待结束后写进一次性目录交给 R-B5
+  let baselineAtBoot: { file: string; size: number; mtimeMs: number }[] | null = null;
 
   // **端口上只要已经活着一只后端就红**（除非显式 REUSE）：判"版本号对不对"挡不住
   // 上一轮没收尾的那只——它版本正确、界面正常，而它的**进程内存**里带着上一轮的
@@ -120,6 +123,7 @@ export default async function preflight(): Promise<() => void> {
     if (!existsSync(path.join(PACK_DIR, "server", "index.js"))) {
       fail(`包里找不到 ${PACK_DIR}/server/index.js：先出包解压（或显式设 ANR_REAL_PACK）`);
     }
+    baselineAtBoot = devDataFingerprint();
     const log = path.join(path.resolve(DATA_DIR, ".."), "server.log");
     const fd = openSync(log, "a");
     appendFileSync(fd, `\n===== [bench] 由 e2e/specs-real/preflight.ts 起的一轮 =====\n`);
@@ -163,8 +167,9 @@ export default async function preflight(): Promise<() => void> {
     if (!html.includes("<div id=\"root\">")) fail("`--full` 的前端伺服没起来（拿到的 HTML 里没有 #root）");
     if (!/\/ai-novel-reader-v2\/.*\.js/.test(html)) fail("index.html 里的资源路径没带 base 前缀：包内 dist 与 base 配置不一致");
 
-    // 起跑前把开发目录的指纹存进**一次性目录**里（不往仓库根扔文件），交给 R-B5 收尾比对
-    writeFileSync(path.join(DATA_DIR, "dev-data-baseline.json"), JSON.stringify(devDataFingerprint(), null, 2));
+    // 第七轮 P2：把 spawn 之前打好的 baseline 写进一次性目录（不往仓库根扔文件），
+    // 交给 R-B5 收尾比对——boot 相写入（迁移/证书）从此也被红线覆盖
+    writeFileSync(path.join(DATA_DIR, "dev-data-baseline.json"), JSON.stringify(baselineAtBoot ?? devDataFingerprint(), null, 2));
   } catch (e) {
     // REUSE 路径 teardowns 是空的：这一圈是安全的 no-op
     for (const t of teardowns) t();
@@ -181,7 +186,17 @@ export const DEV_DATA_BASELINE = path.join(DATA_DIR, "dev-data-baseline.json");
 
 /** 开发目录 `server/data/` 的指纹（只 stat，不读内容），供收尾用例比对。 */
 export function devDataFingerprint(): { file: string; size: number; mtimeMs: number }[] {
-  return ["key.pem", "cert.pem", ".admin_token", "novels.db"].map((file) => {
+  // 第七轮 P2：WAL 模式（database.js:15）下服务端一切写先落 -wal——只盯主文件的话，
+  // 错指后端时写入留在 sidecar、主文件字节不动，红线被跨过而无读数。backups/ 里
+  // 是服务端自动备份的新建文件，同样要看。
+  return [
+    "key.pem",
+    "cert.pem",
+    ".admin_token",
+    "novels.db",
+    "novels.db-wal",
+    "novels.db-shm",
+  ].map((file) => {
     const p = path.join(repoRoot, "server", "data", file);
     try {
       const s = statSync(p);

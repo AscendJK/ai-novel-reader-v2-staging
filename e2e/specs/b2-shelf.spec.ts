@@ -61,6 +61,12 @@ async function openOnline(page: Page, extra: StubTable = {}): Promise<Backend> {
     ...idleTtsStatus,
     "GET /api/novels": { body: [] },
     "GET /api/rag/statuses/all": { body: {} },
+    // 第七轮 P2：这个夹具种了 token＝「在线」台架，boot 的同步腿（check-user/push/心跳）
+    // 也得有桩——此前它们全吃 unmatched 500：当前恰好无害（500 走 !resp.ok 分支不计入
+    // 自动离线失败数），但那是一个"在线"台架底下挂着全 500 后端的假象，文件头立的
+    // 「没桩住就明确失败」闸在这几条上是哑的
+    "GET /api/sync/**": { body: { ok: true, data: null } },
+    "POST /api/sync/**": { body: { ok: true, data: null } },
     ...extra,
   });
   await page.addInitScript((u) => {

@@ -43,8 +43,13 @@ if not exist "node_modules\" (
     REM The repo ships package-lock.json so npm ci installs exactly the versions the
     REM gates were run against; fall back to npm install when the lock is missing
     REM or ci fails (hand-edited package.json, older clone, offline mirror).
+    REM P2: errorlevel must be delay-expanded -- inside a parenthesized block
+    REM %errorlevel% is expanded at parse time (before npm even runs), so the old
+    REM guard never fired and install failures silently continued.
+    set "INSTALL_OK=1"
     if exist "package-lock.json" ( call npm ci || call npm install ) else ( call npm install )
-    if %errorlevel% neq 0 (
+    if !errorlevel! neq 0 set "INSTALL_OK=0"
+    if "!INSTALL_OK!"=="0" (
         echo [ERROR] npm install failed.
         pause
         exit /b 1
@@ -69,7 +74,7 @@ rem Install SSL certificate to trusted root store
 if exist "server\data\cert.pem" (
     echo Installing SSL certificate...
     certutil -addstore -f "Root" server\data\cert.pem >nul 2>&1
-    if %errorlevel% equ 0 (
+    if !errorlevel! equ 0 (
         echo SSL certificate installed successfully.
     ) else (
         echo [WARNING] Failed to install SSL certificate. Run as administrator if needed.
