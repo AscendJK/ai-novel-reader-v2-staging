@@ -87,7 +87,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   repo.loadNotes.mockResolvedValue([]);
   repo.saveNote.mockResolvedValue(undefined);
-  repo.deleteNote.mockResolvedValue(undefined);
+  repo.deleteNote.mockResolvedValue(true); // 第七轮 P3：deleteNote 契约改 boolean（true=删成）
   repo.pushNow.mockResolvedValue(undefined);
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubGlobal("confirm", () => true);
@@ -267,7 +267,7 @@ describe("useNotes · 编辑、移动与删除", () => {
   });
 
   it("删除失败：列表原样，也不催同步", async () => {
-    repo.deleteNote.mockRejectedValueOnce(new Error("busy"));
+    repo.deleteNote.mockResolvedValueOnce(false); // 失败如实说（不抛）
     const hook = renderNotes({ notes: two });
     await hook.result.current.handleDeleteNote("n-1");
     await flush();
