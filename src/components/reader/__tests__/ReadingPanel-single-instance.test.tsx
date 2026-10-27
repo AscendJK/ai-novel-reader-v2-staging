@@ -51,7 +51,7 @@ vi.mock("@/components/summary/SummaryPanel", () => {
   // 实例身份用模块级 ref：真「重挂」= useRef 所属组件实例重建，这里用 DOM 节点身份
   // 代替——同一节点被 React 复用（reconcile）则引用不变；卸载重挂必然换新节点。
   // （mock 收到几次 props 不是重挂证据：React 每次渲染都会重调函数组件。）
-  let domRef: { el: HTMLElement | null } = { el: null };
+  const domRef: { el: HTMLElement | null } = { el: null };
   return {
     SummaryPanel: (p: { value?: string; onValueChange?: (v: string) => void }) => {
       cap.panel.push({ value: p.value, onValueChange: p.onValueChange });
