@@ -103,7 +103,7 @@ describe("rag/index.ts 的 IDB 淘汰清理（P2）", () => {
 describe("EPUB 解析的内存峰值（P2）", () => {
   it("全文聚合必须走数组 join（逐段 += 每次生成新串，峰值约为体积闸预算两倍）", () => {
     const src = read("src/parsers/epub.ts");
-    expect(src, "必须攒数组最后 join").toMatch(/fullTextParts.join(/);
-    expect(src, "不许再逐段 +=").not.toMatch(/fullText += text/);
+    expect(src, "必须攒数组最后 join").toContain("fullTextParts.join(");
+    expect(src, "不许再逐段 +=").not.toContain("fullText += text");
   });
 });
