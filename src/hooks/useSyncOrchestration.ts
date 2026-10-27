@@ -590,35 +590,6 @@ const applySyncData = useCallback(async (data: SyncData) => {
     removeLocalUser(oldUsername);
   }, [renameUserScopedKeys]);
 
-  const handleSyncConflict = useCallback(async (conflictUsername: string): Promise<"overwrite" | "rename"> => {
-    const choice = window.confirm(
-      `服务器上已存在用户名 "${conflictUsername}"（可能来自其他设备）。\n\n` +
-      `点击"确定"拉取服务器数据覆盖本地（另一设备将被踢下线）\n` +
-      `点击"取消"修改本地用户名`
-    );
-    if (choice) return "overwrite";
-    const newName = prompt("请输入新的用户名：", conflictUsername + "-2");
-    if (newName && newName.trim() && newName.trim() !== conflictUsername) {
-      const trimmedName = newName.trim();
-      // R6A-7：撞上本机既有账号必须拒绝——migrateUserData 会把旧用户整库 bulkPut 进
-      // 那位既有用户的库（同 id 行 LWW 覆盖）然后物理删旧库，两个账号的数据静默并成一份。
-      if (getLocalUsers().includes(trimmedName)) {
-        showToast(`「${trimmedName}」这台设备上已经有一个同名账号，换个别的名字（同名会把两份数据并在一起）`, "warn");
-        showToast("已跳过冲突解决，稍后同步时会再次提示。", "info");
-        return "rename";
-      }
-      try {
-        await migrateUserData(conflictUsername, trimmedName);
-      } catch (e) {
-        console.error("[sync] data migration failed:", e);
-        syncClient.setUsername(trimmedName);
-        setCurrentUser(trimmedName);
-      }
-      return "rename";
-    }
-    showToast("已跳过冲突解决，稍后同步时会再次提示。", "info");
-    return "rename";
-  }, [migrateUserData]);
 
   // 孤儿数据补传：push 时服务器因小说尚未上传而跳过入库的数据。
   // 收到 orphanedNovelIds 后，若本地存在对应小说则补传到服务器，
@@ -677,11 +648,10 @@ const applySyncData = useCallback(async (data: SyncData) => {
       applyData: applySyncData,
       isAiRunning: getAiRunning,
       onKicked: handleKicked,
-      onConflict: handleSyncConflict,
       onOrphaned: handleOrphaned,
     });
     syncClient.setTimerSyncGate(true);
-  }, [applySyncData, handleKicked, handleSyncConflict, handleOrphaned]);
+  }, [applySyncData, handleKicked, handleOrphaned]);
 
   const startSync = useCallback(() => {
     prepareSync();

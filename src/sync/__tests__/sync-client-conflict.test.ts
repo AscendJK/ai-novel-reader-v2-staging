@@ -2,8 +2,7 @@
  * sync-client 三条用户可见交互分支补测（覆盖率 62% → 补）：
  * ① login 被服务器明确拒绝（404/409）⇒ 用户名回滚（不回滚＝心跳拿被拒的名字重注册，
  *   踢掉正在用这个名字的真实设备——rollbackUsernameOnReject 的注释原话）；
- * ② push 拿到 409 ⇒ 冲突决策三路（overwrite 成功/失败进冷却、rename 换名不冷却/取消进冷却）
- *   ＋冷却期内再遇 409 直接跳过不弹框；
+ * ② push 409 冲突决策已随死支删除（第七轮 P3：服务端 push 不回 409，只在 register）；
  * ③ push/心跳被顶（kicked:true）⇒ handleKicked 清账：会话键摘、水位摘、clientId 留（已知设备）、
  *   onKicked 回调带着被踢的名字响。
  */
@@ -29,7 +28,7 @@ function makeGather(): GatherResult {
   };
 }
 
-function newClient(opts: { onConflict?: (u: string) => Promise<"overwrite" | "rename">; onKicked?: (u: string) => void } = {}) {
+function newClient(opts: { onKicked?: (u: string) => void } = {}) {
   localStorage.setItem("sync-username", USER);
   localStorage.setItem("sync-clientId", "device-1");
   localStorage.setItem("sync-token", "tok-1");
@@ -40,7 +39,6 @@ function newClient(opts: { onConflict?: (u: string) => Promise<"overwrite" | "re
     applyData: async () => {},
     isAiRunning: () => false,
     onKicked: opts.onKicked ?? (() => {}),
-    onConflict: opts.onConflict,
   });
   return client;
 }
@@ -94,67 +92,6 @@ describe("login 被明确拒绝 ⇒ 用户名回滚", () => {
     await expect(client.login("another")).rejects.toThrow("down");
     expect(client.user).toBe("another"); // 不回滚：心跳要用它重试
     expect(localStorage.getItem("sync-username")).toBe("another");
-  });
-});
-
-describe("push 409 冲突决策", () => {
-  function conflictThen(retryOk: boolean) {
-    // 第一发 push 必 409（触发冲突决策）；overwrite 的重推那发按 retryOk 决定成败
-    let pushCount = 0;
-    mockFetch.mockImplementation(async (path: string) => {
-      if (String(path).includes("/push")) {
-        pushCount += 1;
-        if (pushCount === 1) return resp(409, { error: "username conflict" });
-        return retryOk ? resp(200, { merged: true, data: {} }) : resp(500, { error: "still down" });
-      }
-      if (String(path).includes("/register")) {
-        return resp(200, { clientId: "device-1", token: "tok-new", activeCount: 1, isNew: false });
-      }
-      return resp(200, {});
-    });
-  }
-
-  it("选 overwrite ⇒ 重新 join 注册＋拿新 token 重推（重推那发 lastSyncTime=0 全量）", async () => {
-    conflictThen(true);
-    const onConflict = vi.fn(async () => "overwrite" as const);
-    const client = newClient({ onConflict });
-    const ok = await client.syncOnce({ force: true });
-    expect(ok).toBe(true);
-    expect(onConflict).toHaveBeenCalledWith(USER);
-    const pushes = mockFetch.mock.calls.filter(([u]) => String(u).includes("/push"));
-    expect(pushes).toHaveLength(2);
-    const retryBody = JSON.parse(String((pushes[1][1] as { body?: string }).body));
-    expect(retryBody.lastSyncTime).toBe(0); // 全量重扫
-    expect(retryBody.token).toBe("tok-new");
-  });
-
-  it("overwrite 的重推又红 ⇒ 进 5 分钟冷却，下一趟 409 不再弹框", async () => {
-    conflictThen(false); // push 一直不成
-    const onConflict = vi.fn(async () => "overwrite" as const);
-    const client = newClient({ onConflict });
-    expect(await client.syncOnce({ force: true })).toBe(false);
-    expect(onConflict).toHaveBeenCalledTimes(1);
-    // 第二趟：冷却期内，onConflict 不再被调
-    expect(await client.syncOnce({ force: true })).toBe(false);
-    expect(onConflict).toHaveBeenCalledTimes(1);
-  });
-
-  it("选 rename 且名字真换了 ⇒ 不进冷却（下一趟用新名推）；取消 ⇒ 进冷却", async () => {
-    conflictThen(false);
-    // rename 分支：caller 换了 username
-    const client1 = newClient({ onConflict: async () => "rename" });
-    // hook 层会在回调里 setUsername——这里手动模拟
-    client1.setUsername("renamed-user");
-    await client1.syncOnce({ force: true });
-    // 名字换了 ⇒ 不冷却（mock 里没有 cooldown 断言口，看下一趟还调不调 onConflict）
-    const calls1 = mockFetch.mock.calls.filter(([u]) => String(u).includes("/push")).length;
-
-    const client2 = newClient({ onConflict: async () => "rename" }); // 不换名＝取消
-    await client2.syncOnce({ force: true });
-    await client2.syncOnce({ force: true });
-    const conflicts2 = mockFetch.mock.calls.filter(([u]) => String(u).includes("/push")).length;
-    expect(conflicts2).toBeGreaterThan(0);
-    void calls1;
   });
 });
 

@@ -55,7 +55,6 @@ export class SyncClient {
   private applyData: ChangeCallback | null = null;
   private isAiRunning: () => boolean = () => false;
   private onKicked: ((username: string) => void) | null = null;
-  private onConflict: ((username: string) => Promise<"overwrite" | "rename">) | null = null;
   private onOrphaned: ((novelIds: string[]) => void) | null = null;
   private reRegistering = false;
   private reRegisterPromise: Promise<boolean> | null = null;
@@ -65,7 +64,6 @@ export class SyncClient {
   private timerSyncGated = false;
   private heartbeatFailCount = 0;
   private autoOffline = false; // true if offlineMode was auto-enabled by heartbeat failure
-  private conflictCooldownUntil = 0; // timestamp until which conflict dialog is suppressed
 
 
   /** 获取按用户隔离的 last-sync-time localStorage key */
@@ -206,7 +204,6 @@ export class SyncClient {
     applyData: ChangeCallback;
     isAiRunning: () => boolean;
     onKicked: (username: string) => void;
-    onConflict?: (username: string) => Promise<"overwrite" | "rename">;
     onOrphaned?: (novelIds: string[]) => void;
   }) {
     // 防止重复创建定时器
@@ -215,7 +212,6 @@ export class SyncClient {
     this.applyData = opts.applyData;
     this.isAiRunning = opts.isAiRunning;
     this.onKicked = opts.onKicked;
-    this.onConflict = opts.onConflict || null;
     this.onOrphaned = opts.onOrphaned || null;
 
     this.heartbeatTimer = setInterval(() => this.doHeartbeat(), HEARTBEAT_INTERVAL);
@@ -353,60 +349,9 @@ export class SyncClient {
       });
       checkTimeout();
       console.log(`[sync] push response: ${resp.status}`);
-      if (resp.status === 409) {
-        // Username conflict — another device has the same username
-        console.warn("[sync] 409 username conflict");
-        // Respect cooldown to avoid spamming the user with conflict dialogs
-        if (Date.now() < this.conflictCooldownUntil) {
-          console.log("[sync] conflict cooldown active, skipping push");
-          return false;
-        }
-        if (this.onConflict && this.username) {
-          const usernameBefore = this.username;
-          const choice = await this.onConflict(this.username);
-          if (choice === "overwrite") {
-            // Register on server (kicks other device), then pull data
-            console.log("[sync] overwrite: registering on server...");
-            const regResult = await this.login(this.username, "join");
-            if (regResult.success) {
-              console.log("[sync] overwrite: registered, pulling server data...");
-              const retryResp = await apiFetch("/api/sync/push", {
-                method: "POST",
-                body: JSON.stringify({ username: this.username, clientId: this.clientId, token: this.token, changes, lastSyncTime: 0 }),
-                timeoutMs: PUSH_TIMEOUT_MS,
-              });
-              if (retryResp.ok) {
-                const r: PushResult = await retryResp.json();
-                if (r.data) {
-                  await this.applyData(r.data);
-                  checkTimeout();
-                  this.settleAfterPush(changes, batchMaxUpdatedAt, batchHasMore, gatherStartedAt, r.orphanedNovelIds);
-                }
-                if (r.orphanedNovelIds?.length && this.onOrphaned) {
-                  this.onOrphaned(r.orphanedNovelIds);
-                }
-                return true;
-              } else {
-                console.warn("[sync] overwrite: retry push failed, cooldown 5 min");
-                this.conflictCooldownUntil = Date.now() + 5 * 60 * 1000;
-              }
-            } else {
-              console.warn("[sync] overwrite: register failed, cooldown 5 min");
-              this.conflictCooldownUntil = Date.now() + 5 * 60 * 1000;
-            }
-          } else {
-            // Rename — caller may have updated username
-            if (this.username !== usernameBefore) {
-              console.log("[sync] rename: username changed, will retry on next sync");
-            } else {
-              // User cancelled rename — set cooldown to avoid re-triggering
-              console.log("[sync] rename: user cancelled, conflict cooldown 5 min");
-              this.conflictCooldownUntil = Date.now() + 5 * 60 * 1000;
-            }
-          }
-        }
-        return false;
-      }
+      // 第七轮 P3：409 分支已删——服务端 push 路由（sync.js:117）只回 400/401/403/422/429/500，
+      // 409 只在 register（sync.js:69）；这段「push 撞用户名冲突走覆盖/改名决策」的旧形状
+      // 是 register 冲突语义的历史残留（协议残留族，P3）。真撞顶替时 401/403 的 kicked 分支接住。
       if (resp.status === 403 || resp.status === 401) {
         // Check if kicked by another device
         const errData = await resp.json().catch(() => ({}));
@@ -794,6 +739,9 @@ export class SyncClient {
           console.log("[sync] server reachable, offline mode auto-disabled");
         }
         const r: HeartbeatResult = await resp.json();
+        // activeCount===0 ≠ 死支（第七轮 P3 复核，纠正 W6-C 的判读）：服务端
+        // heartbeat 对「设备表里没有这只 clientId」回 0（sync-handler.js:129）——
+        // 服务器重启把内存设备表清空就是这个形状，这条是重启后的自愈路径。
         if (r.activeCount === 0) {
           console.warn("[sync] heartbeat 0, attempting re-register...");
           const ok = await this.tryReRegister();

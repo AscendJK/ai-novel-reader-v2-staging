@@ -450,9 +450,8 @@ export function BookSelect() {
   const scanServer = useCallback(async () => {
     setScanning(true);
     try {
-      const username = localStorage.getItem("sync-username");
-      const url = username ? `/api/novels?username=${encodeURIComponent(username)}` : "/api/novels";
-      const r = await apiFetch(url);
+      // 第七轮 P3：username query 摘除——服务端身份只认 token（novels.js:20），query 是残留
+      const r = await apiFetch("/api/novels");
       const list: ServerNovel[] = await r.json();
       setServerNovels(list.map((n) => ({
         id: n.id, title: n.title, author: n.author,
