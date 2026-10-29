@@ -104,15 +104,22 @@ const CHILD = `
     mod.upsertMap({ id: "map-2", novelId: "book-1", username: "bob", data: JSON.stringify({ places: ["码头"] }), createdAt: 1, updatedAt: 1, deleted: 0 });
     mod.upsertGraph({ id: "graph-2", novelId: "book-1", username: "bob", data: JSON.stringify({ nodes: ["乙"] }), createdAt: 1, updatedAt: 1, deleted: 0 });
     mod.upsertSummary({ id: "sum-2", novelId: "book-1", chapterId: "book-1-ch0", chapterTitle: "第一章", content: "bob 那一章的总结", tokensUsed: 5, createdAt: 1, updatedAt: 1, type: "chapter", username: "bob" });
-    const PER_USER_TABLES = ["user_novels", "summaries", "notes", "maps", "graphs", "reading_progress"];
+    // 第八轮 P1：user_novels 不再删行——leave 落 left_at 墓碑。内容五张表与 join 行分开数，
+    // user_novels 的活跃行与墓碑行也分开数（旧行形状把六张表加总清零，墓碑落场后恒为 1）。
+    const PER_USER_TABLES = ["summaries", "notes", "maps", "graphs", "reading_progress"];
     const perUser = (who) => count("SELECT " + PER_USER_TABLES
       .map((t) => "(SELECT COUNT(*) FROM " + t + " WHERE username=?)").join(" + ") + " AS c",
-      who, who, who, who, who, who);
+      who, who, who, who, who);
+    const joinsOf = (who) => ({
+      active: count("SELECT COUNT(*) c FROM user_novels WHERE username=? AND left_at IS NULL", who),
+      tombstones: count("SELECT COUNT(*) c FROM user_novels WHERE username=? AND left_at IS NOT NULL", who),
+    });
 
-    const leaveBefore = { alice: perUser("alice"), bob: perUser("bob"), rag: count("SELECT COUNT(*) c FROM rag_indices") };
+    const leaveBefore = { aliceContent: perUser("alice"), aliceJoins: joinsOf("alice"), bobContent: perUser("bob"), bobJoins: joinsOf("bob"), rag: count("SELECT COUNT(*) c FROM rag_indices") };
     mod.leaveNovel("alice", "book-1");
     const afterLeave = {
-      alice: perUser("alice"), bob: perUser("bob"),
+      aliceContent: perUser("alice"), aliceJoins: joinsOf("alice"),
+      bobContent: perUser("bob"), bobJoins: joinsOf("bob"),
       rag: count("SELECT COUNT(*) c FROM rag_indices"),
       novel: !!mod.getNovel("book-1"),
     };
@@ -164,10 +171,13 @@ check("created_at 不被重传改写", createdAt === 1000, `createdAt=${createdA
 check("无 FK 级联的 summaries 不受影响", summarySurvives === 1, `summaries=${summarySurvives}`);
 
 // ── ㊀ 退仓那条腿：`leave` 只清这台自己的账，按书共享的 RAG 索引跟着**正文**走（制作人 2026-10-12）──
-check("前置条件：leave 之前 alice 与 bob 各有一叠按人记的行", leaveBefore.alice >= 4 && leaveBefore.bob >= 2 && leaveBefore.rag === 1,
+check("前置条件：leave 之前 alice 与 bob 各有一叠按人记的行", leaveBefore.aliceContent >= 4 && leaveBefore.aliceJoins.active >= 1 && leaveBefore.bobContent >= 2 && leaveBefore.bobJoins.active >= 1 && leaveBefore.rag === 1,
   JSON.stringify(leaveBefore));
-check("leave 把 alice 名下那六张按人记的表清干净", afterLeave.alice === 0, `user_novels+summaries+notes+maps+graphs+reading_progress=${afterLeave.alice}`);
-check("leave 不许碰 bob 那一格（㊀-D 跨用户红线）", afterLeave.bob === leaveBefore.bob, `bob: ${leaveBefore.bob} -> ${afterLeave.bob}`);
+check("leave 把 alice 名下五张内容表清干净", afterLeave.aliceContent === 0, `summaries+notes+maps+graphs+reading_progress=${afterLeave.aliceContent}`);
+check("leave 落下账号级删除墓碑（第八轮 P1：行不删、left_at 落戳，挡住另一台的自动 join）", afterLeave.aliceJoins.tombstones === 1 && afterLeave.aliceJoins.active === 0,
+  `user_novels 墓碑=${afterLeave.aliceJoins.tombstones} 活跃=${afterLeave.aliceJoins.active}`);
+check("leave 不许碰 bob 那一格（㊀-D 跨用户红线）", afterLeave.bobContent === leaveBefore.bobContent && afterLeave.bobJoins.active === leaveBefore.bobJoins.active && afterLeave.bobJoins.tombstones === 0,
+  `bob 内容: ${leaveBefore.bobContent} -> ${afterLeave.bobContent}；join: ${leaveBefore.bobJoins.active} -> ${afterLeave.bobJoins.active}（墓碑 ${afterLeave.bobJoins.tombstones}）`);
 check("leave 之后服务端 RAG 索引照旧在（它按书共享，不按人）", afterLeave.rag === 1, `rag_indices=${afterLeave.rag}`);
 check("leave 不删服务器书库里的那本书本身", afterLeave.novel === true, `novels 那一行还在＝${afterLeave.novel}`);
 check("正控：admin 那条 deleteNovel 会把索引连着正文一起带走（同生同死）", afterDelete.rag === 0 && afterDelete.novel === false,
