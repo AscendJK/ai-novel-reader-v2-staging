@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Request } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { stubBackend, idleTtsStatus, type Backend, type StubTable } from "../fixtures/backend";
 import { openApp, sel } from "../pages/app";
 import { backToShelf, epubFile, importFiles, miniNovel, openBook, readRowShape, setRowChapterCount, shelfCard, txtFile } from "../pages/shelf";
@@ -471,10 +471,10 @@ test("B16 TXT 编码那个下拉是真传进解析器的：选 Big5 就按 Big5 
 
 test("B17 扫描书库失败：不许停在「扫描中...」，也不许把失败说成「书库为空」", async ({ page }) => {
   await openOnline(page, {
-    "GET /api/novels": (req: Request) =>
-      new URL(req.url()).searchParams.has("username")
-        ? { status: 500, body: { error: "炸了" } }
-        : { body: [] },
+    // 第七轮 P3 摘掉 `?username=` 后，旧桩「带 username 才 500」的分流永远走不到——
+    // 扫描实际拿到 200 空列表，按钮变「重新扫描」，判据找不到「扫描书库」而红（第八轮实测）。
+    // 失败台架就该无条件 500。
+    "GET /api/novels": { status: 500, body: { error: "炸了" } },
   });
   const scan = page.getByRole("button", { name: "扫描书库" });
   await scan.click();
