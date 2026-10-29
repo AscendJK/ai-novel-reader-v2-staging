@@ -13,6 +13,8 @@ import os from "node:os";
 (globalThis as { process?: { env: Record<string, string | undefined> } }).process!.env!.NOVEL_READER_DB_PATH = ":memory:";
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "anr-backup-"));
 (globalThis as { process?: { env: Record<string, string | undefined> } }).process!.env!.NOVEL_READER_BACKUP_DIR = path.join(TMP, "backups");
+// 第八轮顺带：数据目录一起指进临时区——旧形状 backup-config.json 落 server/data（测试污染生产数据目录）
+(globalThis as { process?: { env: Record<string, string | undefined> } }).process!.env!.NOVEL_READER_DATA_DIR = TMP;
 // @ts-expect-error - 后端 JS 模块无类型声明
 const db = await import("../../../server/database.js");
 // @ts-expect-error - 同上（借 mergeAndSave 的 tableCounts 当行数口）
@@ -28,19 +30,24 @@ beforeEach(() => {
 });
 
 describe("backupConfig", () => {
-  it("夹取边界：超上限到 50、超上限到 720（不落盘断言——BACKUP_CONFIG_FILE 落 resolveDataDir()，写它等于污染 server/data）", () => {
+  // 第八轮 P1#11：上限从 720 降到 596——720×3600×1000 > 2^31-1，Node 把这种定时器
+  // 压成 1ms（TimeoutOverflowWarning）＝每秒上千次全库备份风暴，且配置落盘重启仍犯。
+  it("夹取边界：超上限到 50、intervalHours 上限 596（2^31-1ms 之内）", () => {
     const updated = db.setBackupConfig({ maxCount: 999, retainDays: 30, intervalHours: 5000 });
     expect(updated.maxCount).toBe(50);
     expect(updated.retainDays).toBe(30);
-    expect(updated.intervalHours).toBe(720);
+    expect(updated.intervalHours, "720 会溢出成 1ms 定时器").toBe(596);
     // 低于下限走「|| 保持当前」：不是夹到下限，是维持刚写入的值
     const kept = db.setBackupConfig({ maxCount: 0, retainDays: NaN, intervalHours: "abc" });
     expect(kept.maxCount).toBe(50);
     expect(kept.retainDays).toBe(30);
-    expect(kept.intervalHours).toBe(720);
-    // 清场：把测试写的配置摘掉，别让 server/data/backup-config.json 带着测试值进生产
+    expect(kept.intervalHours).toBe(596);
+  });
+
+  it("第八轮 P1#11：库里已落盘的 720 配置，读回也要钳到 596（重启仍风暴的口子）", () => {
+    fs.writeFileSync(path.join(TMP, "backup-config.json"), JSON.stringify({ maxCount: 10, retainDays: 7, intervalHours: 720 }));
+    expect(db.getBackupConfig().intervalHours, "读侧不钳的话，旧配置落盘过的机器重启即风暴").toBe(596);
     try { fs.rmSync(path.join(TMP, "backup-config.json"), { force: true }); } catch { /* ignore */ }
-    try { fs.rmSync(path.join("server", "data", "backup-config.json"), { force: true }); } catch { /* ignore */ }
   });
 
   it("非数字输入 ⇒ 保持当前值不炸；读回的是「||」语义（非数字保持）", () => {

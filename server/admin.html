@@ -380,7 +380,7 @@ async function loadBackups() {
         </div>
         <div class="form-group" style="margin-bottom:0">
           <label>备份间隔（小时）</label>
-          <input type="number" id="backupIntervalHours" value="${config.intervalHours}" min="1" max="720" style="width:100px">
+          <input type="number" id="backupIntervalHours" value="${config.intervalHours}" min="1" max="596" title="上限 596 小时：再大 Node 定时器溢出成 1ms（备份风暴）" style="width:100px">
         </div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:12px">

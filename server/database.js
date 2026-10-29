@@ -767,11 +767,19 @@ const DEFAULT_BACKUP_CONFIG = {
   intervalHours: 24,
 };
 
+// 第八轮 P1#11：备份间隔上限 596h——720×3600×1000 > 2^31-1ms，Node 把这种定时器压成
+// 1ms（TimeoutOverflowWarning）＝每秒上千次全库备份打满磁盘/事件循环，且配置落盘重启仍犯。
+// 596×3600×1000 = 2,145,600,000 < 2,147,483,647。写侧与读侧都钳：读侧防的是旧版本
+// 已落盘的 720 配置，重启即风暴。
+const MAX_BACKUP_INTERVAL_HOURS = 596;
+
 export function getBackupConfig() {
   try {
     if (fs.existsSync(BACKUP_CONFIG_FILE)) {
       const raw = JSON.parse(fs.readFileSync(BACKUP_CONFIG_FILE, "utf-8"));
-      return { ...DEFAULT_BACKUP_CONFIG, ...raw };
+      const merged = { ...DEFAULT_BACKUP_CONFIG, ...raw };
+      merged.intervalHours = Math.max(1, Math.min(MAX_BACKUP_INTERVAL_HOURS, Number(merged.intervalHours) || DEFAULT_BACKUP_CONFIG.intervalHours));
+      return merged;
     }
   } catch { /* ignore */ }
   return { ...DEFAULT_BACKUP_CONFIG };
@@ -782,7 +790,7 @@ export function setBackupConfig(config) {
   const updated = {
     maxCount: Math.max(1, Math.min(50, parseInt(config.maxCount, 10) || current.maxCount)),
     retainDays: Math.max(1, Math.min(365, parseInt(config.retainDays, 10) || current.retainDays)),
-    intervalHours: Math.max(1, Math.min(720, parseInt(config.intervalHours, 10) || current.intervalHours)),
+    intervalHours: Math.max(1, Math.min(MAX_BACKUP_INTERVAL_HOURS, parseInt(config.intervalHours, 10) || current.intervalHours)),
   };
   fs.writeFileSync(BACKUP_CONFIG_FILE, JSON.stringify(updated, null, 2), "utf-8");
   return updated;
