@@ -52,7 +52,7 @@ export function mountAdminRoutes(app, hooks = {}) {
     if (!auth(req, res)) return;
     const rows = db.db.prepare(`
       SELECT u.username, u.created_at,
-        (SELECT COUNT(*) FROM user_novels un WHERE un.username = u.username) as novel_count,
+        (SELECT COUNT(*) FROM user_novels un WHERE un.username = u.username AND un.left_at IS NULL) as novel_count,
         (SELECT COUNT(*) FROM summaries s WHERE s.username = u.username) as summary_count,
         (SELECT COUNT(*) FROM notes n WHERE n.username = u.username) as note_count,
         (SELECT COUNT(*) FROM maps m WHERE m.username = u.username AND (m.deleted IS NULL OR m.deleted = 0)) as map_count,
@@ -98,7 +98,7 @@ export function mountAdminRoutes(app, hooks = {}) {
     if (!auth(req, res)) return;
     const novels = db.db.prepare(`
       SELECT n.*,
-        (SELECT COUNT(*) FROM user_novels un WHERE un.novel_id = n.id) as join_count
+        (SELECT COUNT(*) FROM user_novels un WHERE un.novel_id = n.id AND un.left_at IS NULL) as join_count
       FROM novels n
       ORDER BY n.updated_at DESC
     `).all();

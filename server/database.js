@@ -60,6 +60,9 @@ const SCHEMA_SQL = `
     username TEXT NOT NULL,
     novel_id TEXT NOT NULL,
     added_at INTEGER DEFAULT 0,
+    -- 账号级删除墓碑（第八轮 P1）：leave 不再删行而是落 left_at——
+    -- 没有它，另一台"本机还有副本"的设备见 joined=false 就自动 join，把删除撤销掉
+    left_at INTEGER,
     PRIMARY KEY (username, novel_id),
     FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE
   );
@@ -143,6 +146,9 @@ try { db.exec("ALTER TABLE summaries ADD COLUMN truncated INTEGER DEFAULT 0"); }
 
 // ── Migration: add updated_at to reading_progress ────
 try { db.exec("ALTER TABLE reading_progress ADD COLUMN updated_at INTEGER DEFAULT 0"); } catch {}
+
+// ── Migration: user_novels 账号级删除墓碑（第八轮 P1）────
+try { db.exec("ALTER TABLE user_novels ADD COLUMN left_at INTEGER"); } catch {}
 
 
 // ── Migration: add maps table ────────────────────────────
@@ -432,13 +438,33 @@ export function deleteNovel(novelId) {
 
 // ── User-novel association ──
 
-export function joinNovel(username, novelId) {
+/**
+ * 加入书架。第八轮 P1：`rejoin=false`（同步的自动恢复腿）撞上账号级删除墓碑（left_at）
+ * 时拒绝——那是"另一台本机还有副本就把 A 的删除撤销掉"的那扇门；只有显式导入/书库手动
+ * 加入那两条腿带 `rejoin=true` 才摘墓碑。返回 `{blocked}` 由路由翻成 410。
+ */
+export function joinNovel(username, novelId, rejoin = false) {
+  const existing = db.prepare("SELECT left_at FROM user_novels WHERE username = ? AND novel_id = ?").get(username, novelId);
+  if (existing && existing.left_at) {
+    if (!rejoin) return { blocked: true };
+    db.prepare("UPDATE user_novels SET left_at = NULL, added_at = ? WHERE username = ? AND novel_id = ?").run(Date.now(), username, novelId);
+    return { rejoined: true };
+  }
   db.prepare("INSERT OR IGNORE INTO user_novels (username, novel_id, added_at) VALUES (?, ?, ?)").run(username, novelId, Date.now());
+  return { ok: true };
 }
 
+/**
+ * 账号级退出。第八轮 P1：user_novels 行不再删，改落 `left_at` 墓碑——行没了的话，
+ * "这台本机还有副本"的设备看到的就是一个普通的 joined=false，自动 join 一发就把
+ * 整个账号的删除撤销掉（那六张表照旧硬删：内容不留，墓碑只记"这个人说过了"）。
+ */
 export function leaveNovel(username, novelId) {
   db.transaction(() => {
-    db.prepare("DELETE FROM user_novels WHERE username = ? AND novel_id = ?").run(username, novelId);
+    db.prepare(`
+      INSERT INTO user_novels (username, novel_id, added_at, left_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(username, novel_id) DO UPDATE SET left_at = excluded.left_at
+    `).run(username, novelId, Date.now(), Date.now());
     db.prepare("DELETE FROM summaries WHERE username = ? AND novel_id = ?").run(username, novelId);
     db.prepare("DELETE FROM notes WHERE username = ? AND novel_id = ?").run(username, novelId);
     db.prepare("DELETE FROM maps WHERE username = ? AND novel_id = ?").run(username, novelId);
@@ -448,14 +474,14 @@ export function leaveNovel(username, novelId) {
 }
 
 export function getUserNovelIds(username) {
-  return db.prepare("SELECT novel_id FROM user_novels WHERE username = ?").all(username).map(r => r.novel_id);
+  return db.prepare("SELECT novel_id FROM user_novels WHERE username = ? AND left_at IS NULL").all(username).map(r => r.novel_id);
 }
 
 export function listNovelsWithUserStatus(username) {
   const novels = db.prepare(`
     SELECT n.*, un.username IS NOT NULL as joined
     FROM novels n
-    LEFT JOIN user_novels un ON n.id = un.novel_id AND un.username = ?
+    LEFT JOIN user_novels un ON n.id = un.novel_id AND un.username = ? AND un.left_at IS NULL
     ORDER BY n.updated_at DESC
   `).all(username);
 
@@ -686,7 +712,7 @@ export function gatherSyncData(username, since = 0) {
   }
 
   // Novel IDs the user has joined (novel deleted from server → ID disappears via CASCADE)
-  const joinedNovelIds = db.prepare("SELECT novel_id FROM user_novels WHERE username = ?").all(username).map(r => r.novel_id);
+  const joinedNovelIds = db.prepare("SELECT novel_id FROM user_novels WHERE username = ? AND left_at IS NULL").all(username).map(r => r.novel_id);
 
   // Convert integer flags back to client-expected types
   for (const s of summaries) {

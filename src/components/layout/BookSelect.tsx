@@ -498,8 +498,10 @@ export function BookSelect() {
         }
       });
       addNovel({ ...novel, chapters, chapterCount: chapters.length });
+      // 第八轮 P1：书库手动加入是用户亲手的腿，带 rejoin:true 摘账号级删除墓碑
       apiFetch(`/api/novels/${novel.id}/join`, {
         method: "POST",
+        body: JSON.stringify({ rejoin: true }),
       }).catch((e) => console.warn("[BookSelect] join novel failed:", e));
       setSavedNovels((prev) => [{ ...novel, chapterCount: chapters.length }, ...prev]);
       setServerNovels((prev) => prev.map((n) => n.id === novel.id ? { ...n, joined: true } : n));

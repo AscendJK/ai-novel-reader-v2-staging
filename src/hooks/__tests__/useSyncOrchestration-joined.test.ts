@@ -115,6 +115,27 @@ describe("服务器说 joined=false 时", () => {
     expect(await db.novels.get("srv-2")).toBeTruthy();
     expect(await db.chapters.where("novelId").equals("srv-2").count()).toBe(1);
   });
+
+  // 第八轮 P1：账号级 leave 在服务端留墓碑，自动 join 被拒（410）。这台本机的副本不是
+  // 用户"弄回来的"（retired 没记），但账号已经说过了不要——必须照 retired 口径记上，
+  // 停掉这台的自动恢复；否则下一趟同步又是一发 join（服务端虽拒，客户端永远在重试）。
+  it("join 被账号级删除墓碑拒了（410）⇒ 本机记 retired、数据不动、不再重试", async () => {
+    const db = getUserDB();
+    await db.novels.put({ id: "srv-9", title: "别台删掉的书", fileName: "i.txt", fileFormat: "txt", totalChars: 10, createdAt: 1 } as never);
+    await db.chapters.bulkPut([CHAPTER("srv-9-ch0", 0, { novelId: "srv-9" })] as never);
+    serve([{ id: "srv-9", title: "别台删掉的书", fileName: "i.txt", fileFormat: "txt", totalChars: 10, chapterCount: 1, createdAt: 1, joined: false }]);
+    apiFetch.mockImplementation(async (url: string) => (
+      /\/join$/.test(url)
+        ? { ok: false, status: 410, json: async () => ({ error: "left_tombstone" }) }
+        : { ok: true, status: 200, json: async () => [{ id: "srv-9", joined: false }] }
+    ));
+
+    await run();
+
+    expect(isRetired("srv-9"), "410＝账号级删除的墓碑，本机必须跟着放弃自动恢复").toBe(true);
+    expect(await db.novels.get("srv-9"), "墓碑只停 join，不许动本地数据").toBeTruthy();
+    expect(await db.chapters.where("novelId").equals("srv-9").count()).toBe(1);
+  });
 });
 
 /**

@@ -209,9 +209,9 @@ export function useFileParser() {
             if (data.hashDropped) {
               showToast(`《${novel.title}》已上传到后端，但内容指纹没被收下——它在云端那一格会挂不上`, "warn");
             }
-            // Auto-join
+            // Auto-join。第八轮 P1：这是用户亲手导入的腿，带 rejoin:true 摘账号级删除墓碑
             try {
-              const jr = await apiFetch(`/api/novels/${nid}/join`, { method: "POST" });
+              const jr = await apiFetch(`/api/novels/${nid}/join`, { method: "POST", body: JSON.stringify({ rejoin: true }) });
               if (!jr?.ok) console.error(`[upload] ${novel.title} join failed: HTTP ${jr?.status}`);
             } catch (e) {
               console.error(`[upload] ${novel.title} join error:`, e);

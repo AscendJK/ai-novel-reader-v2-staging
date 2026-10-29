@@ -139,13 +139,19 @@ router.patch("/:id/hash", (req, res) => {
 });
 
 // POST /api/novels/:id/join — user adds novel to their bookshelf
+// 第八轮 P1：账号级 leave 留了墓碑（user_novels.left_at）。同步的自动恢复腿（不带
+// rejoin）撞上墓碑回 410——那是"另一台本机还有副本就把 A 的删除撤销掉"的那扇门；
+// 只有导入/书库手动加入这两条**用户亲手**的腿带 `rejoin:true` 才摘墓碑。
 router.post("/:id/join", (req, res) => {
   if (!authNovel(req, res)) return;
   try {
     const novel = db.getNovel(req.params.id);
     if (!novel) return res.status(404).json({ error: "小说未找到" });
-    db.joinNovel(req._username, req.params.id);
-    console.log(`[novel] ${req._username} joined: "${novel.title}" (${req.params.id.slice(0, 8)})`);
+    const result = db.joinNovel(req._username, req.params.id, req.body?.rejoin === true);
+    if (result.blocked) {
+      return res.status(410).json({ error: "left_tombstone", detail: "这本已在这个账号上退掉；重新导入或从书库手动加入才会回来" });
+    }
+    console.log(`[novel] ${req._username} joined${result.rejoined ? "(rejoin)" : ""}: "${novel.title}" (${req.params.id.slice(0, 8)})`);
     res.json({ ok: true });
   } catch (e) {
     console.error("[novel] join failed:", e);

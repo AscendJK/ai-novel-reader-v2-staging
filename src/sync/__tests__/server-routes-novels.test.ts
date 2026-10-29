@@ -151,4 +151,23 @@ describe("上传、补指纹、加入与退出", () => {
     expect((await api("/api/novels/n1/leave", { method: "POST" })).json).toEqual({ ok: true });
     expect(db.listNovelsWithUserStatus("alice").find((n: { id: string }) => n.id === "n1")).toMatchObject({ joined: false });
   });
+
+  // 第八轮 P1：账号级删除（leave）必须留墓碑——否则设备 B 本机还有副本且未 retired 时，
+  // 见 joined=false 即自动 join，H9 再把四表推回，A 那次「对整个账号生效」的删除被撤销。
+  it("leave 留墓碑：另一台的自动 join 被拒（410），显式 rejoin 才回来", async () => {
+    seedNovel("n1");
+    await api("/api/novels/n1/join", { method: "POST" });
+    await api("/api/novels/n1/leave", { method: "POST" });
+
+    const blocked = await api("/api/novels/n1/join", { method: "POST" });
+    expect(blocked.status, "账号级删除不许被本机还有副本的另一台自动 join 撤销").toBe(410);
+    expect(db.listNovelsWithUserStatus("alice").find((n: { id: string }) => n.id === "n1")).toMatchObject({ joined: false });
+
+    // 显式 rejoin（导入/书库手动加入那两条腿才带）摘掉墓碑
+    const rejoined = await api("/api/novels/n1/join", { method: "POST", body: { rejoin: true } });
+    expect(rejoined.status).toBe(200);
+    expect(db.listNovelsWithUserStatus("alice").find((n: { id: string }) => n.id === "n1")).toMatchObject({ joined: true });
+    // 摘掉墓碑之后恢复普通 join 幂等
+    expect((await api("/api/novels/n1/join", { method: "POST" })).json).toEqual({ ok: true });
+  });
 });

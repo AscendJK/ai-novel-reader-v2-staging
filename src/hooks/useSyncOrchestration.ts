@@ -314,6 +314,10 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
           try {
             const joinResp = await apiFetch(`/api/novels/${sn.id}/join`, { method: "POST" });
             if (joinResp.ok) continue; // 恢复成功，保留本地副本
+            // 第八轮 P1：410＝账号级删除的墓碑（server/routes/novels.js join）。这台的副本
+            // 不是用户"弄回来的"（retired 没记），但账号已经说过了不要——照 retired 口径
+            // 记上停掉这台的自动恢复；显式导入/书库手动加入（带 rejoin:true）才会回来。
+            if (joinResp.status === 410) { markRetired(sn.id); continue; }
             // join 失败（如服务器 404/500）：保留本地副本，不删除，下次再试
           } catch {
             // 服务器不可达：保留本地副本，不删除，下次再试
