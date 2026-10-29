@@ -64,4 +64,16 @@ describe("代理私网判定：域名不得靠字符串前缀冒充内网", () =
     expect(isPrivateHost("::ffff:127.0.0.1")).toBe(true);
     expect(isPrivateHost("::ffff:8.8.8.8")).toBe(false);
   });
+
+  // 第八轮 P1#10：`new URL("https://[::ffff:127.0.0.1]").hostname` 实测归一成
+  // `[::ffff:7f00:1]`——十六进制映射形。路由只认点分正则，这一形两处判定（明文闸、
+  // DNS 重绑定复核）全部落空：明文闸把回环当公网拒掉，复核把公网域名解析到私网的
+  // 判定也用同一个错函数。
+  it("十六进制映射形（URL 归一产物）同样要还原：7f00:1＝127.0.0.1 私网、808:808＝8.8.8.8 公网", () => {
+    expect(isPrivateHost("::ffff:7f00:1")).toBe(true);
+    expect(isPrivateHost("[::ffff:7f00:1]")).toBe(true);
+    expect(isPrivateHost("::FFFF:7F00:1")).toBe(true);
+    expect(isPrivateHost("::ffff:7f00:0001")).toBe(true);
+    expect(isPrivateHost("::ffff:808:808")).toBe(false);
+  });
 });

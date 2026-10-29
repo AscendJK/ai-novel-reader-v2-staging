@@ -42,11 +42,28 @@ function isIPv4Private(ip) {
  * （round 3 R-74：旧实现直接对任意主机名做字符串前缀匹配）。
  * 域名一律返回 false：能不能明文由下面的解析结果复核决定。
  */
+/**
+ * ::ffff: 映射形归一（第八轮 P1#10）：`new URL("https://[::ffff:127.0.0.1]").hostname`
+ * 实测归一成 `[::ffff:7f00:1]`——十六进制映射形。旧实现只认点分正则，这一形让两处
+ * 判定（明文闸、DNS 重绑定复核）全部落空。点分形原样返回，两个 hex 组还原成 IPv4，
+ * 组数不对的畸形形状原样返回（交给后面 net.isIP 走 IPv6 分支）。
+ */
+function normalizeMappedHost(hostname) {
+  const raw = String(hostname ?? "");
+  const m = raw.match(/^::ffff:([0-9a-f:.]+)$/i);
+  if (!m) return raw;
+  const v = m[1];
+  if (v.includes(".")) return v;
+  const groups = v.split(":").filter(Boolean).map((g) => parseInt(g, 16));
+  if (groups.length !== 2 || groups.some((n) => Number.isNaN(n))) return raw;
+  const [hi, lo] = groups;
+  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+}
+
 export function isPrivateHost(rawHostname) {
   const hostname = String(rawHostname ?? "").toLowerCase().replace(/^\[|\]$/g, "");
-  // IPv4-mapped IPv6（::ffff:x.x.x.x）先还原，避免被宽泛的前缀匹配绕过
-  const ipv4Mapped = hostname.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  const host = ipv4Mapped ? ipv4Mapped[1] : hostname;
+  // IPv4-mapped IPv6 先还原，避免被宽泛的前缀匹配绕过（点分与十六进制两种形都要认）
+  const host = normalizeMappedHost(hostname);
 
   if (host === "localhost" || host === "::" || host === "::1") return true;
   const kind = net.isIP(host);
@@ -108,11 +125,10 @@ router.post("/chat", rateLimit(60), async (req, res) => {
     }
 
     const urlObj = new URL(url);
-    // 去除 IPv6 方括号，统一处理
-    let hostname = urlObj.hostname.replace(/^\[|\]$/g, "");
-    // 将 IPv4-mapped IPv6（::ffff:x.x.x.x）还原为纯 IPv4，避免被宽泛的前缀匹配绕过
-    const ipv4Mapped = hostname.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (ipv4Mapped) hostname = ipv4Mapped[1];
+    // 去除 IPv6 方括号，统一处理。映射形（点分与十六进制）一并还原成 IPv4——
+    // 第八轮 P1#10：new URL 会把 [::ffff:127.0.0.1] 归一成 [::ffff:7f00:1]，
+    // 只认点分正则的话这一形两处判定全落空。
+    const hostname = normalizeMappedHost(urlObj.hostname.replace(/^\[|\]$/g, ""));
 
     const isPrivateIP = isPrivateHost(hostname);
     // HTTP only allowed for LAN/private IPs; external must use HTTPS
