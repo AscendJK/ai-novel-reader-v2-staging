@@ -940,7 +940,9 @@ async function restoreBackupInner(filename) {
     console.log("[backup] shutting down for restore...");
     process.exit(0);
   }, 500);
-  return { ok: true, message: "备份已恢复，服务器即将重启..." };
+  // 第八轮 P1#12：四个启动脚本都是单发 node、没有守护循环——「即将重启」是假话，
+  // 用户照着等永远等不到。如实说：进程退出，要人来拉起。
+  return { ok: true, message: "备份已恢复，服务器进程即将退出；请手动重启服务（start.bat / start.sh）后再刷新页面。" };
 }
 
 export function deleteBackup(filename) {

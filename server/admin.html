@@ -429,15 +429,17 @@ async function createBackup() {
 }
 
 async function restoreBackup(filename) {
-  if (!confirm(`确认恢复备份 "${filename}"？\n\n当前数据库会被替换（系统会先自动备份）。\n服务器将自动重启，页面会断开连接。`)) return;
+  // 第八轮 P1#12：恢复成功＝进程 exit(0)，而四个启动脚本都是单发 node（没有守护循环）——
+  // 「自动重启」是假话，用户照着等永远等不到。如实说：要你手动重启。
+  if (!confirm(`确认恢复备份 "${filename}"？\n\n当前数据库会被替换（系统会先自动备份）。\n恢复完成后服务器进程会退出，需要你手动重启服务。`)) return;
   try {
     const r = await fetch(API + "/backups/" + encodeURIComponent(filename) + "/restore", {
       method: "POST", headers: authH(),
     });
     const data = await r.json();
     if (r.ok) {
-      toast("备份已恢复，服务器正在重启...", true);
-      setTimeout(() => { document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;font-size:16px">服务器正在重启，请稍后刷新页面...</div>'; }, 1500);
+      toast("备份已恢复，服务器进程即将退出——请手动重启服务", true);
+      setTimeout(() => { document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;font-size:16px">恢复完成，服务器已退出。<br>请手动重启服务（start.bat / start.sh）后刷新本页。</div>'; }, 1500);
     }
     else { toast(data.error || "恢复失败", false); }
   } catch(e) { toast("恢复失败", false); }

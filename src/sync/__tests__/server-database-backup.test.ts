@@ -44,6 +44,21 @@ describe("backupConfig", () => {
     expect(kept.intervalHours).toBe(596);
   });
 
+  // 第八轮 P1#12：恢复成功＝进程 exit(0)，四个启动脚本都是单发 node 没有守护循环——
+  // 「即将重启/自动重启」是假话，用户照着等永远等不到。文案锚防止改回去。
+  describe("恢复文案说「手动重启」", () => {
+    it("database.js 的恢复回执不再承诺「即将重启」", () => {
+      const src = fs.readFileSync(path.resolve(process.cwd(), "server/database.js"), "utf8");
+      expect(src).not.toMatch(/服务器即将重启/);
+      expect(src).toMatch(/手动重启/);
+    });
+    it("admin.html 不再把退出说成自动/正在重启", () => {
+      const html = fs.readFileSync(path.resolve(process.cwd(), "server/admin.html"), "utf8");
+      expect(html).not.toMatch(/服务器将自动重启|服务器正在重启/);
+      expect(html).toMatch(/手动重启/);
+    });
+  });
+
   it("第八轮 P1#11：库里已落盘的 720 配置，读回也要钳到 596（重启仍风暴的口子）", () => {
     fs.writeFileSync(path.join(TMP, "backup-config.json"), JSON.stringify({ maxCount: 10, retainDays: 7, intervalHours: 720 }));
     expect(db.getBackupConfig().intervalHours, "读侧不钳的话，旧配置落盘过的机器重启即风暴").toBe(596);
