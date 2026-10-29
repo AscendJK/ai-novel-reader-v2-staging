@@ -595,6 +595,9 @@ describe("cancelForUser 的 role 过滤（第八轮 P2）", () => {
     const warmP = s.worker.generate("预热段", 45, 1, "alice", warmRef, "warm");
     const playP = s.worker.generate("朗读段", 45, 1, "alice", playRef);
 
+    // reject 发生时 handler 必须已挂（晚挂＝unhandled rejection，vitest 计 Errors）
+    const playSettled: { err: unknown } = { err: null };
+    playP.then(() => {}, (e) => { playSettled.err = e; });
     const cancelled = s.worker.cancelForUser("alice", "play");
     expect(cancelled, "play 腿要被清掉").toBe(1);
 
@@ -602,7 +605,8 @@ describe("cancelForUser 的 role 过滤（第八轮 P2）", () => {
     warmP.then(() => { warmSettled = true; }, () => { warmSettled = true; });
     await new Promise((r) => setTimeout(r, 20));
     expect(warmSettled, "预热请求被 role=play 连坐＝翻章白杀预热").toBe(false);
-    await expect(playP).rejects.toThrow(/已取消/);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(playSettled.err, "play 腿要真被 reject").toMatchObject({ message: expect.stringMatching(/已取消/) });
 
     // 清场：warm 那条也得 settle，别把挂起的 promise 留给下一个用例
     s.worker.cancelForUser("alice", "all");

@@ -387,7 +387,7 @@ export class ZipVoiceTTSEngine {
    * @param _speed 语速
    */
   protected async generate(_text: string, _voice: string, _speed: number, _priority?: boolean, _role?: "play" | "warm"): Promise<{ samples: Float32Array; sampleRate: number }> {
-    void _text; void _voice; void _speed; void _priority;
+    void _text; void _voice; void _speed; void _priority; void _role;
     throw new Error("generate() 未实现");
   }
 
@@ -823,6 +823,7 @@ export class ZipVoiceTTSEngine {
  */
 class BrowserKokoroEngine extends ZipVoiceTTSEngine {
   protected async generate(text: string, voice: string, speed: number, priority?: boolean, _role?: "play" | "warm"): Promise<{ samples: Float32Array; sampleRate: number }> {
+    void _role;
     let audio: Float32Array | null = null;
     await generateAudio(text, { voice, speed, priority }, async (audioData) => { audio = audioData; });
     if (audio === null) throw new Error("浏览器推理未生成音频");

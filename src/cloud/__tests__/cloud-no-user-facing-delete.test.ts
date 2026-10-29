@@ -28,7 +28,11 @@ function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const p = path.join(dir, name);
     if (statSync(p).isDirectory()) {
-      if (name === "__tests__" || name === "node_modules") continue;
+      // 第八轮 P2：生成目录一并跳过——coverage/（v8 报告几千个文件）在插桩跑里把
+      // 全仓 walk 拖过 5s 测试超时；.git 的 objects 子树同理
+      if (name === "__tests__" || name === "node_modules" || name === "coverage" ||
+          name === "test-results" || name === "playwright-report" || name === "dist" ||
+          name === "release" || name === ".git") continue;
       walk(p, out);
     } else if (/\.tsx?$/.test(name)) {
       out.push(p);
