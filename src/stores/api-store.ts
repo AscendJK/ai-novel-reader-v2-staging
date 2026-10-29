@@ -20,20 +20,22 @@ function userKeys() {
   return { providers: `api-providers:${user}`, active: `api-active-provider:${user}` };
 }
 
-async function persist(providers: ProviderConfig[], activeId: string | null) {
+async function persist(providers: ProviderConfig[], activeId: string | null, removedIds: string[] = []) {
   const k = userKeys();
   // 第七轮 P2：整包写前与库内现值**按 id 并集**。双标签各持一份内存快照且没有任何跨
   // 标签刷新路径（无 storage 事件、data-changed 不含设置）——先开的那页一次整包 put 会
   // 把另一页刚加的 provider（含 key）静默抹掉，而 IndexedDB 是唯一副本，抹了没有第二
   // 来源。并集方向：内存条目按内存算（本页刚编辑的赢），库里多出来的条目保留（那是别的
-  // 标签页刚加的）；代价是"删除"依旧不跨标签传播——旧形状里删除本来也传不过去，最坏
-  // 从"静默抹掉别人的配置"变成"被删条目在陈旧页写回时复活"，可见、可再删一次。
+  // 标签页刚加的）。
+  // 第八轮 P1：`removedIds` 是本页**这次写**里明确删掉的 id——并集必须排除它们，否则
+  // "本页刚删的"与"别的标签页刚加的"在库里长得一模一样，刚删的（含 key）会被原样写回：
+  // 当次界面消失、重载后复活。删除语义只有显式登记才守得住。
   let merged = providers;
   try {
     const stored = (await db.settings.get(k.providers))?.value as ProviderConfig[] | undefined;
     if (Array.isArray(stored)) {
       const known = new Set(providers.map((p) => p.id));
-      const others = stored.filter((p) => !known.has(p.id));
+      const others = stored.filter((p) => !known.has(p.id) && !removedIds.includes(p.id));
       if (others.length > 0) merged = [...providers, ...others];
     }
   } catch { /* 读不出现值就按内存整包写（与旧形状一致） */ }
@@ -105,7 +107,8 @@ export const useAPIStore = create<APIState>((set, get) => ({
     set((s) => {
       const providers = s.providers.filter((p) => p.id !== id);
       const activeId = s.activeProviderId === id ? (providers[0]?.id || null) : s.activeProviderId;
-      persist(providers, activeId);
+      // 第八轮 P1：这次写里明确删了 id，并集必须排除它（不传＝刚删的会被库里旧值并回）
+      persist(providers, activeId, [id]);
       return { providers, activeProviderId: activeId };
     }),
 

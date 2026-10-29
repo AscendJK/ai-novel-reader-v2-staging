@@ -115,3 +115,21 @@ describe("第七轮 P2：整包写与库内现值按 id 并集（双标签互抹
     expect(stored.map((p) => p.id).sort(), "另一页刚加的配置不许被整包写抹掉").toEqual(["added-elsewhere", "mine-old"]);
   });
 });
+
+// 第八轮 P1：并集把「别的标签页刚加的」与「本页刚删的」混为一谈——removeProvider 传
+// 过滤后列表，persist 又把库里同 id 条目并回，整包写把刚删的（含 key）原样写回；
+// 当次界面消失、重载后复活，与"钥匙落下取不回"的删除语义相反。
+describe("第八轮 P1：删除不许被整包写复活", () => {
+  it("removeProvider 之后库与重读都不许再见到刚删的那条", async () => {
+    localStorage.setItem("sync-username", A);
+    await sharedDB.settings.put({ key: `api-providers:${A}`, value: [provider("p-a"), provider("p-b")] });
+    useAPIStore.setState({ providers: [provider("p-a"), provider("p-b")], activeProviderId: "p-a", loaded: true });
+    useAPIStore.getState().removeProvider("p-b");
+    await new Promise((r) => setTimeout(r, 200));
+    const stored = (await sharedDB.settings.get(`api-providers:${A}`))?.value as { id: string }[];
+    expect(stored.map((p) => p.id), "刚删的条目不许在整包写里复活").toEqual(["p-a"]);
+    useAPIStore.setState({ providers: [], activeProviderId: null, loaded: false });
+    await useAPIStore.getState().loadFromDB();
+    expect(useAPIStore.getState().providers.map((p) => p.id), "重读后也不许复活").toEqual(["p-a"]);
+  });
+});
