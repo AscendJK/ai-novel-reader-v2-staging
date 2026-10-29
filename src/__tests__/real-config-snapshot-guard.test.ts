@@ -24,8 +24,8 @@ describe("真机档 error-context 快照闸（P1#10）", () => {
 
 /**
  * 第八轮 P1（制作人拍板 2026-10-29）：有 key 的档**默认不落产物**。
- * 失败 trace 原样记请求头——厂商 key/Supabase key 会进 test-results；旧形状只有
- * `ANR_REAL_ARTIFACTS=off` 才关（默认 on），cloud 档则压根没有开关。
+ * 失败 trace 原样记请求头——厂商 key/云库 key 会进 test-results；旧形状只有
+ * `ANR_REAL_ARTIFACTS=off` 才关（默认 on），云端档则压根没有开关。
  * 现在默认 off，`ANR_REAL_ARTIFACTS=on` 显式打开（排障时自己担）。
  * 与上面那条同款静态锚：防"本机从不跑真机档、config 被改回去也没人知道"。
  */
