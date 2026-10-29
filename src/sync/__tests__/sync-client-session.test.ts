@@ -182,3 +182,61 @@ describe("E9｜同步那一发拿到 401 ⇒ 自动重注册、拿新 token 补�
     client.stop();
   });
 });
+
+/**
+ * 第八轮 P1：管理端删号后，在线设备的**自愈注册**不得把账号重建回来。
+ * 旧形状 join 404 立即 create——删号撤会话后心跳 401 → reRegister → 404 → create，
+ * users 行重建、H9 再把本机四表全量推回，删号被完整撤销。
+ * 拍板（制作人 2026-10-29）：自愈只 join；join 404＝账号不存在（被删），
+ * 就地清会话登出。create 只属于登录页的显式「创建新用户」。
+ */
+describe("第八轮 P1｜自愈注册 join 404（账号已被删）⇒ 登出，绝不 create", () => {
+  it("join 404 ⇒ 只发一发 join、不发 create、清本机会话并通知登出", async () => {
+    localStorage.setItem("sync-username", "deleted-user");
+    localStorage.setItem("sync-clientId", "device-1");
+    localStorage.setItem("sync-token", "stale-token");
+    const registerBodies: Array<{ mode?: string }> = [];
+    mockFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (String(path).includes("/api/sync/register")) {
+        registerBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        return { ok: false, status: 404, json: async () => ({}), text: async () => "" } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => "" } as unknown as Response;
+    });
+    const onKicked = vi.fn();
+    const client = new SyncClient();
+    client.start({
+      gatherChanges: async () => ({ data: {}, hasMore: false, maxUpdatedAt: 0 }),
+      applyData: async () => {},
+      isAiRunning: () => false,
+      onKicked,
+    });
+
+    expect(await client.refreshSession()).toBe(false);
+
+    expect(registerBodies.map((b) => b.mode), "join 404 后不许再发 create 重建账号").toEqual(["join"]);
+    expect(onKicked, "账号已被删＝这台的会话已死，必须登出").toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem("sync-username"), "本机会话必须清掉").toBeNull();
+    client.stop();
+  });
+
+  it("对照臂：join 500（服务器只是不可达）⇒ 不登出，本机会话保留等下次心跳", async () => {
+    localStorage.setItem("sync-username", "alive-user");
+    localStorage.setItem("sync-clientId", "device-1");
+    mockFetch.mockResolvedValue({ ok: false, status: 500, json: async () => ({}), text: async () => "" } as unknown as Response);
+    const onKicked = vi.fn();
+    const client = new SyncClient();
+    client.start({
+      gatherChanges: async () => ({ data: {}, hasMore: false, maxUpdatedAt: 0 }),
+      applyData: async () => {},
+      isAiRunning: () => false,
+      onKicked,
+    });
+
+    expect(await client.refreshSession()).toBe(false);
+
+    expect(onKicked, "服务器不可达不是账号被删，不许顺势登出").not.toHaveBeenCalled();
+    expect(localStorage.getItem("sync-username")).toBe("alive-user");
+    client.stop();
+  });
+});

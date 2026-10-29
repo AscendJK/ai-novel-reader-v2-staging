@@ -627,18 +627,17 @@ export class SyncClient {
     if (!this.username) return false;
     this.reRegistering = true;
     try {
-      // Try "join" first (user exists on server)
-      let resp = await apiFetch("/api/sync/register", {
+      // 自愈只 join（第八轮 P1 拍板）：join 404＝账号在服务器上不存在（管理端删号、库被清）。
+      // 旧形状这里紧接着 create 把账号重建回来，随后 H9 再把本机四表全量推回——删号被完整撤销。
+      // create 只属于登录页的显式「创建新用户」；404 就地清会话登出。
+      const resp = await apiFetch("/api/sync/register", {
         method: "POST",
         body: JSON.stringify({ username: this.username, mode: "join", clientId: this.clientId }),
       });
-      // If 404, user doesn't exist on server — try "create"
       if (resp.status === 404) {
-        console.log("[sync] user not found on server, creating...");
-        resp = await apiFetch("/api/sync/register", {
-          method: "POST",
-          body: JSON.stringify({ username: this.username, mode: "create", clientId: this.clientId }),
-        });
+        console.warn("[sync] join 404：账号在服务器上不存在（可能已被删除）——清会话登出，不重建");
+        this.handleKicked();
+        return false;
       }
       if (resp.ok) {
         const result = await resp.json();
