@@ -546,7 +546,11 @@ export function upsertSummary(s) {
     INSERT INTO summaries (id, novel_id, chapter_id, chapter_title, username, content, tokens_used, created_at, type, updated_at, deleted, used_fallback, truncated)
     VALUES (@id, @novelId, @chapterId, @chapterTitle, @username, @content, @tokensUsed, @createdAt, @type, @updatedAt, @deleted, @usedFallback, @truncated)
     -- summaries.id 是客户端生成的 UUID，跨用户不会相撞，故单列主键即可
+    -- 第八轮 P1#5：novel_id/chapter_id/chapter_title 必须随更新回写——认亲（同字节书改挂
+    -- serverId）后的编辑不带这三列回写的话，行永远挂在旧 id（可能已删）名下，别的设备按
+    -- 新书拉永远拉不到：行在库但不可见。LWW 的 WHERE 仍守着旧时间戳不许盖回。
     ON CONFLICT(id) DO UPDATE SET
+      novel_id = @novelId, chapter_id = @chapterId, chapter_title = @chapterTitle,
       content = @content, tokens_used = @tokensUsed, type = @type, updated_at = @updatedAt, deleted = @deleted, used_fallback = @usedFallback, truncated = @truncated
     WHERE username = @username AND @updatedAt >= updated_at
   `).run({ ...s, updatedAt: s.updatedAt || Date.now(), deleted: s.deleted || 0, usedFallback: s.usedFallback ? 1 : 0, truncated: s.truncated ? 1 : 0 });
@@ -562,7 +566,9 @@ export function upsertNote(n) {
   db.prepare(`
     INSERT INTO notes (id, novel_id, chapter_id, chapter_title, username, content, source, source_label, created_at, updated_at, deleted)
     VALUES (@id, @novelId, @chapterId, @chapterTitle, @username, @content, @source, @sourceLabel, @createdAt, @updatedAt, @deleted)
+    -- 第八轮 P1#5：同 upsertSummary——认亲后的编辑必须把 novel_id/chapter_id/chapter_title 回写
     ON CONFLICT(id) DO UPDATE SET
+      novel_id = @novelId, chapter_id = @chapterId, chapter_title = @chapterTitle,
       content = @content, source = @source, source_label = @sourceLabel, updated_at = @updatedAt, deleted = @deleted
     WHERE username = @username AND @updatedAt >= updated_at
   `).run({ ...n, updatedAt: n.updatedAt || Date.now(), deleted: n.deleted || 0 });

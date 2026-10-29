@@ -145,6 +145,52 @@ describe("push、disconnect、版本与 barrel", () => {
     expect((ok.json as { data: unknown }).data).toBeTruthy();
   });
 
+  // 第八轮 P1#5：认亲（同字节书被另一台以不同 id 上传，本机改挂 serverId）后，同一条
+  // 摘要/笔记带着新 novelId 推上来——服务端 ON CONFLICT(id) 不回写 novel_id 的话，
+  // 行永远挂在旧 id（可能已删）名下，别的设备按新书拉永远拉不到，行在库但不可见。
+  it("认亲后同一条摘要改挂新书 ⇒ 服务端行的 novel_id 跟着回写", async () => {
+    const name = `rekey-${Date.now()}`;
+    db.insertNovel({ id: "rekey-a", title: "旧上传", author: "", fileName: "a.txt", fileFormat: "txt", totalChars: 10, chapterCount: 1, createdAt: 1, updatedAt: 1 });
+    db.insertNovel({ id: "rekey-b", title: "新认亲", author: "", fileName: "a.txt", fileFormat: "txt", totalChars: 10, chapterCount: 1, createdAt: 1, updatedAt: 2 });
+    const reg = await api("/api/sync/register", { method: "POST", body: { username: name, mode: "create", clientId: "d1" } });
+    const t = (reg.json as { token: string }).token;
+    const base = { id: "s-rekey-1", chapterId: "ch-1", chapterTitle: "第一章", content: "正文", tokensUsed: 1, createdAt: 1, type: "chapter", deleted: 0 };
+    const push = (novelId: string, updatedAt: number) => api("/api/sync/push", {
+      method: "POST",
+      body: { username: name, clientId: "d1", token: t, lastSyncTime: 0, changes: { summaries: [{ ...base, novelId, updatedAt }] } },
+    });
+
+    await push("rekey-a", 100);
+    expect(db.db.prepare("SELECT novel_id FROM summaries WHERE id='s-rekey-1'").get().novel_id).toBe("rekey-a");
+
+    await push("rekey-b", 200);
+    const row = db.db.prepare("SELECT novel_id, updated_at FROM summaries WHERE id='s-rekey-1'").get();
+    expect(row.novel_id, "认亲后的编辑必须把服务端行搬到新书上").toBe("rekey-b");
+    expect(row.updated_at).toBe(200);
+  });
+
+  it("对照臂：认亲后的笔记同样回写 novel_id；旧时间戳不许盖回", async () => {
+    const name = `rekey-note-${Date.now()}`;
+    db.insertNovel({ id: "rekey-na", title: "旧上传", author: "", fileName: "a.txt", fileFormat: "txt", totalChars: 10, chapterCount: 1, createdAt: 1, updatedAt: 1 });
+    db.insertNovel({ id: "rekey-nb", title: "新认亲", author: "", fileName: "a.txt", fileFormat: "txt", totalChars: 10, chapterCount: 1, createdAt: 1, updatedAt: 2 });
+    const reg = await api("/api/sync/register", { method: "POST", body: { username: name, mode: "create", clientId: "d1" } });
+    const t = (reg.json as { token: string }).token;
+    const base = { id: "n-rekey-1", chapterId: "ch-1", chapterTitle: "第一章", content: "笔记", source: "manual", sourceLabel: "手动", createdAt: 1, deleted: 0 };
+    const push = (novelId: string, updatedAt: number) => api("/api/sync/push", {
+      method: "POST",
+      body: { username: name, clientId: "d1", token: t, lastSyncTime: 0, changes: { notes: [{ ...base, novelId, updatedAt }] } },
+    });
+
+    await push("rekey-na", 100);
+    await push("rekey-nb", 200);
+    const row = db.db.prepare("SELECT novel_id, updated_at FROM notes WHERE id='n-rekey-1'").get();
+    expect(row.novel_id).toBe("rekey-nb");
+    expect(row.updated_at).toBe(200);
+    // LWW：更旧的编辑不许把行搬回去
+    await push("rekey-na", 50);
+    expect(db.db.prepare("SELECT novel_id FROM notes WHERE id='n-rekey-1'").get().novel_id, "旧时间戳不许盖回").toBe("rekey-nb");
+  });
+
   it("disconnect：缺字段 400／坏 token 401／成功 200；status 200", async () => {
     const name = `dc-${Date.now()}`;
     const t = handler.createSession(name);
