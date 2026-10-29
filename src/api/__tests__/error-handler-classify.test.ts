@@ -370,3 +370,30 @@ describe("classifyVendorRefusal：认证/额度/限流三种，重发不会变�
     expect(classifyVendorRefusal(new Error("API 请求频率过高 (429)：Too Many Requests"))).toBeNull();
   });
 });
+
+/**
+ * 第八轮 P1#7：代理腿的信封——后端把厂商原文放进 `details`，`error` 只剩
+ * 「API 返回错误: 400 Bad Request」。旧形状不解包：厂商原话不上屏，且超限/输出
+ * 两支自愈判据（认 length/token 字样）整条失效——只能走代理的厂商（被 CORS 挡死的
+ * 那些无直连腿）遇长书 400 恒判 unknown，上下文自愈永远不触发。
+ */
+describe("第八轮 P1#7：代理信封（details）里的厂商原文要解包", () => {
+  it("400 + details 厂商原文 ⇒ 认出 context_length（自愈腿接得上）", async () => {
+    const vendor = JSON.stringify(withMessage("This model's maximum context length is 8192 tokens. However, you requested 9000 tokens."));
+    const e = await classify(400, { error: "API 返回错误: 400 Bad Request", details: vendor });
+    expect(e.apiCode, "解不出 details，只能走代理的厂商超限恒判 unknown＝自愈死").toBe("context_length");
+    expect(e.message).toContain("上下文");
+  });
+
+  it("details 是输出侧字样 ⇒ 判 output_limit 并把厂商原话带进文案", async () => {
+    const vendor = JSON.stringify(withMessage("max_tokens is too large: 8192. This model supports at most 4096 completion tokens."));
+    const e = await classify(400, { error: "API 返回错误: 400 Bad Request", details: vendor });
+    expect(e.apiCode).toBe("output_limit");
+    expect(e.message).toContain("max_tokens is too large");
+  });
+
+  it("对照臂：直连腿的裸厂商 400 照旧工作（解包不许破坏既有分类）", async () => {
+    const e = await classify(400, withMessage("This model's maximum context length is 8192 tokens."));
+    expect(e.apiCode).toBe("context_length");
+  });
+});

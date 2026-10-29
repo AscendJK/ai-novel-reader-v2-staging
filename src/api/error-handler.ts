@@ -149,9 +149,23 @@ function classifyError(status: number, body: string): { code: APIErrorCode; mess
   let parsed: Record<string, unknown> = {};
   try { parsed = JSON.parse(body); } catch { /* ignore */ }
 
-  const apiMessage = typeof parsed?.error === "string" ? parsed.error as string
+  let apiMessage = typeof parsed?.error === "string" ? parsed.error as string
     : typeof (parsed?.error as Record<string,unknown>)?.message === "string" ? (parsed?.error as Record<string,unknown>).message as string
     : "";
+
+  // 第八轮 P1#7：代理腿的信封——后端把厂商原文放进 `details`，`error` 只剩
+  // 「API 返回错误: 400 Bad Request」。不解包的话厂商原话不上屏，且超限/输出上限
+  // 两支自愈判据（认 length/token 字样）整条失效：只能走代理的厂商（CORS 挡死没有
+  // 直连腿的那些）遇长书 400 恒判 unknown，context_length/output_limit 自愈永不触发。
+  if (typeof parsed?.details === "string" && /^API 返回错误/.test(apiMessage)) {
+    try {
+      const vendor = JSON.parse(parsed.details) as Record<string, unknown>;
+      const vendorMessage = typeof vendor?.error === "string" ? vendor.error as string
+        : typeof (vendor?.error as Record<string, unknown>)?.message === "string" ? (vendor?.error as Record<string, unknown>).message as string
+        : "";
+      if (vendorMessage) apiMessage = vendorMessage;
+    } catch { /* details 不是 JSON：保持外层文案 */ }
+  }
 
   // 401 / 403 — auth failure (wrong key, expired key, insufficient permissions)
   if (status === 401 || status === 403) {
