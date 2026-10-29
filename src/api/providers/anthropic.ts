@@ -196,7 +196,14 @@ export function createAnthropicProvider(config: ProviderConfig): AIProvider {
       return parseStreamedResponse(response);
     }
 
-    const raw = await Promise.race([response.text(), new Promise<never>((_, rej) => setTimeout(() => rej(new Error("响应体读取超时（60s）")), 60_000))]); // 第七轮 P3 同 openai：非流式 body 看门狗
+    // 第八轮 P2：同 openai——看门狗在 body 正常到达后清掉，不漏无主定时器
+    let watchdog: ReturnType<typeof setTimeout> | null = null;
+    const raw = await Promise.race([
+      response.text(),
+      new Promise<never>((_, rej) => {
+        watchdog = setTimeout(() => rej(new Error("响应体读取超时（60s）")), 60_000);
+      }),
+    ]).finally(() => { if (watchdog) clearTimeout(watchdog); }); // 第七轮 P3 同 openai：非流式 body 看门狗
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(raw);

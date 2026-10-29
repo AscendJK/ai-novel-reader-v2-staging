@@ -1220,3 +1220,29 @@ describe("厂商被输出上限切断那一发要摊到调用方（truncated）"
     expect(r.truncated).toBeFalsy();
   });
 });
+
+// 第八轮 P2：非流式 body 的 60s 看门狗在正文正常到达后必须清掉——旧形状每发漏一枚，
+// 长会话挂一串无主定时器（zipvoice 会话里几十次非流式调用可见）。
+describe("非流式看门狗定时器回收（第八轮 P2）", () => {
+  it("openai 非流式成功 ⇒ 无残留定时器", async () => {
+    vi.useFakeTimers();
+    try {
+      mockFetchResponse({ choices: [{ message: { role: "assistant", content: "正文" } }], usage: {} });
+      await createOpenAIProvider(openaiConfig).chat({ messages: [{ role: "user", content: "hi" }], stream: false });
+      expect(vi.getTimerCount(), "60s 看门狗漏清＝长会话挂一串无主定时器").toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("anthropic 非流式成功 ⇒ 同一条规矩", async () => {
+    vi.useFakeTimers();
+    try {
+      mockFetchResponse({ content: [{ type: "text", text: "写完了" }], stop_reason: "end_turn", usage: {} });
+      await createAnthropicProvider(anthropicConfig).chat({ messages: [{ role: "user", content: "hi" }], stream: false });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

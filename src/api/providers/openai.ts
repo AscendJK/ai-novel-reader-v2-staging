@@ -186,7 +186,15 @@ export function createOpenAIProvider(config: ProviderConfig): AIProvider {
       return parseStreamedResponse(response);
     }
 
-    const raw = await Promise.race([response.text(), new Promise<never>((_, rej) => setTimeout(() => rej(new Error("响应体读取超时（60s）——头已到但 body 迟迟不来，连接可能被静默掐断")), 60_000))]); // 第七轮 P3：非流式 body 无看门狗，NAT 静默掐死时任务停在生成中到用户手动取消
+    // 第八轮 P2：看门狗定时器在 body 正常到达后必须清掉——旧形状每发漏一枚 60s timer，
+    // 长会话挂一串无主定时器。
+    let watchdog: ReturnType<typeof setTimeout> | null = null;
+    const raw = await Promise.race([
+      response.text(),
+      new Promise<never>((_, rej) => {
+        watchdog = setTimeout(() => rej(new Error("响应体读取超时（60s）——头已到但 body 迟迟不来，连接可能被静默掐断")), 60_000);
+      }),
+    ]).finally(() => { if (watchdog) clearTimeout(watchdog); }); // 第七轮 P3：非流式 body 无看门狗，NAT 静默掐死时任务停在生成中到用户手动取消
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(raw);
