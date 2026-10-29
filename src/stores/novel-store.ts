@@ -132,9 +132,11 @@ export const useNovelStore = create<NovelState>((set, get) => ({
         [novel.id]: {
           chapterId: selectedId,
           chapterIndex: selectedIdx >= 0 ? selectedIdx : 0,
-          // 保留已有的滚动位置
-          scrollTop: pos?.scrollTop,
-          chapterOffset: pos?.chapterOffset,
+          // 保留已有的滚动位置——仅限"纯定位"（打开同一进度）。
+          // 第八轮 P2：进度章已失效（重解析/删章后）回退到第一章时，旧章的像素偏移
+          // 不能跟着带过来——那点偏移套到新章上＝开书落到中途，随后 IO 检测又改写进度。
+          scrollTop: pureReposition ? pos?.scrollTop : 0,
+          chapterOffset: pureReposition ? pos?.chapterOffset : 0,
           updatedAt: pureReposition ? pos?.updatedAt ?? Date.now() : Date.now(),
         },
       };
@@ -308,11 +310,17 @@ export const useNovelStore = create<NovelState>((set, get) => ({
     const { currentNovel } = get();
     if (!currentNovel) return;
 
+    // 第八轮 P2：跨书守卫——加载中回书架再开另一本，旧书迟到的 loadChapters 结果
+    // 带着旧 novelId 迟到并进新书，index 冲突、章号/进度错乱直到重开。novelId 缺省
+    // 的调用形状照旧收（历史调用方不都带）。
+    const incoming = chapters.filter((ch) => !ch.novelId || ch.novelId === currentNovel.id);
+    if (incoming.length === 0) return;
+
     // 创建章节映射（id -> 章节）
     const chapterMap = new Map(currentNovel.chapters.map(c => [c.id, c]));
 
     // 更新或添加章节
-    for (const ch of chapters) {
+    for (const ch of incoming) {
       const existing = chapterMap.get(ch.id);
       if (existing) {
         // 更新现有章节（保留标题，更新内容）

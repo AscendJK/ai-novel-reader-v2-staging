@@ -139,6 +139,21 @@ describe("setCurrentNovel", () => {
     const state = useNovelStore.getState();
     expect(state.selectedChapterId).toBe("novel-1-ch-0");
   });
+
+  // 第八轮 P2：章已不存在时只回退章号、保留旧章的 scrollTop/chapterOffset——
+  // 那点像素偏移套到第一章上＝开书落到第 2-3 章，随后 IO 检测又把进度改写。
+  it("失效进度 ⇒ 旧章的滚动偏移一并归零，不许套到回退后的章上", () => {
+    useNovelStore.setState({
+      readingPositions: {
+        "novel-1": { chapterId: "novel-1-ch-999", chapterIndex: 999, scrollTop: 1234, chapterOffset: 5000, updatedAt: 1 },
+      },
+    });
+    useNovelStore.getState().setCurrentNovel(novel1);
+    const pos = useNovelStore.getState().readingPositions["novel-1"];
+    expect(pos.chapterId).toBe("novel-1-ch-0");
+    expect(pos.chapterOffset ?? 0, "旧章的章内偏移套到第一章＝开书位置错且进度被改写").toBe(0);
+    expect(pos.scrollTop ?? 0).toBe(0);
+  });
 });
 
 // ── setSelectedChapter ──
@@ -443,6 +458,18 @@ describe("addChapters", () => {
   it("无 currentNovel 时跳过", () => {
     useNovelStore.getState().addChapters([{ id: "new-ch", novelId: "novel-1", index: 0, title: "新章", content: "内容", startOffset: 0, endOffset: 2 }]);
     expect(useNovelStore.getState().currentNovel).toBeNull();
+  });
+
+  // 第八轮 P2：加载中回书架再开另一本——旧书迟到的 loadChapters 结果带着旧 novelId
+  // 并进新书 chapters，index 冲突、章号/进度错乱直到重开。
+  it("跨书的加载结果不许并进当前书", () => {
+    useNovelStore.setState({ currentNovel: novel1 });
+    const stale = [{ id: "novel-2-stale-ch", novelId: "novel-2", index: 9, title: "别书的章", content: "别书正文", startOffset: 0, endOffset: 4 }];
+    useNovelStore.getState().addChapters(stale as never);
+    expect(
+      useNovelStore.getState().currentNovel!.chapters.some((c) => c.novelId === "novel-2"),
+      "旧书的迟到处加载并进新书＝章号/进度错乱",
+    ).toBe(false);
   });
 
   it("更新现有章节内容", () => {
