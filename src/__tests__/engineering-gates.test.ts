@@ -119,3 +119,23 @@ describe("发版 .bat 的 install 守卫（P2）", () => {
     });
   }
 });
+
+// 第八轮 P2（制作人拍板③）：备份恢复成功＝进程 exit(0)，四个启动脚本原本单发 node
+// 没人拉起——管理页只能让你手动重启。脚本加重启腿（干净退出才拉起，ANR_NO_AUTO_RESTART=1
+// 逃生闸给守护进程用户）；静态锚防「改回去没人知道」。
+describe("启动脚本的恢复自愈腿（第八轮 P2）", () => {
+  for (const f of ["start.bat", "start-backend.bat", "start-full-backend.bat"]) {
+    it(`${f} 干净退出后重启，且带 ANR_NO_AUTO_RESTART 逃生闸`, () => {
+      const src = read(f);
+      expect(src, `${f} 缺恢复自愈腿（干净退出应自动拉起）`).toMatch(/equ 0 if not defined ANR_NO_AUTO_RESTART/);
+      expect(src, `${f} 的重启腿要提示逃生闸`).toMatch(/ANR_NO_AUTO_RESTART/);
+    });
+  }
+  for (const f of ["start.sh", "start-backend.sh", "start-full-backend.sh"]) {
+    it(`${f} 干净退出后重启，且带 ANR_NO_AUTO_RESTART 逃生闸`, () => {
+      const src = read(f);
+      expect(src, `${f} 缺恢复自愈腿（干净退出应自动拉起）`).toMatch(/-z "\$ANR_NO_AUTO_RESTART"/);
+      expect(src).toMatch(/node server\/index\.js/);
+    });
+  }
+});

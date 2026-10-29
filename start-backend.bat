@@ -88,6 +88,13 @@ echo Open https://ascendjk.github.io/ai-novel-reader-v2/ and enter your backend 
 echo Press Ctrl+C to stop the server.
 echo.
 node server/index.js
+if !errorlevel! equ 0 if not defined ANR_NO_AUTO_RESTART (
+    echo.
+    echo [INFO] Server exited cleanly (likely after a backup restore). Restarting in 3 seconds...
+    echo (set ANR_NO_AUTO_RESTART=1 to disable auto-restart)
+    timeout /t 3 /nobreak >nul
+    node server/index.js
+)
 if %errorlevel% neq 0 (
     echo.
     echo [ERROR] Server failed to start. Check if port 5173 is already in use.

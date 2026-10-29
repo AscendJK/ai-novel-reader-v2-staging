@@ -78,3 +78,9 @@ echo "Open https://ascendjk.github.io/ai-novel-reader-v2/ and enter your backend
 echo "Press Ctrl+C to stop the server."
 echo ""
 node server/index.js
+if [ $? -eq 0 ] && [ -z "$ANR_NO_AUTO_RESTART" ]; then
+  echo ""
+  echo "[INFO] Server exited cleanly (likely after a backup restore). Restarting in 3 seconds... (ANR_NO_AUTO_RESTART=1 disables)"
+  sleep 3
+  node server/index.js
+fi
