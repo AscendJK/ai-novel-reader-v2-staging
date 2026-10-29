@@ -13,8 +13,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { useContinuousScroll } from "../useContinuousScroll";
+import { loadChapters } from "@/db/repositories";
 
-vi.mock("@/db/repositories", () => ({ loadChapters: vi.fn(async () => []) }));
+const loadChaptersMock = vi.hoisted(() => vi.fn(async () => [] as ReturnType<typeof mk>[]));
+const addChaptersMock = vi.hoisted(() => vi.fn());
+vi.mock("@/db/repositories", () => ({ loadChapters: loadChaptersMock }));
+vi.mock("@/stores/novel-store", () => ({
+  useNovelStore: Object.assign(
+    (selector: (s: { addChapters: () => void }) => unknown) => selector({ addChapters: addChaptersMock }),
+    { getState: () => ({ selectedChapterId: null, addChapters: addChaptersMock }), setState: () => {} },
+  ),
+}));
 // hook 只把 novel-store 当 zustand hook 用（选 addChapters）；摊成可调用的假店即可
 vi.mock("@/stores/novel-store", () => ({
   useNovelStore: Object.assign(
@@ -56,14 +65,17 @@ function installGeometry() {
   };
 }
 
-function Host({ ids }: { ids: string[] }) {
+let control: { scrollToChapter: (id: string) => void } | null = null;
+
+function Host({ ids, omit }: { ids: string[]; omit?: string }) {
   const chapters = ids.map(mk);
-  const { containerRef, topSentinelRef, bottomSentinelRef } = useContinuousScroll({ novelId: "novel-1", chapters, onChapterChange, enabled: true });
+  const r = useContinuousScroll({ novelId: "novel-1", chapters, onChapterChange, enabled: true });
+  control = { scrollToChapter: r.scrollToChapter };
   return (
-    <div ref={containerRef} data-testid="container">
-      <div ref={topSentinelRef} />
-      <div ref={bottomSentinelRef} />
-      {chapters.map((c) => (
+    <div ref={r.containerRef} data-testid="container">
+      <div ref={r.topSentinelRef} />
+      <div ref={r.bottomSentinelRef} />
+      {chapters.filter((c) => c.id !== omit).map((c) => (
         <section key={c.id} className="chapter-section" data-chapter-id={c.id} />
       ))}
     </div>
@@ -88,8 +100,11 @@ async function scrollAndDetect() {
 
 beforeEach(() => {
   frames = [];
+  control = null;
   scrollTopValue = 0;
   onChapterChange.mockClear();
+  loadChaptersMock.mockClear();
+  loadChaptersMock.mockResolvedValue([]);
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.push(cb); return frames.length; });
   vi.stubGlobal("cancelAnimationFrame", () => {});
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
@@ -113,6 +128,8 @@ describe("等长换窗的 marker 缓存失效（P1#3）", () => {
     // 所以滚到第二张再检测，上报的应当是 a-1
     scrollTopValue = CHAPTER_H;
     onChapterChange.mockClear();
+  loadChaptersMock.mockClear();
+  loadChaptersMock.mockResolvedValue([]);
     await scrollAndDetect();
     expect(onChapterChange, "换窗前检测管线必须是活的").toHaveBeenLastCalledWith("a-1");
 
@@ -120,9 +137,38 @@ describe("等长换窗的 marker 缓存失效（P1#3）", () => {
     rerender(<Host ids={WINDOW_B} />);
     scrollTopValue = CHAPTER_H;
     onChapterChange.mockClear();
+  loadChaptersMock.mockClear();
+  loadChaptersMock.mockResolvedValue([]);
     await scrollAndDetect();
     await stepFrames(8);
 
     expect(onChapterChange, "等长换窗后检测必须刷新缓存、报出新窗口的章节").toHaveBeenLastCalledWith("b-1");
   }, 20000);
+});
+
+// 第八轮 P2：跳章轮询有上限——目标章 DOM 永不出现（部分同步/body 行缺失）时，
+// 60ms 常驻轮询整个会话＋控制台刷屏。到顶（500 帧 ≈30s）放弃并说清楚，重跳可重试。
+it("第八轮 P2：跳章轮询 30s 上限，放弃后不再常驻定时器", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const origSIV = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function () {}; // jsdom 没有；applyScroll 要用
+  try {
+    vi.mocked(loadChapters).mockResolvedValue([mk("never-x", 9)]);
+    render(<Host ids={[...WINDOW_A, "never-x"]} omit="never-x" />);
+    await stepFrames(2);
+
+    act(() => { control?.scrollToChapter("never-x"); });
+    await stepFrames(2); // 首帧轮询挂在 rAF 上（loadChapters 的 then 先于首帧落地）
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(40_000); }); // 越过 30s 上限
+    expect(warn.mock.calls.flat().join(" ")).toContain("放弃");
+    const countAtCap = warn.mock.calls.filter((c) => String(c[0]).includes("跳章")).length;
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); }); // 再等 60s
+    const countAfter = warn.mock.calls.filter((c) => String(c[0]).includes("跳章")).length;
+    expect(countAfter, "上限后不许再轮询（60ms 常驻定时器＝整会话空转＋刷屏）").toBe(countAtCap);
+  } finally {
+    Element.prototype.scrollIntoView = origSIV;
+    warn.mockRestore();
+  }
 });

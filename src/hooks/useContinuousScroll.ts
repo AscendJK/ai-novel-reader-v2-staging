@@ -409,6 +409,13 @@ export function useContinuousScroll({
                 // 放弃（目录高亮跳了、正文没动）。低端机 500ms 不够是常态而不是
                 // 异常，这里改成继续等（每 60ms 一帧的上限轮询），等不到只 warn。
                 attempts++;
+                // 第八轮 P2：上限 500 帧（≈30s）——目标章 DOM 永不出现（部分同步、
+                // body 行缺失）时旧形状 60ms 常驻轮询整个会话＋控制台刷屏。到顶
+                // 放弃并说清楚；用户重跳一次会重新开始等。
+                if (attempts >= 500) {
+                  console.warn(`[continuous-scroll] 跳章轮询放弃：30s 内未等到章节 DOM（chapterId=${chapterId}）——章节缺失或渲染异常，重跳一次可重试`);
+                  return;
+                }
                 if (attempts % 50 === 0) {
                   console.warn(`[continuous-scroll] 跳章后已轮询 ${attempts} 帧仍未等到章节 DOM（chapterId=${chapterId}）`);
                 }
