@@ -92,10 +92,12 @@ export function createAnthropicProvider(config: ProviderConfig): AIProvider {
     return body;
   }
 
-  async function doDirect(req: ChatCompletionRequest): Promise<Response> {
+  async function doDirect(req: ChatCompletionRequest, noProxyLeg = false): Promise<Response> {
     // 非流式的响应头等整段生成完才回来，跟着缩会直连白打一次、代理重打一次
-    // （同一份 token 花两遍），所以只有流式请求用短预算
-    const timeoutMs = isStreaming(req) ? DIRECT_STREAM_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+    // （同一份 token 花两遍），所以只有流式请求用短预算。
+    // 第八轮 P1#8：没有代理腿（离线/未登录）时短预算没有让位的对象，用长预算——
+    // 思考模型 30 秒不回响应头是常态，否则整发必死且没有第二条腿兜底。
+    const timeoutMs = (noProxyLeg || !isStreaming(req)) ? REQUEST_TIMEOUT_MS : DIRECT_STREAM_TIMEOUT_MS;
     return withTimeout(req, "直连", timeoutMs, (signal) =>
       fetch(`${baseUrl}/messages`, {
         method: "POST",
@@ -258,8 +260,9 @@ export function createAnthropicProvider(config: ProviderConfig): AIProvider {
       const offline = useUIStore.getState().offlineMode;
       const hasToken = !!localStorage.getItem("sync-token");
 
+      // 第八轮 P1#8：这条腿没有代理可让位，直连不缩预算（noProxyLeg=true）。
       if (offline || !hasToken) {
-        return parseResponse(await doDirect(req));
+        return parseResponse(await doDirect(req, true));
       }
 
       // 与 openai.ts 同一处：换腿只解决"这条路走不通"，厂商答过之后再打一次就是

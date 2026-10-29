@@ -153,3 +153,46 @@ describe("anthropic 同一套预算", () => {
     expect(proxyCall?.signal?.aborted).toBe(true);
   });
 });
+
+/**
+ * 第八轮 P1#8：直连短预算的语义是"让位给代理"——**没有代理腿**（离线/未登录）时
+ * 让位毫无意义：思考模型 30 秒不回响应头是常态，整发直接死且没有第二条腿兜底。
+ * 这种形状必须用长预算。（代理在场的双倍计费取舍维持原判：厂商已收下的那一发
+ * 停不掉，可用性优先——台账记档。）
+ */
+describe("第八轮 P1#8：没有代理腿 ⇒ 直连不缩预算", () => {
+  it("openai 未登录流式：30 秒不许 abort，120 秒才让位", async () => {
+    localStorage.removeItem("sync-token");
+    const { fn, calls } = hangingFetch();
+    globalThis.fetch = fn;
+    void createOpenAIProvider(openaiConfig).chat(STREAM_REQ).catch(() => {});
+
+    await vi.advanceTimersByTimeAsync(DIRECT_STREAM_MS);
+    expect(calls[0].signal?.aborted, "没第二条腿还缩预算＝思考模型整发必死").toBe(false);
+    await vi.advanceTimersByTimeAsync(LEG_MS - DIRECT_STREAM_MS);
+    expect(calls[0].signal?.aborted).toBe(true);
+  });
+
+  it("anthropic 未登录流式：同一条规矩", async () => {
+    localStorage.removeItem("sync-token");
+    const { fn, calls } = hangingFetch();
+    globalThis.fetch = fn;
+    void createAnthropicProvider(anthropicConfig).chat(STREAM_REQ).catch(() => {});
+
+    await vi.advanceTimersByTimeAsync(DIRECT_STREAM_MS);
+    expect(calls[0].signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(LEG_MS - DIRECT_STREAM_MS);
+    expect(calls[0].signal?.aborted).toBe(true);
+  });
+
+  it("对照臂：有 token 时 30 秒照旧让位给代理（不许被长预算波及）", async () => {
+    localStorage.setItem("sync-token", "a-token");
+    const { fn, calls } = hangingFetch();
+    globalThis.fetch = fn;
+    void createOpenAIProvider(openaiConfig).chat(STREAM_REQ).catch(() => {});
+
+    await vi.advanceTimersByTimeAsync(DIRECT_STREAM_MS);
+    expect(calls[0].signal?.aborted).toBe(true);
+    expect(calls.some((c) => isProxy(c.url)), "直连让位后代理必须接手").toBe(true);
+  });
+});

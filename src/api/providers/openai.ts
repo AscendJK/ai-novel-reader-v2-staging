@@ -79,10 +79,12 @@ export function createOpenAIProvider(config: ProviderConfig): AIProvider {
     return body;
   }
 
-  async function doDirect(req: ChatCompletionRequest): Promise<Response> {
+  async function doDirect(req: ChatCompletionRequest, noProxyLeg = false): Promise<Response> {
     // 非流式的响应头要等模型把整段写完才回来，跟着缩会直连白打一次、代理再打一次
     // （同一份 token 花两遍），所以只有流式请求才用短预算。
-    const timeoutMs = isStreaming(req) ? DIRECT_STREAM_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+    // 第八轮 P1#8：**没有代理腿**（离线/未登录）时短预算没有"让位"的意义——思考模型
+    // 30 秒不回响应头是常态，整发直接死且没有第二条腿兜底。这种形状用长预算。
+    const timeoutMs = (noProxyLeg || !isStreaming(req)) ? REQUEST_TIMEOUT_MS : DIRECT_STREAM_TIMEOUT_MS;
     return withTimeout(req, "直连", timeoutMs, (signal) =>
       fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
@@ -247,9 +249,10 @@ export function createOpenAIProvider(config: ProviderConfig): AIProvider {
       const offline = useUIStore.getState().offlineMode;
       const hasToken = !!localStorage.getItem("sync-token");
 
-      // 离线模式或没有 token 时，直接调用（可能失败）
+      // 离线模式或没有 token 时，直接调用（可能失败）。
+      // 第八轮 P1#8：这条腿没有代理可让位，直连不缩预算（noProxyLeg=true）。
       if (offline || !hasToken) {
-        return parseResponse(await doDirect(req));
+        return parseResponse(await doDirect(req, true));
       }
 
       // 换腿只解决"这条路走不通"（CORS、断网、挂起），不解决"厂商答了但答得不对"：
