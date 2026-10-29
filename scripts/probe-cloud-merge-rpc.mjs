@@ -227,7 +227,9 @@ try {
 
   const far = await request(CAS, { method: "POST", token: a.token, body: casBody(7, now + 30 * DAY) });
   if (far.status !== 200 || far.body?.won !== true) fail(`CAS_FUTURE_${far.status}`);
-  if (Date.parse(String(far.body?.updated_at)) > now + 2 * DAY) fail(`CAS_FUTURE_NOT_CLAMPED stored=${far.body?.updated_at}`);
+  // 第八轮 P2：NaN 收口——缺字段时 Date.parse(undefined)=NaN、`>` 恒 false，臂静默绿
+  //（d79072a 的提交说明声称改了这里但实际只改了 probe-longtext）。取「!(<=)」：NaN 也算失败。
+  if (!(Date.parse(String(far.body?.updated_at)) <= now + 2 * DAY)) fail(`CAS_FUTURE_NOT_CLAMPED stored=${far.body?.updated_at}`);
   const afterClamp = await request(CAS, { method: "POST", token: a.token, body: casBody(8, now + HOUR) });
   if (afterClamp.status !== 200 || afterClamp.body?.won !== true) fail(`CAS_AFTER_CLAMP_${afterClamp.status}`);
   console.log(`CAS_CLAMP=ok stored=${far.body?.updated_at} then_+1h_won`);
@@ -257,7 +259,7 @@ try {
   });
   if (clampWrite.status !== 200) fail(`CLAMP_WRITE_${clampWrite.status}`);
   const stampedItem = (clampWrite.body?.items ?? []).find((i) => i.id === "clamp-x");
-  if (!stampedItem || Number(stampedItem.updatedAt) > now + DAY_MS) {
+  if (!stampedItem || !(Number(stampedItem.updatedAt) <= now + DAY_MS)) {
     fail(`CLAMP_NOT_APPLIED updatedAt=${stampedItem?.updatedAt ?? "缺条目"}`);
   }
   // 钳完之后同一 id 的正常编辑必须赢——这才是"那一格恢复健康"

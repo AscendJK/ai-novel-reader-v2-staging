@@ -66,7 +66,8 @@ if (isMainThread) {
       nextTest(w);
     } else if (msg.type === "error") {
       errors.push(TESTS[testIdx].name);
-      nextTest(w);
+      // 第八轮 P2：只推进一次——d79072a 加的这行与原有的那行叠成双发，TESTS 增到
+      // 2 条以上时错误分支会跳测并双发 generate。
       nextTest(w);
     }
   });
