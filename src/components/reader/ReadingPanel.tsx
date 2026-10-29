@@ -176,9 +176,13 @@ export function ReadingPanel() {
 
       {/* Mobile: AI panel 容器——面板本体搬去了根级末尾的单实例宿主（fixed 盖满整屏，
           top-12/bottom-12 让开标题栏与底栏）。容器保持原定位符与标题栏，e2e 分域
-          选择器（[data-mobile-ai-panel]）不变。 */}
-      <div className="md:hidden fixed top-0 left-0 right-0 h-dvh z-50 bg-card flex flex-col" data-mobile-ai-panel style={{ display: mobileAiOpen && !isWide ? undefined : "none" }}>
-          <div className="flex items-center justify-between p-3 border-b shrink-0">
+          选择器（[data-mobile-ai-panel]）不变。
+          第八轮 P1：容器只是背景＋标题栏，z 必须低于面板宿主（z-40）——同层 fixed 按
+          z-index 绘制，这张 z-50 不透明全屏卡会把宿主整层压住，390px 下面板不可见
+          不可点（e2e G3/G4/G4b 实测红）。pointer-events-none 让点击穿透到宿主，
+          标题栏自己恢复 auto（关闭键还得点得着）。 */}
+      <div className="md:hidden fixed top-0 left-0 right-0 h-dvh z-30 bg-card flex flex-col pointer-events-none" data-mobile-ai-panel style={{ display: mobileAiOpen && !isWide ? undefined : "none" }}>
+          <div className="flex items-center justify-between p-3 border-b shrink-0 pointer-events-auto">
             <span className="font-semibold text-sm">AI 分析</span>
             <button onClick={() => setMobileAiOpen(false)} aria-label="关闭 AI 分析" className="p-1 rounded hover:bg-accent"><X className="h-4 w-4" /></button>
           </div>
