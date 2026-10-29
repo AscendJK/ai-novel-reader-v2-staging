@@ -93,6 +93,11 @@ export default async function preflight(): Promise<() => void> {
   if (process.env.PLAYWRIGHT_NO_COPY_PROMPT !== "1") {
     fail("PLAYWRIGHT_NO_COPY_PROMPT 未就位：先在 e2e/playwright.real.config.ts 顶层设 1，否则失败快照会把设置屏输入框现值（真厂商 key）明文落盘");
   }
+  // 第八轮 P1（制作人拍板）：artifacts 现在默认 off（config 里 `!== "on"`）；显式打开只警告
+  // 不拦——排障是合法需求，但要留一行让跑的人知道 key 会进 test-results/real/。
+  if (process.env.ANR_REAL_ARTIFACTS === "on") {
+    console.warn("[preflight] ANR_REAL_ARTIFACTS=on：失败 trace/截图将记录请求头（含厂商 key），跑完请立即清理 test-results/real/");
+  }
 
   if (!DATA_DIR) fail("没设 ANR_REAL_DATA_DIR：这一档必须指向包外的一次性数据目录，不许落在仓库的 server/data 上");
   if (!existsSync(DATA_DIR)) fail(`ANR_REAL_DATA_DIR=${DATA_DIR} 不存在`);

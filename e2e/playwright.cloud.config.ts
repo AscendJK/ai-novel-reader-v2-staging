@@ -19,6 +19,11 @@ const BASE_URL = `http://127.0.0.1:${PORT}/ai-novel-reader-v2/`;
 // preflight 硬检查，这边手动跑，靠这行本身）。
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = process.env.PLAYWRIGHT_NO_COPY_PROMPT ?? "1";
 
+// 第八轮 P1（制作人拍板 2026-10-29）：失败 trace 原样记请求头，Supabase key 会进
+// test-results/。与真机档同一刀：默认不落产物，`ANR_REAL_ARTIFACTS=on` 显式打开。
+const artifactsOff = process.env.ANR_REAL_ARTIFACTS !== "on";
+if (!artifactsOff) console.warn("[cloud-e2e] ANR_REAL_ARTIFACTS=on：失败 trace/截图将记录请求头（含 Supabase key），跑完请立即清理 test-results/");
+
 export default defineConfig({
   testDir: "./specs-cloud",
   timeout: 180_000,
@@ -28,8 +33,9 @@ export default defineConfig({
   reporter: [["list"]],
   use: {
     baseURL: BASE_URL,
-    trace: "retain-on-failure",
-    screenshot: "only-on-failure",
+    trace: artifactsOff ? "off" : "retain-on-failure",
+    screenshot: artifactsOff ? "off" : "only-on-failure",
+    video: artifactsOff ? "off" : undefined,
     actionTimeout: 60_000,
   },
   webServer: [

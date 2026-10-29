@@ -25,7 +25,11 @@ const REAL_ORIGIN = process.env.ANR_REAL_ORIGIN ?? "http://127.0.0.1:5399";
 /** base 路径必须带（`vite.config.ts:9` 的 `base`），不带会 404 到根重定向。 */
 export const REAL_BASE_URL = process.env.ANR_REAL_BASE ?? `${REAL_ORIGIN}/ai-novel-reader-v2/`;
 
-const artifactsOff = process.env.ANR_REAL_ARTIFACTS === "off";
+// 第八轮 P1（制作人拍板 2026-10-29）：有 key 的档**默认不落产物**——失败 trace 原样记
+// 请求头，厂商 key 会进 test-results/real/。默认 off；`ANR_REAL_ARTIFACTS=on` 显式打开
+// （排障时自己担，打开时警告一行）。
+const artifactsOff = process.env.ANR_REAL_ARTIFACTS !== "on";
+if (!artifactsOff) console.warn("[real-e2e] ANR_REAL_ARTIFACTS=on：失败 trace/截图将记录请求头（含厂商 key），跑完请立即清理 test-results/real/");
 
 // 第七轮 P1#10：测试失败时 Playwright 自动写的 `error-context.md`（页面 ARIA 快照）不归
 // 上面三个开关管，快照里**输入框现值照收**（password 类型也在）——设置屏带着真厂商 key
