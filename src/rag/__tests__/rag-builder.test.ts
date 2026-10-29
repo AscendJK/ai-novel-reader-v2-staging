@@ -285,3 +285,28 @@ describe("队列上限", () => {
     expect(dbRow("victim")?.source_fingerprint).toBe("old-fingerprint");
   });
 });
+
+// 第八轮 P2：书架 5s 轮询的三个状态读通道曾对每本 ready 书跑 COUNT+SUM(LENGTH(content))
+// 全文扫描，书架越大每轮越重。正文只随上传变（re-upload 必 bump novels.updated_at）——
+// 指纹按 (novel_id, updated_at) memo，失效键命中才重算。
+describe("第八轮 P2：chapterFingerprint 按 (novel_id, updated_at) memo", () => {
+  it("同一本书连续两次读状态 ⇒ 第二次零条正文聚合 SQL；正文＋updated_at 变 ⇒ 指纹跟新", () => {
+    seed("fp-n1", 3);
+    db.db.prepare(
+      "INSERT INTO rag_indices (novel_id, engine, status, chunk_count, source_fingerprint, build_time, dim) VALUES (?, ?, 'ready', 3, 'fp-old', 1, 2)",
+    ).run("fp-n1", ENG);
+
+    const spy = vi.spyOn(db.db, "prepare");
+    const heavy = () => spy.mock.calls.filter(([sql]) => String(sql).includes("SUM(LENGTH(content))")).length;
+    rag.getAllStatuses(["fp-n1"]);
+    const afterFirst = heavy();
+    rag.getAllStatuses(["fp-n1"]);
+    expect(heavy() - afterFirst, "第二次读状态不得再扫正文（书架 5s 轮询每轮都扫＝书架越大越卡）").toBe(0);
+    spy.mockRestore();
+
+    const fpBefore = rag.chapterFingerprint("fp-n1");
+    db.db.prepare("UPDATE chapters SET content = content || '更' WHERE novel_id = ?").run("fp-n1");
+    db.db.prepare("UPDATE novels SET updated_at = updated_at + 1 WHERE id = ?").run("fp-n1");
+    expect(rag.chapterFingerprint("fp-n1"), "正文真变了（重传腿 bump updated_at）⇒ memo 必须失效重算").not.toBe(fpBefore);
+  });
+});

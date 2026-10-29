@@ -62,14 +62,26 @@ const MAX_QUEUE = 10;
  * 章节指纹：数量 + 正文总字数 + 标题总字数。
  * 用一条 SQL 在 SQLite 内部算，不把正文搬进 Node 内存。
  */
+// 第八轮 P2：指纹按 (novel_id, novels.updated_at) memo。书架 5s 轮询的三个状态读通道
+// 曾对每本 ready 书跑 COUNT+SUM(LENGTH(content)) 全文扫描——书架越大每轮越重。正文
+// 只随上传变（re-upload 必 bump novels.updated_at），拿它当失效键；读一行 novels 代替
+// 聚合正文。updated_at 为 null（书已删）也照 memo。
+const fingerprintCache = new Map(); // novelId -> { updatedAt, fp }
+
 export function chapterFingerprint(novelId) {
+  const novel = db.db.prepare("SELECT updated_at FROM novels WHERE id = ?").get(novelId);
+  const updatedAt = novel ? novel.updated_at : null;
+  const hit = fingerprintCache.get(novelId);
+  if (hit && hit.updatedAt === updatedAt) return hit.fp;
   const r = db.db.prepare(`
     SELECT COUNT(*) AS n,
            COALESCE(SUM(LENGTH(content)), 0) AS chars,
            COALESCE(SUM(LENGTH(title)), 0) AS tchars
     FROM chapters WHERE novel_id = ?
   `).get(novelId);
-  return `${r.n}:${r.chars}:${r.tchars}`;
+  const fp = `${r.n}:${r.chars}:${r.tchars}`;
+  fingerprintCache.set(novelId, { updatedAt, fp });
+  return fp;
 }
 
 /** Add a novel to the build queue */
