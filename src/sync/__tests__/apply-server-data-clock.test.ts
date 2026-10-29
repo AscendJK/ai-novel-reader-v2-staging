@@ -110,3 +110,21 @@ describe("A1｜全量登录带下来的墓碑必须落成本机删除", () => {
     expect((await getUserDB().graphs.get("tomb-graph"))?.deleted).toBe(1);
   });
 });
+
+// 第八轮 P2：lastOpened 合并取 max——旧设备的下发不许把本机较新的「最近打开」拉回去
+//（另一条腿在服务端 upsert 的 MAX，这一条是收包侧的同一口径）。
+describe("第八轮 P2：lastOpened 合并取 max", () => {
+  const KEY = `novel-reader-last-opened:${USER}`;
+
+  it("下发比本机旧 ⇒ 本机保持较新值", async () => {
+    localStorage.setItem(KEY, JSON.stringify({ "lo-1": NOW - 1000 }));
+    await applyServerData({ progress: { lastOpened: { "lo-1": NOW - 3 * DAY } } } as never);
+    expect(JSON.parse(localStorage.getItem(KEY) || "{}")).toMatchObject({ "lo-1": NOW - 1000 });
+  });
+
+  it("对照臂：下发更新 ⇒ 照收", async () => {
+    localStorage.setItem(KEY, JSON.stringify({ "lo-2": NOW - 3 * DAY }));
+    await applyServerData({ progress: { lastOpened: { "lo-2": NOW - 1000 } } } as never);
+    expect(JSON.parse(localStorage.getItem(KEY) || "{}")).toMatchObject({ "lo-2": NOW - 1000 });
+  });
+});

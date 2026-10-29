@@ -371,7 +371,7 @@ export function mergeAndSave(username, changes, lastSyncTime = 0) {
             db.db.prepare(
               `INSERT INTO reading_progress (username, novel_id, chapter_id, chapter_index, last_opened, updated_at)
                VALUES (?, ?, NULL, NULL, ?, 0)
-               ON CONFLICT(username, novel_id) DO UPDATE SET last_opened = excluded.last_opened`
+               ON CONFLICT(username, novel_id) DO UPDATE SET last_opened = max(excluded.last_opened, reading_progress.last_opened)`
             ).run(username, novelId, toNum(openedAt));
           } catch (e) {
             console.error("[sync] skip bad lastOpened record:", novelId, e?.message ?? e);

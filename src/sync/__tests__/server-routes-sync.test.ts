@@ -169,6 +169,26 @@ describe("push、disconnect、版本与 barrel", () => {
     expect(row.updated_at).toBe(200);
   });
 
+  // 第八轮 P2：lastOpened 无 LWW——旧设备每轮推整张 lastOpened、服务端无条件覆盖，
+  // 全设备的「最近打开」被拉回旧值。取 max：更新的照收，更旧的不许盖回。
+  it("lastOpened 取 max：更旧的下发不许把行拉回去，更新的照收", async () => {
+    const name = `lo-${Date.now()}`;
+    db.insertNovel({ id: "lo-n1", title: "排序那本", author: "", fileName: "a.txt", fileFormat: "txt", totalChars: 1, chapterCount: 1, createdAt: 1, updatedAt: 1 });
+    const reg = await api("/api/sync/register", { method: "POST", body: { username: name, mode: "create", clientId: "d1" } });
+    const t = (reg.json as { token: string }).token;
+    db.saveProgress(name, "lo-n1", "ch-1", 0, Date.now());
+    const before = (db.db.prepare("SELECT last_opened FROM reading_progress WHERE username=? AND novel_id=?").get(name, "lo-n1") as { last_opened: number }).last_opened;
+    const push = (openedAt: number) => api("/api/sync/push", { method: "POST", body: { username: name, clientId: "d1", token: t, lastSyncTime: 0, changes: { progress: { lastOpened: { "lo-n1": openedAt } } } } });
+
+    await push(before - 60_000);
+    const afterOld = (db.db.prepare("SELECT last_opened FROM reading_progress WHERE username=? AND novel_id=?").get(name, "lo-n1") as { last_opened: number }).last_opened;
+    expect(afterOld, "旧设备每轮把它拉回旧值＝全设备「最近打开」排序回退").toBe(before);
+
+    await push(before + 60_000);
+    const afterNew = (db.db.prepare("SELECT last_opened FROM reading_progress WHERE username=? AND novel_id=?").get(name, "lo-n1") as { last_opened: number }).last_opened;
+    expect(afterNew, "更新的值照收（不许 max 变成只写不进）").toBe(before + 60_000);
+  });
+
   it("对照臂：认亲后的笔记同样回写 novel_id；旧时间戳不许盖回", async () => {
     const name = `rekey-note-${Date.now()}`;
     db.insertNovel({ id: "rekey-na", title: "旧上传", author: "", fileName: "a.txt", fileFormat: "txt", totalChars: 10, chapterCount: 1, createdAt: 1, updatedAt: 1 });

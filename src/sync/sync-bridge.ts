@@ -340,9 +340,14 @@ export async function applyServerData(data: SyncData): Promise<void> {
         }
       }
       if (data.progress.lastOpened) {
-        const existing = JSON.parse(localStorage.getItem(userKeyFor("novel-reader-last-opened", username)) || "{}");
-        localStorage.setItem(userKeyFor("novel-reader-last-opened", username),
-          JSON.stringify({ ...existing, ...data.progress.lastOpened }));
+        const existing = JSON.parse(localStorage.getItem(userKeyFor("novel-reader-last-opened", username)) || "{}") as Record<string, number>;
+        // 第八轮 P2：取 max——推送腿每轮带整张 lastOpened，无条件覆盖的话旧设备
+        // 每轮都把本机较新的「最近打开」拉回去（服务端那条腿同步改了 MAX）。
+        const merged: Record<string, number> = { ...existing };
+        for (const [novelId, openedAt] of Object.entries(data.progress.lastOpened)) {
+          if ((Number(openedAt) || 0) > (Number(merged[novelId]) || 0)) merged[novelId] = Number(openedAt);
+        }
+        localStorage.setItem(userKeyFor("novel-reader-last-opened", username), JSON.stringify(merged));
       }
     } catch (e) { console.warn("[sync] 应用阅读进度失败:", e); }
   }
