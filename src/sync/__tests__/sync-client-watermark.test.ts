@@ -469,3 +469,47 @@ describe("R6A-8：显式 pushNow 被吞要说一声（不再静默）", () => {
     }
   });
 });
+
+/**
+ * 第八轮 P1#6：回跳趟修了「起点退 0」却没修「水位落回」——commitWatermark 仍取
+ * `Math.max(旧水位,…)`，未来水位永不到期：之后每一趟 clockWentBack 都为真，
+ * 每 30s 全量重扫重推，直到墙钟追上未来水位。回跳趟推完后水位必须落回本轮起点。
+ */
+describe("第八轮 P1#6｜钟回跳那一趟推完后，水位必须落回当前时刻", () => {
+  it("未来水位推完一批 ⇒ 落盘水位≤本轮起点附近，不许停在未来", async () => {
+    const gather = vi.fn<(floor?: number, exclude?: ReadonlyMap<string, number>) => Promise<GatherResult>>(async () => makeGather());
+    localStorage.setItem("sync-username", USER);
+    localStorage.setItem("sync-clientId", "device-1");
+    localStorage.setItem(SYNC_TIME_KEY, String(Date.now() + 3600_000)); // 水位在未来＝钟回跳过
+    localStorage.removeItem(LAST_PUSH_KEY);
+    const client = new SyncClient();
+    client.start({ gatherChanges: gather, applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} });
+
+    const before = Date.now();
+    expect(await client.syncOnce({ force: true })).toBe(true);
+
+    const wm = Number(localStorage.getItem(SYNC_TIME_KEY));
+    expect(wm, `水位必须落回本轮起点附近（before=${before}），不许被 Math.max 钉在未来`).toBeLessThanOrEqual(before + 60_000);
+    expect(wm).toBeGreaterThanOrEqual(before);
+    client.stop();
+  });
+
+  it("对照臂：钟正常 ⇒ 水位照旧取 max(旧水位, 批内最大+1)，一个字不动", async () => {
+    const past = Date.now() - 60_000;
+    const gather = vi.fn<(floor?: number, exclude?: ReadonlyMap<string, number>) => Promise<GatherResult>>(async () => makeGather());
+    localStorage.setItem("sync-username", USER);
+    localStorage.setItem("sync-clientId", "device-1");
+    localStorage.setItem(SYNC_TIME_KEY, String(past));
+    localStorage.removeItem(LAST_PUSH_KEY);
+    const client = new SyncClient();
+    client.start({ gatherChanges: gather, applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} });
+
+    expect(await client.syncOnce({ force: true })).toBe(true);
+
+    // 批内最大 updatedAt=5000 是老时间戳：正常趟取 max(旧水位, 5001, 起点)=起点附近
+    const wm = Number(localStorage.getItem(SYNC_TIME_KEY));
+    expect(wm).toBeGreaterThanOrEqual(past);
+    expect(wm).toBeLessThanOrEqual(Date.now() + 60_000);
+    client.stop();
+  });
+});

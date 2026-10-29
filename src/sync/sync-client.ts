@@ -380,7 +380,7 @@ export class SyncClient {
               if (r.data) {
                 await this.applyData(r.data);
                 checkTimeout();
-                this.settleAfterPush(changes, batchMaxUpdatedAt, batchHasMore, gatherStartedAt, r.orphanedNovelIds);
+                this.settleAfterPush(changes, batchMaxUpdatedAt, batchHasMore, gatherStartedAt, r.orphanedNovelIds, clockWentBack);
               }
               if (r.orphanedNovelIds?.length && this.onOrphaned) {
                 this.onOrphaned(r.orphanedNovelIds);
@@ -410,7 +410,7 @@ export class SyncClient {
         // "≥3 条坏行占半批"的病态批次才叠得出的形，比无限停摆便宜得多。
         const errText = await resp.text().catch(() => "unknown");
         console.error(`[sync] push 被整趟拒绝（坏载荷过半）：本批让过不再重传。${errText.slice(0, 300)}`);
-        this.settleAfterPush(changes, batchMaxUpdatedAt, batchHasMore, gatherStartedAt, undefined);
+        this.settleAfterPush(changes, batchMaxUpdatedAt, batchHasMore, gatherStartedAt, undefined, clockWentBack);
         return true;
       }
       if (resp.ok) {
@@ -464,7 +464,7 @@ export class SyncClient {
         // 中途失败下一批从原游标重试（LWW 幂等，不丢数据）。
         // 时间戳平局：游标停在 T 时，==T 的未推送记录靠边界排除集跳过已推送
         // 部分（aboveOrEqual 仍会取到它们）；游标推进到更大时间戳时重置排除集
-        this.settleAfterPush(changes, batchMaxUpdatedAt, batchHasMore, gatherStartedAt, r.orphanedNovelIds);
+        this.settleAfterPush(changes, batchMaxUpdatedAt, batchHasMore, gatherStartedAt, r.orphanedNovelIds, clockWentBack);
         // H9：拿服务器报的四表行数与本机比（少了 ⇒ 挂一枚"下一趟全量重扫"，带 24 小时节流）
         await this.noteServerCounts(r.tableCounts);
         return true;
@@ -540,8 +540,14 @@ export class SyncClient {
    * gather 起点)：+1 跳过已推送的边界记录；gather 期间产生的新编辑其
    * updatedAt ≥ 起点，保持在水位之上（含等于），下一轮照常收集。
    */
-  private commitWatermark(batchMaxUpdatedAt: number, gatherStartedAt: number) {
-    const next = Math.max(this.lastSyncTime, (batchMaxUpdatedAt || 0) + 1, gatherStartedAt);
+  private commitWatermark(batchMaxUpdatedAt: number, gatherStartedAt: number, clockWentBack = false) {
+    // 第八轮 P1#6：钟回跳那一趟必须把水位**重置**——旧形状 Math.max(旧水位,…) 让未来
+    // 永不到期：之后每一趟 clockWentBack 都为真，每 30s 全量重扫重推，直到墙钟追上
+    // 未来水位。回跳趟的口径＝max(本批最大+1, 本轮起点)：本批推过的（含未来戳的）靠
+    // +1 跳过，起点之后的新编辑留在水位之上。
+    const next = clockWentBack
+      ? Math.max((batchMaxUpdatedAt || 0) + 1, gatherStartedAt)
+      : Math.max(this.lastSyncTime, (batchMaxUpdatedAt || 0) + 1, gatherStartedAt);
     this.lastSyncTime = next;
     localStorage.setItem(this.syncTimeKey, String(next));
   }
@@ -561,7 +567,8 @@ export class SyncClient {
     batchMaxUpdatedAt: number,
     batchHasMore: boolean,
     gatherStartedAt: number,
-    orphanedNovelIds: string[] | undefined
+    orphanedNovelIds: string[] | undefined,
+    clockWentBack = false
   ): void {
     if (batchHasMore) {
       // 登记本批**全部**已推 id（不只是边界那一批）：gatherChanges 返回的是保守
@@ -578,7 +585,7 @@ export class SyncClient {
     this.resetPushCursor();
     if (!orphanedNovelIds?.length) {
       this.orphanRounds = 0;
-      this.commitWatermark(batchMaxUpdatedAt, gatherStartedAt);
+      this.commitWatermark(batchMaxUpdatedAt, gatherStartedAt, clockWentBack);
       localStorage.setItem(this.lastPushTimeKey, String(gatherStartedAt));
     } else if (this.orphanRounds < SyncClient.MAX_ORPHAN_ROUNDS) {
       this.orphanRounds++;
@@ -593,7 +600,7 @@ export class SyncClient {
         `小说 ${orphanedNovelIds.join("、")} 的相关数据需在重新导入该小说后再同步`,
       );
       this.orphanRounds = SyncClient.MAX_ORPHAN_ROUNDS;
-      this.commitWatermark(batchMaxUpdatedAt, gatherStartedAt);
+      this.commitWatermark(batchMaxUpdatedAt, gatherStartedAt, clockWentBack);
       localStorage.setItem(this.lastPushTimeKey, String(gatherStartedAt));
     }
   }
