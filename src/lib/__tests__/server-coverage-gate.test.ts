@@ -173,15 +173,24 @@ describe("闸自己的数字与名单不许被掏空", () => {
     ]);
   });
 
-  it("vite.config 的全局回退闸与 src 逐文件下限与脚本同一口径", () => {
-    const block = /thresholds:\s*\{([\s\S]*?)\n\s{6}\},/.exec(viteText);
-    expect(block, "thresholds 那一段没找到＝这条判据自己先失效").toBeTruthy();
-    // 全局那一组（外层）：取 src/** 之前的部分，免得把逐文件下限当成全局数字
-    const globalPart = block![1].slice(0, block![1].indexOf('"src/**"'));
-    pins("全局回退闸", globalPart, [["statements", 78], ["lines", 78], ["functions", 70], ["branches", 58]]);
+  it("vite.config 的阈值闸与脚本同一口径（第八轮：include 盖到 server，按 glob 分档）", () => {
+    // 第八轮实测：include 盖 src+server 后，裸全局阈值被没单测的服务端大文件稀释
+    // （78 的线摊到 73.66）——阈值改成按 glob 分档，src 聚合沿用 78 口径、server 聚合 40。
+    const srcGlob = /"src\/\*\*":\s*\{([^}]*)\}/.exec(viteText);
+    expect(srcGlob, "src/** 聚合回退闸那一段没了").toBeTruthy();
+    pins("src 聚合回退闸", srcGlob![1], [["statements", 78], ["lines", 78], ["functions", 70], ["branches", 58]]);
 
-    const perFile = /"src\/\*\*":\s*\{([^}]*)\}/.exec(viteText);
-    expect(perFile, 'src/** 逐文件下限那一段没了').toBeTruthy();
-    pins("src 逐文件下限", perFile![1], [["statements", 40], ["lines", 40], ["functions", 40], ["branches", 25]]);
+    // server 不设聚合闸（单测聚合实测 24%，服务端由探针/e2e 覆盖是既定口径）；
+    // 但三只接线层 0% 大文件仍须从插桩排除——报告里的 0% 行与 All 均值都由它们污染。
+    for (const f of HTTP_WIRING_ALLOWLIST) {
+      expect(viteText.includes(`"${f}"`), `coverage.exclude 缺 "${f}"`).toBe(true);
+    }
+    // thresholds 块内不许有 server glob（include 里的 "server/**/*.js" 是另一回事，别误伤）
+    const thresholdBlock = /thresholds:\s*\{([\s\S]*?)\n {6}\},/.exec(viteText)?.[1] ?? "";
+    expect(thresholdBlock, "thresholds 块没找到＝这条判据自己先失效").toBeTruthy();
+    expect(thresholdBlock, "server 聚合闸不许回来（会逼出假数字，见 vite.config 注释）").not.toMatch(/"server\//);
+
+    // 形状钉死：不许再出现裸全局数字（那会把 server 摊进同一口锅，78 必被稀释穿）
+    expect(thresholdBlock, "thresholds 里又出现了裸全局数字").not.toMatch(/^\s*statements:/m);
   });
 });

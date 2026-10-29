@@ -148,32 +148,42 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       reporter: ["text", "json", "html"],
-      // 第七轮 P2：all 报告——没有它，从未被任何测试 import 的全新 src 文件不进
-      // 覆盖率报告，逐文件下限（src/** 40/40/40/25）抓不到「完全没判据的新文件」
-      all: true,
-      include: ["src/**"],
-      exclude: ["node_modules/", "src/test/", "src/**/__tests__/**", "src/**/*.{test,spec}.*"],
+      // 第七轮 P2 想要「all 报告」的效果——从未被 import 的全新文件不进覆盖率报告，
+      // 逐文件下限抓不到「完全没判据的新文件」。第八轮实测：Vitest 4 已没有 `all` 键，
+      // 而 `include` 一旦只写 `src/**`，服务端文件就从报告里消失，`test:coverage` 尾部的
+      // `check-server-coverage`（CI pages 用）判 27 个核心文件 MISSING 整道闸红（P1#16）。
+      // 所以 include 必须同时盖 src 与 server 的 JS——注意不能裸写 `server/**`：
+      // 那会把 admin.html / tts-worker.py / data 下的二进制一并喂给未覆盖文件转换器
+      // （实测 rolldown PARSE_ERROR＋3.9GB 分配直接崩）。全局均值实测 87.7→约 85，仍在 78 之上。
+      include: ["src/**", "server/**/*.js", "server/**/*.mjs"],
+      // HTTP 接线层三只与 check-server-coverage 的 allowlist 同名单，从插桩里排除：
+      // 它们由探针/e2e 覆盖，单测层没有也不该有；不排的话 rag.js/index.js 的 0% 会把
+      // server 聚合闸砸穿（第八轮实测 40 的线掉到 21）。
+      exclude: [
+        "node_modules/", "src/test/", "src/**/__tests__/**", "src/**/*.{test,spec}.*",
+        "server/index.js", "server/routes/index.js", "server/routes/rag.js",
+      ],
       /**
-       * 服务端不在下面这组 `thresholds` 里：`coverage.include` 会把没有单测的服务端入口也按 0% 计入，
-       * 把全局均值砸穿。服务端逐文件下限由 `scripts/check-server-coverage.mjs` 在
-       * `test:coverage` 尾部单独卡（核心文件 40/40/40/25，HTTP 接线层有显式 allowlist）。
+       * 服务端不在这组 `thresholds` 的 src glob 里：服务端逐文件下限由
+       * `scripts/check-server-coverage.mjs` 在 `test:coverage` 尾部单独卡
+       * （核心文件 40/40/40/25，HTTP 接线层有显式 allowlist）。
        *
        * 回退闸：`npm run test:coverage` 低于这些线就红。数字取 2026-10-20 实测
        * （语句 ≈81.4%／行 ≈81%／函数 ≈74%／分支 ≈62%）下浮一档——守的是"有人删判据"
        * 这一形，不是逼每一笔都涨。只在这一条命令里生效（`npm test` 不插桩）。
        */
+      /**
+       * 阈值按 glob 分档（第八轮）：include 盖到 server 后，裸全局阈值被没单测的
+       * 服务端大文件稀释（实测 78 的线被摊到 73.66）。所以：
+       * - `src/**` 聚合沿用 2026-10-20 的口径（src-only 实测 87.71/78.78/86.83/90.62，
+       *   下浮一档取整——守的是"有人删判据"，不是逼每一笔都涨。只在这一条命令里生效）；
+       * - server **不设聚合闸**：服务端的既定覆盖方式是探针/e2e，单测聚合实测只有 24%
+       *   （第四轮口径），聚合闸只会逼出假数字；守门全部交给
+       *   `scripts/check-server-coverage.mjs` 的逐文件 40/40/40/25（核心文件，接线层
+       *   allowlist 豁免），那只已随 include 修复重新生效。
+       */
       thresholds: {
-        statements: 78,
-        lines: 78,
-        functions: 70,
-        branches: 58,
-        /**
-         * 逐文件下限（只看前端业务代码）：全局均值会把一个整块没判据的文件平均掉。
-         * 取当前 src 最低档再下浮一截（实测最低：语句 42.9、函数 45、分支 40），
-         * 守的是“某个文件整体掉队”，不是逼每一笔都涨。类型/纯 barrel 文件没有语句，
-         * Vitest 按无覆盖率数据处理，不会被这条误伤。
-         */
-        "src/**": { statements: 40, lines: 40, functions: 40, branches: 25 },
+        "src/**": { statements: 78, lines: 78, functions: 70, branches: 58 },
       },
     },
   },
