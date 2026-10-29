@@ -10,7 +10,7 @@ import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   saveMap, loadMap, deleteMap, saveGraph, loadGraph, deleteGraph,
-  saveNote, saveSummary, deleteNotesByChapter,
+  saveNote, saveSummary, saveSummaryDeduped, deleteNotesByChapter,
 } from "@/db/repositories";
 import { getUserDB, setCurrentUser } from "@/db/database";
 
@@ -171,5 +171,21 @@ describe("saveSummary/saveNote 的 boolean 契约", () => {
       id: "s-ok", novelId: NOVEL, chapterId: "c1", chapterTitle: "t", content: "b",
       tokensUsed: 0, createdAt: 1, updatedAt: 1, type: "chapter",
     } as never)).resolves.toBe(true);
+  });
+});
+
+// 第八轮 P2（制作人拍板④）：两标签并发总结同章——各自 uuid 落两条，云端各推一条、
+// 界面只显示一条。saveSummaryDeduped 在 **IndexedDB 事务内**重查再写（同作用域事务
+// 跨标签由浏览器串行）：后到者复用先到者的 id，内容 LWW 覆盖。不动 schema、不动 id 语义。
+describe("saveSummaryDeduped 的事务内去重（第八轮 P2）", () => {
+  it("并发双写同章 ⇒ 只落一行", async () => {
+    const base = { novelId: NOVEL, chapterId: "c-race", type: "chapter" as const, chapterTitle: "t", tokensUsed: 0 };
+    await Promise.all([
+      saveSummaryDeduped({ ...base, content: "A" }),
+      saveSummaryDeduped({ ...base, content: "B" }),
+    ]);
+    const rows = await getUserDB().summaries.where({ novelId: NOVEL, chapterId: "c-race", type: "chapter" }).toArray();
+    expect(rows, "两条不同 uuid＝云端两份、界面一份").toHaveLength(1);
+    expect(rows[0].content).toMatch(/^[AB]$/);
   });
 });

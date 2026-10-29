@@ -12,7 +12,7 @@ import type { Agent, AgentContext, AgentResult, AnalysisMetadata, MapData, TaskT
 import { TaskType } from "@/agents/types";
 import { runAgentTask as runAgentTaskPure, formatAPIError, type TaskStatusHooks } from "@/agents/runTask";
 import { getProvider } from "@/api/registry";
-import { saveSummary, saveMap, saveGraph, deleteMap, loadChapters, loadNovel } from "@/db/repositories";
+import { saveSummaryDeduped, saveMap, saveGraph, deleteMap, loadChapters, loadNovel } from "@/db/repositories";
 import { showToast } from "@/lib/toast-store";
 import { scheduleCellPushGated, scheduleStackPushGated } from "@/hooks/useCloudCellSync";
 import { getUserDB } from "@/db/database";
@@ -274,21 +274,17 @@ export function useSummarizer() {
         // 任务回执里。多章形状下一章失败整包 success:true，没有这道闸占位就会被存成
         // 该章的"总结"，卡片上挂一句错误文案当分析。返回值＝真正落库的条数。
         if (s.content.startsWith("总结生成失败:")) continue;
-        // Reuse existing ID for same (novelId, chapterId, type) — server upserts by ID, can't signal deletes
-        const existing = await getUserDB().summaries.where({ novelId, chapterId, type: "chapter" }).first();
-        const summary: SummaryItem = {
-          id: existing?.id || uuid(), novelId, chapterId,
-          chapterTitle: s.chapterTitle, content: s.content,
-          tokensUsed: s.tokens, createdAt: existing?.createdAt || Date.now(), updatedAt: Date.now(), type: "chapter",
+        // 第八轮 P2：事务内重查再写——两标签并发总结同章不再落两条不同 uuid
+        const ok = await saveSummaryDeduped({
+          novelId, chapterId, type: "chapter",
+          chapterTitle: s.chapterTitle, content: s.content, tokensUsed: s.tokens,
           usedFallback, truncated,
-        };
-        await saveSummary(summary).then((ok) => {
-          // 第八轮 P2：写库失败不许装成功——不进内存、不上云、不计数
-          if (!ok) return;
-          addSummary(summary);
-          void scheduleCellPushGated(novelId, "summaries");
-          savedCount++;
         });
+        if (!ok) continue;
+        const saved = await getUserDB().summaries.where({ novelId, chapterId, type: "chapter" }).first();
+        if (saved) addSummary(saved as SummaryItem & { novelId: string });
+        void scheduleCellPushGated(novelId, "summaries");
+        savedCount++;
       }
       return savedCount;
     },
@@ -299,17 +295,17 @@ export function useSummarizer() {
     async (novelId: string, result: { success: boolean; data?: unknown; error?: string; tokensUsed?: number }, type: SummaryItem["type"], title: string, chapterId: string) => {
       if (!result.success || !result.data) return;
       const data = result.data as { content: string; usedFallback?: boolean };
-      // Reuse existing ID for same (novelId, chapterId, type) — server upserts by ID, can't signal deletes
-      const existing = await getUserDB().summaries.where({ novelId, chapterId, type }).first();
-      const summary: SummaryItem = {
-        id: existing?.id || uuid(), novelId, chapterId,
+      // 第八轮 P2：事务内重查再写（同 saveChapterSummary）——并发双写同格不再落两条
+      const ok = await saveSummaryDeduped({
+        novelId, chapterId, type,
         chapterTitle: title + (data.usedFallback ? "（精简版）" : ""),
-        content: data.content, tokensUsed: result.tokensUsed || 0, createdAt: existing?.createdAt || Date.now(), updatedAt: Date.now(), type,
+        content: data.content, tokensUsed: result.tokensUsed || 0,
         usedFallback: data.usedFallback,
-      };
-      // 第八轮 P2：写库失败要说出来——不进内存、不上云（返回值由调用方 toast）
-      if (!(await saveSummary(summary))) return;
-      addSummary(summary);
+      });
+      // 第八轮 P2：写库失败要说出来——不进内存、不上云
+      if (!ok) return;
+      const saved = await getUserDB().summaries.where({ novelId, chapterId, type }).first();
+      if (saved) addSummary(saved as SummaryItem & { novelId: string });
       void scheduleCellPushGated(novelId, "summaries");
     },
     [addSummary]

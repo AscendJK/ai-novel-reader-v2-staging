@@ -27,6 +27,7 @@ const m = vi.hoisted(() => ({
   graphRun: vi.fn(),
   mapRun: vi.fn(),
   saveSummary: vi.fn(),
+  saveSummaryDeduped: vi.fn(async () => true),
   saveMap: vi.fn(async () => true),
   saveGraph: vi.fn(async () => true),
   deleteMap: vi.fn(async () => true),
@@ -63,6 +64,7 @@ vi.mock("@/db/repositories", async (importOriginal) => {
   return {
     ...actual,
     saveSummary: m.saveSummary,
+    saveSummaryDeduped: m.saveSummaryDeduped,
     saveMap: m.saveMap,
     saveGraph: m.saveGraph,
     deleteMap: m.deleteMap,
@@ -155,7 +157,8 @@ beforeEach(() => {
   }));
   m.loadNovel.mockResolvedValue(NOVEL_OBJ);
   m.loadChapters.mockResolvedValue(CHAPTERS);
-  m.saveSummary.mockResolvedValue(true); // 第八轮 P2：saveSummary 改 boolean 契约（undefined＝失败）
+  m.saveSummary.mockResolvedValue(true);
+  m.saveSummaryDeduped.mockResolvedValue(true); // 第八轮 P2：hook 改走事务内去重助手
   m.saveMap.mockResolvedValue(true);
   m.saveGraph.mockResolvedValue(true);
   m.deleteMap.mockResolvedValue(true);
@@ -192,8 +195,8 @@ describe("批量总结所有章节", () => {
     await act(async () => { await hook.result.current.summarizeAllChapters(); });
 
     expect(m.summarizerRun.mock.calls.map((c) => c[0].chapterIds[0])).toEqual(["c2", "c3"]);
-    expect(m.saveSummary).toHaveBeenCalledTimes(1);
-    expect(m.saveSummary.mock.calls[0][0]).toMatchObject({
+    expect(m.saveSummaryDeduped).toHaveBeenCalledTimes(1);
+    expect(m.saveSummaryDeduped.mock.calls[0][0]).toMatchObject({
       novelId: NOVEL,
       chapterId: "c2",
       content: "总结-c2",
@@ -212,7 +215,7 @@ describe("批量总结所有章节", () => {
     await act(async () => { await hook.result.current.summarizeAllChapters(); });
 
     expect(m.summarizerRun).not.toHaveBeenCalled();
-    expect(m.saveSummary).not.toHaveBeenCalled();
+    expect(m.saveSummaryDeduped).not.toHaveBeenCalled();
     expect(m.statusCalls).toContain("所有章节已有总结");
   });
 
@@ -234,10 +237,10 @@ describe("批量总结所有章节", () => {
   // 第八轮 P2：saveSummary 落库失败（配额满/库被占）被旧契约吞掉——hook 照样计成功、
   // 界面报成功、刷新即丢；熔断那格 lastError 又只看 result.error，saved===0 时是「未知」。
   // 新契约：saveSummary 返回 boolean，saved===0 计失败且根因写明「写库」。
-  it("写库失败（saveSummary 回 false/undefined）连败 3 章 ⇒ 熔断且根因说「写库」而不是「未知」", async () => {
+  it("写库失败（saveSummaryDeduped 回 false）连败 3 章 ⇒ 熔断且根因说「写库」而不是「未知」", async () => {
     m.summaryToArray.mockResolvedValue([]);
     m.summarizerRun.mockResolvedValue({ success: true, data: { summaries: [{ chapterTitle: "第一章", content: "正文", tokens: 1 }] }, tokensUsed: 0 });
-    m.saveSummary.mockResolvedValue(undefined as unknown as boolean); // 旧契约吞错后的返回形状
+    m.saveSummaryDeduped.mockResolvedValue(false); // 写库失败的 boolean 契约
 
     const hook = setup();
     await act(async () => { await hook.result.current.summarizeAllChapters(); });
@@ -257,7 +260,7 @@ describe("批量总结所有章节", () => {
     await act(async () => { await hook.result.current.summarizeAllChapters(); });
 
     expect(m.summarizerRun).toHaveBeenCalledTimes(3);
-    expect(m.saveSummary).toHaveBeenCalledTimes(3);
+    expect(m.saveSummaryDeduped).toHaveBeenCalledTimes(3);
     expect(m.statusCalls).not.toContain("所有章节已有总结");
   });
 
@@ -280,7 +283,7 @@ describe("批量总结所有章节", () => {
     const hook = setup();
     await act(async () => { await hook.result.current.summarizeAllChapters(); });
 
-    const savedChapterIds = m.saveSummary.mock.calls.map((c) => (c[0] as { chapterId: string }).chapterId);
+    const savedChapterIds = m.saveSummaryDeduped.mock.calls.map((c) => (c[0] as { chapterId: string }).chapterId);
     expect(savedChapterIds, "占位行不许进库（c2 跳过，c1/c3 照旧）").toEqual(["c1", "c3"]);
     expect(useAiTaskStore.getState().errorByNovel[NOVEL], "占位＝该章失败，回执要说出来").toBe("批量总结完成，1 章失败");
   });
@@ -292,7 +295,7 @@ describe("批量总结所有章节", () => {
     await act(async () => { await hook.result.current.summarizeAllChapters({ skipExisting: false }); });
 
     expect(m.summarizerRun).toHaveBeenCalledTimes(3);
-    expect(m.saveSummary).toHaveBeenCalledTimes(3);
+    expect(m.saveSummaryDeduped).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -302,8 +305,8 @@ describe("全书类总结", () => {
     await act(async () => { await hook.result.current.generateGlobalSummary(); });
 
     expect(m.globalRun).toHaveBeenCalledTimes(1);
-    expect(m.saveSummary).toHaveBeenCalledTimes(1);
-    expect(m.saveSummary.mock.calls[0][0]).toMatchObject({
+    expect(m.saveSummaryDeduped).toHaveBeenCalledTimes(1);
+    expect(m.saveSummaryDeduped.mock.calls[0][0]).toMatchObject({
       novelId: NOVEL,
       chapterId: "__global__",
       chapterTitle: "全书总结（精简版）",
@@ -320,7 +323,7 @@ describe("全书类总结", () => {
     const hook = setup();
     await act(async () => { await hook.result.current.generateGlobalSummary(); });
 
-    expect(m.saveSummary).not.toHaveBeenCalled();
+    expect(m.saveSummaryDeduped).not.toHaveBeenCalled();
     expect(useAiTaskStore.getState().errorByNovel[NOVEL]).toBe("厂商拒绝");
   });
 
@@ -329,7 +332,7 @@ describe("全书类总结", () => {
     await act(async () => { await hook.result.current.generateCharacterAnalysis(); });
     await act(async () => { await hook.result.current.generateTimeline(); });
 
-    const rows = m.saveSummary.mock.calls.map((c) => c[0]);
+    const rows = m.saveSummaryDeduped.mock.calls.map((c) => c[0]);
     expect(rows).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "characters", chapterId: "__characters__", content: "人物关系" }),
       expect.objectContaining({ type: "timeline", chapterId: "__timeline__", content: "时间线" }),

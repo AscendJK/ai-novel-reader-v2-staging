@@ -473,8 +473,7 @@ export async function deleteNovel(novelId: string): Promise<boolean> {
 
 // 第八轮 P2：返回 boolean（与 saveMap/saveGraph 同一口径）——旧形状吞错只 console.error，
 // 调用方把失败当成功：savedCount 照加、界面报成功、刷新即丢。
-export async function saveSummary(summary: SummaryItem & { novelId: string }): Promise<boolean> {
-  try {
+export async function saveSummary(summary: SummaryItem & { novelId: string }): Promise<boolean> {  try {
     await getUserDB().summaries.put({
       id: summary.id, novelId: summary.novelId,
       chapterId: summary.chapterId, chapterTitle: summary.chapterTitle,
@@ -485,6 +484,43 @@ export async function saveSummary(summary: SummaryItem & { novelId: string }): P
     return true;
   } catch (e) {
     console.error("saveSummary failed:", e);
+    return false;
+  }
+}
+
+/**
+ * 第八轮 P2（制作人拍板④）：两标签并发总结同章——各自 uuid 落两条，云端各推一条、
+ * 界面只显示一条。这里在 **IndexedDB 事务内**重查再写（同作用域事务跨标签由浏览器
+ * 串行）：后到者复用先到者的 id，内容按 LWW 覆盖。不动 schema、不改 id 语义。
+ * 返回 false＝写库失败（boolean 契约，同 saveSummary）。
+ */
+export async function saveSummaryDeduped(
+  summary: { novelId: string; chapterId: string; type: SummaryItem["type"]; chapterTitle: string; content: string; tokensUsed?: number; usedFallback?: boolean; truncated?: boolean }
+): Promise<boolean> {
+  try {
+    const db = getUserDB();
+    await db.transaction("rw", db.summaries, async () => {
+      const existing = await db.summaries
+        .where({ novelId: summary.novelId, chapterId: summary.chapterId, type: summary.type })
+        .first();
+      await db.summaries.put({
+        id: existing?.id || crypto.randomUUID(),
+        novelId: summary.novelId,
+        chapterId: summary.chapterId,
+        chapterTitle: summary.chapterTitle,
+        content: summary.content,
+        tokensUsed: summary.tokensUsed ?? 0,
+        createdAt: existing?.createdAt || Date.now(),
+        updatedAt: Date.now(),
+        type: summary.type,
+        usedFallback: summary.usedFallback,
+        truncated: summary.truncated,
+        deleted: 0,
+      });
+    });
+    return true;
+  } catch (e) {
+    console.error("saveSummaryDeduped failed:", e);
     return false;
   }
 }
