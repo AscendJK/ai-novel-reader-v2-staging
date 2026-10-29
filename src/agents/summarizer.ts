@@ -233,34 +233,39 @@ class GlobalSummarizerAgent extends BaseAgent {
 
     try {
       context.onStatus?.("AI 正在生成分析...");
-      const response = await chatWithContextRetry(env, async (b) => {
-        // 用最新预算重建目录与完整 prompt（400 自愈时上下文缩小）。第七轮 P2：目录与
-        // metadataPrompt 曾在闭包外按初始预算算死——R3-22 的第五处（地图/图谱/人物/
-        // 时间线四处已修，全书总览漏了）：窗口大幅收缩的书上第二发仍带同一份大目录，
-        // 再 400 一次即整任务失败。此处 shadowing 重算，与闭包外的初值同名。
-        const chapterList = sampleChapterTitles(chapterLines, Math.floor(computeAvailableInput(b, this.reserve(b)) * 0.25)).text;
-        const metadataPrompt = this.buildMetadataPrompt(novel, chapterList, promptLabel, relevantContent);
-        const reserve = this.reserve(b);
-        const fb = this.buildFallbackPrompt(novel, chapterList, relevantContent, b.contextWindow);
-        const est = estimateTokens(metadataPrompt);
-        const useFb = est >= computeAvailableInput(b, reserve);
-        effectiveFallback = useFb;
-        const useP = useFb ? fb : metadataPrompt;
-        return provider.chat({
-          model: "",
-          messages: [
-            {
-              role: "system",
-              content: "你是一位经验丰富的小说分析专家，擅长从有限信息中提取洞察。当信息不足时，你会诚实地标注推断的不确定性。",
-            },
-            { role: "user", content: useP },
-          ],
-          // 与上面 `computeAvailableInput(b, reserve)` 的输出预留同一个值（同章节路径）
-          max_tokens: reserve,
-          temperature: 0.5,
-          signal: context.signal,
-        });
-      });
+      // 第八轮 P1#9：空正文→关思考重发与章节路径同一处口径（askWithThinkingFallback）——
+      // 思考吃满输出预算的厂商上全书总览此前恒报「API 返回了空内容」且永不重发。
+      const response = await askWithThinkingFallback((thinking) =>
+        chatWithContextRetry(env, async (b) => {
+          // 用最新预算重建目录与完整 prompt（400 自愈时上下文缩小）。第七轮 P2：目录与
+          // metadataPrompt 曾在闭包外按初始预算算死——R3-22 的第五处（地图/图谱/人物/
+          // 时间线四处已修，全书总览漏了）：窗口大幅收缩的书上第二发仍带同一份大目录，
+          // 再 400 一次即整任务失败。此处 shadowing 重算，与闭包外的初值同名。
+          const chapterList = sampleChapterTitles(chapterLines, Math.floor(computeAvailableInput(b, this.reserve(b)) * 0.25)).text;
+          const metadataPrompt = this.buildMetadataPrompt(novel, chapterList, promptLabel, relevantContent);
+          const reserve = this.reserve(b);
+          const fb = this.buildFallbackPrompt(novel, chapterList, relevantContent, b.contextWindow);
+          const est = estimateTokens(metadataPrompt);
+          const useFb = est >= computeAvailableInput(b, reserve);
+          effectiveFallback = useFb;
+          const useP = useFb ? fb : metadataPrompt;
+          return provider.chat({
+            model: "",
+            messages: [
+              {
+                role: "system",
+                content: "你是一位经验丰富的小说分析专家，擅长从有限信息中提取洞察。当信息不足时，你会诚实地标注推断的不确定性。",
+              },
+              { role: "user", content: useP },
+            ],
+            // 与上面 `computeAvailableInput(b, reserve)` 的输出预留同一个值（同章节路径）
+            max_tokens: reserve,
+            temperature: 0.5,
+            thinking,
+            signal: context.signal,
+          });
+        }),
+      );
 
       // 防御：即使 API 返回 200，空内容也视为失败，避免保存空白分析
       if (!response.content || !response.content.trim()) {

@@ -6,7 +6,7 @@ import type { AgentContext, AgentResult } from "./types";
 import { TaskType } from "./types";
 import type { AgentEnvironment } from "./base-agent";
 import { BaseAgent } from "./base-agent";
-import { getRelevantContent, chatWithContextRetry, sampleChapterTitles } from "./utils";
+import { getRelevantContent, chatWithContextRetry, sampleChapterTitles, askWithThinkingFallback } from "./utils";
 import { estimateTokens, computeAvailableInput, resolveOutputReserve, type TokenBudget } from "@/api/token-manager";
 
 /**
@@ -61,30 +61,35 @@ class CharacterAnalysisAgent extends BaseAgent {
 
     try {
       context.onStatus?.("AI 正在生成分析...");
-      const response = await chatWithContextRetry(env, async (b) => {
-        // 400 自愈时用最新预算重新抽样、重装提示词，并重新决定是否走精简版
-        // （预留与请求同一个数，见 `reserve`）
-        const reserve = this.reserve(b);
-        const chapterList = sampleDirectory(b, reserve);
-        const prompt = this.buildPrompt(novel, chapterList, relevantContent, promptLabel);
-        const useFb = estimateTokens(prompt) >= computeAvailableInput(b, reserve);
-        effectiveFallback = useFb;
-        const useP = useFb
-          ? `请根据小说《${novel.title}》的章节目录分析人物关系。\n\n章节目录：\n${chapterList}\n\n请分析主要人物的关系网络、性格特征与成长变化。`
-          : prompt;
-        return provider.chat({
-          model: "",
-          messages: [
-            { role: "system", content: "你是一位资深的小说人物分析师，擅长深入剖析角色性格、关系网络和人物弧光。" },
-            { role: "user", content: useP },
-          ],
-          // 与上面 `computeAvailableInput(b, reserve)` 同一个值：请求超过预留量会在
-          // 严格校验 input+max_tokens≤context 的服务商触发 400
-          max_tokens: reserve,
-          temperature: 0.4,
-          signal: context.signal,
-        });
-      });
+      // 第八轮 P1#9：空正文→关思考重发与章节/地图/图谱同一处口径——思考吃满输出预算的
+      // 厂商上这一项此前恒报「API 返回了空内容」且永不重发。
+      const response = await askWithThinkingFallback((thinking) =>
+        chatWithContextRetry(env, async (b) => {
+          // 400 自愈时用最新预算重新抽样、重装提示词，并重新决定是否走精简版
+          // （预留与请求同一个数，见 `reserve`）
+          const reserve = this.reserve(b);
+          const chapterList = sampleDirectory(b, reserve);
+          const prompt = this.buildPrompt(novel, chapterList, relevantContent, promptLabel);
+          const useFb = estimateTokens(prompt) >= computeAvailableInput(b, reserve);
+          effectiveFallback = useFb;
+          const useP = useFb
+            ? `请根据小说《${novel.title}》的章节目录分析人物关系。\n\n章节目录：\n${chapterList}\n\n请分析主要人物的关系网络、性格特征与成长变化。`
+            : prompt;
+          return provider.chat({
+            model: "",
+            messages: [
+              { role: "system", content: "你是一位资深的小说人物分析师，擅长深入剖析角色性格、关系网络和人物弧光。" },
+              { role: "user", content: useP },
+            ],
+            // 与上面 `computeAvailableInput(b, reserve)` 同一个值：请求超过预留量会在
+            // 严格校验 input+max_tokens≤context 的服务商触发 400
+            max_tokens: reserve,
+            temperature: 0.4,
+            thinking,
+            signal: context.signal,
+          });
+        }),
+      );
 
       return {
         success: true,
@@ -164,28 +169,32 @@ class TimelineAgent extends BaseAgent {
 
     try {
       context.onStatus?.("AI 正在生成分析...");
-      const response = await chatWithContextRetry(env, async (b) => {
-        // 400 自愈时用最新预算重新抽样、重装提示词，并重新决定是否走精简版
-        const reserve = this.reserve(b);
-        const chapterList = sampleDirectory(b, reserve);
-        const prompt = this.buildPrompt(novel, chapterList, relevantContent, promptLabel);
-        const useFb = estimateTokens(prompt) >= computeAvailableInput(b, reserve);
-        effectiveFallback = useFb;
-        const useP = useFb
-          ? `请根据《${novel.title}》的章节目录推断剧情时间线。\n章节目录：\n${chapterList}\n\n请按时间顺序逐条列出关键事件（不要在列表项内使用子列表），每个事件格式：\n1. **【事件名称】**（第X章 · 类型）发生了什么。→ 因果关系。\n\n标注"基于目录推断"。`
-          : prompt;
-        return provider.chat({
-          model: "",
-          messages: [
-            { role: "system", content: "你是一位资深的小说剧情分析师，擅长提取和梳理剧情时间线。" },
-            { role: "user", content: useP },
-          ],
-          // 与上面 `computeAvailableInput(b, reserve)` 同一个值（同人物分析 Agent）
-          max_tokens: reserve,
-          temperature: 0.4,
-          signal: context.signal,
-        });
-      });
+      // 第八轮 P1#9：同人物分析——空正文→关思考重发在这里补上
+      const response = await askWithThinkingFallback((thinking) =>
+        chatWithContextRetry(env, async (b) => {
+          // 400 自愈时用最新预算重新抽样、重装提示词，并重新决定是否走精简版
+          const reserve = this.reserve(b);
+          const chapterList = sampleDirectory(b, reserve);
+          const prompt = this.buildPrompt(novel, chapterList, relevantContent, promptLabel);
+          const useFb = estimateTokens(prompt) >= computeAvailableInput(b, reserve);
+          effectiveFallback = useFb;
+          const useP = useFb
+            ? `请根据《${novel.title}》的章节目录推断剧情时间线。\n章节目录：\n${chapterList}\n\n请按时间顺序逐条列出关键事件（不要在列表项内使用子列表），每个事件格式：\n1. **【事件名称】**（第X章 · 类型）发生了什么。→ 因果关系。\n\n标注"基于目录推断"。`
+            : prompt;
+          return provider.chat({
+            model: "",
+            messages: [
+              { role: "system", content: "你是一位资深的小说剧情分析师，擅长提取和梳理剧情时间线。" },
+              { role: "user", content: useP },
+            ],
+            // 与上面 `computeAvailableInput(b, reserve)` 同一个值（同人物分析 Agent）
+            max_tokens: reserve,
+            temperature: 0.4,
+            thinking,
+            signal: context.signal,
+          });
+        }),
+      );
 
       return {
         success: true,
