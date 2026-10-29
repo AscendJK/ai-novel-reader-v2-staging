@@ -105,6 +105,16 @@ export function clearPendingLeave(novelId: string): void {
   write(rows.filter((r) => !(r.novelId === novelId && r.leaveSent && r.cloudSent)));
 }
 
+/**
+ * 重导／备份恢复把这本亲手弄回来了 ⇒ 两半句账**整行作废**（第八轮 P1）。
+ * 旧形状只 `clearRetired`：旧行（尤其 leaveSent=true、cloudSent=false 的半句）留在账上，
+ * `enqueuePendingLeave` 按 novelId 去重挡住新账、补发又过滤 leaveSent ⇒ 重导后再删，
+ * 那句 leave 永远说不出口，账号上的 join 回不去。撤销是删除语义自己的另一半。
+ */
+export function cancelPendingRetreats(novelId: string): void {
+  write(read().filter((r) => r.novelId !== novelId));
+}
+
 /** 云上那半句说完了（`replayRetreats` 报"真摘成"的那些行；没有格可摘也算说完） */
 export function markCloudDelivered(novelIds: string[]): void {
   if (novelIds.length === 0) return;

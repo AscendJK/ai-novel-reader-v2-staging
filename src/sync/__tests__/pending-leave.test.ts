@@ -22,6 +22,7 @@ import {
   clearPendingLeave,
   markCloudDelivered,
   flushPendingLeaves,
+  cancelPendingRetreats,
 } from "../pending-leave";
 
 const KEY = "novel-reader-pending-leave";
@@ -108,5 +109,18 @@ describe("pending leave 队列", () => {
     localStorage.setItem(userKey(KEY), JSON.stringify(["legacy-1"]));
     expect(getPendingLeaves()).toEqual(["legacy-1"]);
     expect(getPendingCloudHalves()).toEqual([]);
+  });
+
+  it("第八轮 P1：重导同书 ⇒ 撤销删除账两半（enqueue 命中旧行不再挡路，补发不再摘刚回来的书）", () => {
+    // 首删：后端那半说完了（leaveSent），云上那半欠着 ⇒ 行保留在账上
+    enqueuePendingLeave("n1", "f".repeat(64));
+    clearPendingLeave("n1");
+    expect(getPendingRetreats().map((r) => r.novelId)).toEqual(["n1"]);
+    // 用户把书导回来了 ⇒ 两半账一起作废
+    cancelPendingRetreats("n1");
+    expect(getPendingRetreats(), "重导即撤销：账上不许再留这一行").toEqual([]);
+    // 重导后再删一次：enqueue 不许被旧行挡住
+    enqueuePendingLeave("n1", "f".repeat(64));
+    expect(getPendingLeaves(), "重导后再删，后端那半句必须重新记账").toEqual(["n1"]);
   });
 });

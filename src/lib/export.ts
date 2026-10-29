@@ -1,6 +1,7 @@
 import { sharedDB, getUserDB } from "@/db/database";
 import { userKey, getCurrentUsername, isSensitiveSettingKey } from "@/lib/user-utils";
 import { useNovelStore } from "@/stores/novel-store";
+import { cancelPendingRetreats } from "@/sync/pending-leave";
 
 function download(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -253,13 +254,14 @@ export async function importFromJSON(file: File): Promise<{
   // 甲：书名行没写（被跳过或备份没带）时，按 `(novelId,index)` 补进来的缺章数——回执要单列一句，
   // 不混进 `skippedNewer`（那一格数的仍是"本机更新、没被盖掉"的行）
   let restoredCount = 0;
+  // 这次真写进去书名行的那些（第八轮 P1：事务结束后拿它撤销删除账两半）
+  const importedNovelIds = new Set<string>();
 
   // Dexie 的 TS 重载最多支持 4 个表参数（运行时支持更多），与 repositories.ts
   // 里的处理保持一致用断言绕过
   await (udb.transaction as (...args: unknown[]) => Promise<void>)("rw",
     udb.novels, udb.chapters, udb.chapterBodies, udb.summaries, udb.notes, udb.maps, udb.graphs,
     async () => {
-      const importedNovelIds = new Set<string>();
       // 本机某本书**已有的章节序号**（甲的存在性判据）。只读目录行——A5 之后正文在另一张表，
       // 这一发搬不进正文，一本 3000 章的书读回来的也是 3000 条小记录。
       const indexesCache = new Map<string, Set<number>>();
@@ -362,6 +364,13 @@ export async function importFromJSON(file: File): Promise<{
         graphCount++;
       }
     });
+  // 第八轮 P1：这次真写进去书名行的书＝用户亲手把它们弄回来了——两半句删除账整行作废。
+  // 不做的话旧行（尤其 leaveSent=true、cloudSent=false 的半句）留在账上：enqueue 按 novelId
+  // 去重挡住新账、补发又过滤 leaveSent ⇒ 重导后再删，那句 leave 永远说不出去。
+  // （书名行被「本机更新」跳过的那些不算"弄回来"，账照旧。）
+  for (const id of importedNovelIds) {
+    try { cancelPendingRetreats(id); } catch { /* 账读不到就放着：补发那半句本就是幂等的 */ }
+  }
   // Settings go to shared DB —— 但 API 配置不许进来：一份别人给的备份就能往这台机器
   // 灌一把 Key 加 baseUrl，之后所有 AI 请求的去向由给文件的人说了算。丢弃要数得出来，
   // 不许静默（用户会以为"恢复了却找不到自己的服务商"是这功能坏了）。
