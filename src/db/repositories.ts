@@ -471,7 +471,9 @@ export async function deleteNovel(novelId: string): Promise<boolean> {
   return true;
 }
 
-export async function saveSummary(summary: SummaryItem & { novelId: string }): Promise<void> {
+// 第八轮 P2：返回 boolean（与 saveMap/saveGraph 同一口径）——旧形状吞错只 console.error，
+// 调用方把失败当成功：savedCount 照加、界面报成功、刷新即丢。
+export async function saveSummary(summary: SummaryItem & { novelId: string }): Promise<boolean> {
   try {
     await getUserDB().summaries.put({
       id: summary.id, novelId: summary.novelId,
@@ -480,8 +482,10 @@ export async function saveSummary(summary: SummaryItem & { novelId: string }): P
       createdAt: summary.createdAt, updatedAt: summary.updatedAt, type: summary.type,
       usedFallback: summary.usedFallback, truncated: summary.truncated, deleted: summary.deleted,
     });
+    return true;
   } catch (e) {
     console.error("saveSummary failed:", e);
+    return false;
   }
 }
 
@@ -538,9 +542,10 @@ export interface NoteItem {
   deleted?: number;
 }
 
-export async function saveNote(note: NoteItem): Promise<void> {
-  try { await getUserDB().notes.put({ ...note }); }
-  catch (e) { console.error("saveNote failed:", e); }
+// 第八轮 P2：同 saveSummary——boolean 契约，失败不许吞成成功
+export async function saveNote(note: NoteItem): Promise<boolean> {
+  try { await getUserDB().notes.put({ ...note }); return true; }
+  catch (e) { console.error("saveNote failed:", e); return false; }
 }
 
 export async function loadNotes(novelId: string): Promise<NoteItem[]> {

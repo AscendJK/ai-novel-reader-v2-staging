@@ -282,10 +282,13 @@ export function useSummarizer() {
           tokensUsed: s.tokens, createdAt: existing?.createdAt || Date.now(), updatedAt: Date.now(), type: "chapter",
           usedFallback, truncated,
         };
-        await saveSummary(summary);
-        addSummary(summary);
-        void scheduleCellPushGated(novelId, "summaries");
-        savedCount++;
+        await saveSummary(summary).then((ok) => {
+          // 第八轮 P2：写库失败不许装成功——不进内存、不上云、不计数
+          if (!ok) return;
+          addSummary(summary);
+          void scheduleCellPushGated(novelId, "summaries");
+          savedCount++;
+        });
       }
       return savedCount;
     },
@@ -304,7 +307,8 @@ export function useSummarizer() {
         content: data.content, tokensUsed: result.tokensUsed || 0, createdAt: existing?.createdAt || Date.now(), updatedAt: Date.now(), type,
         usedFallback: data.usedFallback,
       };
-      await saveSummary(summary);
+      // 第八轮 P2：写库失败要说出来——不进内存、不上云（返回值由调用方 toast）
+      if (!(await saveSummary(summary))) return;
       addSummary(summary);
       void scheduleCellPushGated(novelId, "summaries");
     },
@@ -422,7 +426,12 @@ export function useSummarizer() {
             // R6B-3：整包 success:true 但条条是失败占位 ⇒ 一条都没落＝这一章按失败计，
             // 回执的「N 章失败」才说得出口；正常落库的照旧不算失败。
             const saved = await saveChapterSummary(novel.id, chaptersToSummarize[i].id, result);
-            if (saved === 0) { failedCount++; consecutiveFailures++; }
+            if (saved === 0) {
+              failedCount++;
+              consecutiveFailures++;
+              // 第八轮 P2：saved===0 而代理侧没报错＝写库腿失败——根因写明，不许落「未知」
+              if (!lastError) lastError = "结果没能写进本机库（存储写入失败或被占用），请清出空间后重试";
+            }
             else consecutiveFailures = 0;
           } else {
             failedCount++;

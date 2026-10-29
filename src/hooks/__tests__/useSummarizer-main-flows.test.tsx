@@ -155,7 +155,7 @@ beforeEach(() => {
   }));
   m.loadNovel.mockResolvedValue(NOVEL_OBJ);
   m.loadChapters.mockResolvedValue(CHAPTERS);
-  m.saveSummary.mockResolvedValue(undefined);
+  m.saveSummary.mockResolvedValue(true); // 第八轮 P2：saveSummary 改 boolean 契约（undefined＝失败）
   m.saveMap.mockResolvedValue(true);
   m.saveGraph.mockResolvedValue(true);
   m.deleteMap.mockResolvedValue(true);
@@ -229,6 +229,23 @@ describe("批量总结所有章节", () => {
     const msg = useAiTaskStore.getState().errorByNovel[NOVEL];
     expect(msg).toContain("连续");
     expect(msg, "根因要透传，不许被「N 章失败」盖住").toContain("401");
+  });
+
+  // 第八轮 P2：saveSummary 落库失败（配额满/库被占）被旧契约吞掉——hook 照样计成功、
+  // 界面报成功、刷新即丢；熔断那格 lastError 又只看 result.error，saved===0 时是「未知」。
+  // 新契约：saveSummary 返回 boolean，saved===0 计失败且根因写明「写库」。
+  it("写库失败（saveSummary 回 false/undefined）连败 3 章 ⇒ 熔断且根因说「写库」而不是「未知」", async () => {
+    m.summaryToArray.mockResolvedValue([]);
+    m.summarizerRun.mockResolvedValue({ success: true, data: { summaries: [{ chapterTitle: "第一章", content: "正文", tokens: 1 }] }, tokensUsed: 0 });
+    m.saveSummary.mockResolvedValue(undefined as unknown as boolean); // 旧契约吞错后的返回形状
+
+    const hook = setup();
+    await act(async () => { await hook.result.current.summarizeAllChapters(); });
+
+    expect(m.summarizerRun, "三条都写不进去就得熔断，不许装成功").toHaveBeenCalledTimes(3);
+    const msg = useAiTaskStore.getState().errorByNovel[NOVEL];
+    expect(msg).toContain("连续");
+    expect(msg, "根因要说「存储写入失败」，不许是「未知」").toContain("存储写入失败");
   });
 
   it("R6B-1：软删墓碑不算「已有」——删光之后批量重建要动手", async () => {

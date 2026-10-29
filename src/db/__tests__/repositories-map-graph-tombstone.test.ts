@@ -7,10 +7,10 @@
  * 云端那一格永远被 `deleted` 挡着。
  */
 import "fake-indexeddb/auto";
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   saveMap, loadMap, deleteMap, saveGraph, loadGraph, deleteGraph,
-  saveNote, deleteNotesByChapter,
+  saveNote, saveSummary, deleteNotesByChapter,
 } from "@/db/repositories";
 import { getUserDB, setCurrentUser } from "@/db/database";
 
@@ -145,5 +145,31 @@ describe("deleteNotesByChapter", () => {
     expect(byId.get("n-ch1")?.deleted, "别的章的笔记不许被顺手删").toBeUndefined();
     expect(byId.get("n-old")?.deleted, "已删过的不许重写墓碑时间（会让它永远等不到 GC）").toBe(123);
     expect(byId.get("n-old")?.updatedAt).toBe(123);
+  });
+});
+
+// 第八轮 P2：saveSummary/saveNote 旧契约吞错——put 失败只 console.error，调用方当成功
+// （savedCount 照加、界面报成功、刷新即丢）。改成与 saveMap/saveGraph 同一口径的 boolean。
+describe("saveSummary/saveNote 的 boolean 契约", () => {
+  it("put 失败 ⇒ 返回 false；成功 ⇒ true", async () => {
+    const db = getUserDB();
+    const sumSpy = vi.spyOn(db.summaries, "put").mockRejectedValueOnce(new Error("quota"));
+    await expect(saveSummary({
+      id: "s-x", novelId: NOVEL, chapterId: "c1", chapterTitle: "t", content: "b",
+      tokensUsed: 0, createdAt: 1, updatedAt: 1, type: "chapter",
+    } as never)).resolves.toBe(false);
+    sumSpy.mockRestore();
+
+    const noteSpy = vi.spyOn(db.notes, "put").mockRejectedValueOnce(new Error("quota"));
+    await expect(saveNote({
+      id: "n-x", novelId: NOVEL, chapterId: "c1", chapterTitle: "t", content: "b",
+      source: "manual", sourceLabel: "手动", createdAt: 1, updatedAt: 1,
+    } as never)).resolves.toBe(false);
+    noteSpy.mockRestore();
+
+    await expect(saveSummary({
+      id: "s-ok", novelId: NOVEL, chapterId: "c1", chapterTitle: "t", content: "b",
+      tokensUsed: 0, createdAt: 1, updatedAt: 1, type: "chapter",
+    } as never)).resolves.toBe(true);
   });
 });
