@@ -12,6 +12,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
+import { useEffect } from "react";
 import { useContinuousScroll } from "../useContinuousScroll";
 import { loadChapters } from "@/db/repositories";
 
@@ -35,7 +36,7 @@ vi.mock("@/stores/novel-store", () => ({
 const CHAPTER_H = 1000;
 const WINDOW_A = ["a-0", "a-1", "a-2"];
 const WINDOW_B = ["b-0", "b-1", "b-2"];
-const mk = (id: string, i: number) => ({ id, title: `章${i}`, index: i, content: `正文${i}` });
+const mk = (id: string, i: number) => ({ id, novelId: "novel-1", title: `章${i}`, index: i, content: `正文${i}`, startOffset: 0, endOffset: 10 });
 
 let scrollTopValue = 0;
 let frames: FrameRequestCallback[] = [];
@@ -69,12 +70,13 @@ let control: { scrollToChapter: (id: string) => void } | null = null;
 
 function Host({ ids, omit }: { ids: string[]; omit?: string }) {
   const chapters = ids.map(mk);
-  const r = useContinuousScroll({ novelId: "novel-1", chapters, onChapterChange, enabled: true });
-  control = { scrollToChapter: r.scrollToChapter };
+  const { containerRef, topSentinelRef, bottomSentinelRef, scrollToChapter } = useContinuousScroll({ novelId: "novel-1", chapters, onChapterChange, enabled: true });
+  // effect 上报（render 期赋值会吃 react-hooks 纯度规则）
+  useEffect(() => { control = { scrollToChapter }; });
   return (
-    <div ref={r.containerRef} data-testid="container">
-      <div ref={r.topSentinelRef} />
-      <div ref={r.bottomSentinelRef} />
+    <div ref={containerRef} data-testid="container">
+      <div ref={topSentinelRef} />
+      <div ref={bottomSentinelRef} />
       {chapters.filter((c) => c.id !== omit).map((c) => (
         <section key={c.id} className="chapter-section" data-chapter-id={c.id} />
       ))}

@@ -4,6 +4,7 @@ import { useSummaryStore } from "@/stores/summary-store";
 import { useAPIStore } from "@/stores/api-store";
 import { useUIStore, rehydrateUIPrefs } from "@/stores/ui-store";
 import { rehydrateTTSPrefs } from "@/stores/tts-store";
+import { rehydrateRAGPrefs } from "@/stores/rag-store";
 import { useRAGStore } from "@/stores/rag-store";
 import { loadAllNovels, loadSummaries, cleanupDeletedRecords, deleteUserData, loadNovel } from "@/db/repositories";
 import { getUserDB, setCurrentUser, deleteUserDB } from "@/db/database";
@@ -737,6 +738,7 @@ const applySyncData = useCallback(async (data: SyncData) => {
     // 不重读就还挂着"无身份那一次 boot"从裸键读到的那套——症状是换回自己的名字，屏幕上还是设备默认字号。
     rehydrateUIPrefs();
     rehydrateTTSPrefs();
+    rehydrateRAGPrefs(); // 第八轮 P2：RAG 口味同样按身份分键，登录后重读
 
     // 先注册同步 handler（不触发立即同步）：下方冲突分支里的 syncOnce 需要
     // gatherChanges/applyData 已就位才能工作。周期同步的 t=0 推送仍然推迟到

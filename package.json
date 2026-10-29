@@ -2,6 +2,7 @@
   "name": "ai-novel-reader",
   "private": true,
   "version": "2.8.0",
+  "engines": { "node": ">=22.13" },
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5174",
@@ -36,7 +37,6 @@
     "audit:direct": "node scripts/audit-direct.mjs",
     "audit:discrimination": "node scripts/audit-discrimination.mjs",
     "test:watch": "vitest",
-    "test:ui": "vitest --ui",
     "test:coverage": "vitest run --coverage && node scripts/check-server-coverage.mjs",
     "check:server-coverage": "node scripts/check-server-coverage.mjs",
     "probe:cloud-merge": "node scripts/probe-cloud-merge-rpc.mjs",

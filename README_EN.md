@@ -22,7 +22,7 @@ You can use it without configuring a server (offline mode). Configure a server t
 The backend provides RAG building, data sync, book library management, and other services, running on your own machine.
 
 **Prerequisites**:
-- [Node.js](https://nodejs.org) v18~22 LTS (22 recommended)
+- [Node.js](https://nodejs.org) v22.13+ or 24 LTS (actual requirements of vite 8 / eslint 10 / better-sqlite3 12; v20 needs build tools)
 - [mkcert](https://github.com/FiloSottile/mkcert) (**optional**, enables HTTPS; strongly recommended for iOS users — see the "iOS / iPadOS Connection Guide" below)
 - Python 3.9+ (**optional**, only needed for the "Server Inference" TTS engine: `pip install sherpa-onnx`; all other features work without it)
 

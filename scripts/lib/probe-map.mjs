@@ -50,7 +50,7 @@ export const PROBE_FOR = {
   "server/rag-builder.js": ["probe:rag"],
   // `probe:hash`（同一次补的）：它**直接 import** `database.js` 起一只旧库、让那排
   // `try { ALTER } catch {}` 去升级，再读回三件事实（列有了／旧行还在／fill-once）。
-  "server/database.js": ["probe:backup", "probe:maps", "probe:reupload", "probe:hash"],
+  "server/database.js": ["probe:backup", "probe:maps", "probe:reupload", "probe:hash", "probe:sync-index"],
   // `content-hash.mjs` 是**假地板**：`probe:hash` 用 `pathToFileURL` + 动态 `import()` 在子进程里
   // 直接调它（6 种形状，含大写 64 位、`"abc"`、`+ "g"` 这些必须落 NULL 的），静态 import 图跟不过去；
   // 10-13 新增的 `probe:novels-http` 又从路由那一侧量了同一格（C2：`"NOT-A-HASH"` 必须落 NULL）。
@@ -63,4 +63,6 @@ export const PROBE_FOR = {
   // 仓库外第五档：R-C1 真拉权重并把索引建成、维度对上，R-C2 进度按服务端 current/total 推，
   // R-C3 检索第一条就命中目标章。别把这里的 [] 读成"完全没人管"。
   "server/rag-worker.mjs": [],
+  // probe:tts-gen-timer 钉的是 tts-worker.py 的 gen 计时（R6G-03 写 stdin 起跳）
+  "server/tts-worker.py": ["probe:tts-timer"],
 };

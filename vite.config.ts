@@ -108,7 +108,7 @@ export default defineConfig({
           if (id.includes("d3-force") || id.includes("d3-selection")) {
             return "d3";
           }
-          if (id.includes("react-markdown") || id.includes("remark-gfm") || id.includes("rehype-raw")) {
+          if (id.includes("react-markdown") || id.includes("remark-gfm")) {
             return "markdown";
           }
           if (id.includes("jszip")) {

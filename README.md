@@ -21,11 +21,11 @@
 后端提供 RAG 构建、数据同步、书库管理等服务，运行在你自己的电脑上。
 
 **前置条件**：
-- [Node.js](https://nodejs.org) v18~22 LTS（推荐 22）
+- [Node.js](https://nodejs.org) v22.13+ 或 24 LTS（vite 8 / eslint 10 / better-sqlite3 12 的实际要求；v20 需自备构建工具）
 - [mkcert](https://github.com/FiloSottile/mkcert)（**可选**，用于 HTTPS；iOS 用户强烈推荐，见「iOS / iPadOS 连接指南」）
 - Python 3.9+（**可选**，仅"服务端推理"朗读引擎需要：`pip install sherpa-onnx`；不安装不影响其他功能）
 
-> **Node.js 24+ 用户注意**：`better-sqlite3` 在 Node 24 上缺少预编译二进制，需要 Python 3.x 和 C++ 构建工具。建议使用 **Node.js 22 LTS**。
+> **Node 版本注意**：`better-sqlite3` 12 的预编译覆盖 22.x 与 24.x（Node 20/23 需要自备 Python 3.x 与 C++ 构建工具）。
 
 **方式一：下载后端包（推荐）**
 

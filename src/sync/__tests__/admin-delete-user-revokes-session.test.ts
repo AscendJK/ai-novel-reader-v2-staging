@@ -32,6 +32,10 @@ beforeAll(async () => {
   const app = express();
   app.use(express.json());
   mountAdminRoutes(app);
+  // 第八轮：交互点判据（删号×在线设备）要打 /api/sync/register 的 join 404 臂
+  // @ts-expect-error - 后端 JS 模块无类型声明（同文件头三只 import 的同一先例）
+  const { default: syncRouter } = await import("../../../server/routes/sync.js");
+  app.use("/api/sync", syncRouter);
   server = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => server.once("listening", () => resolve()));
   const addr = server.address() as { port: number };
@@ -75,5 +79,26 @@ describe("A3｜admin 删用户撤销会话", () => {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     expect(res.status).toBe(200);
+  });
+
+  // 第八轮交互点：删号×在线设备——服务端这半边（配合客户端 P1#3 的「自愈只 join」）：
+  // 删号后 join 必须 404（客户端据此登出），不存在"join 不 404 / create 能重建"的缝。
+  it("删号后 join 404（在线设备自愈路径拿不到重建的缝）", async () => {
+    const stamp = Date.now();
+    const victim = `rejoin-${stamp}`;
+    db.createUser(victim);
+    const t = handler.createSession(victim);
+    handler.register(victim, "dev-1", t);
+
+    await realFetch(`${base}/api/admin/users/${victim}`, {
+      method: "DELETE", headers: { Authorization: `Bearer ${adminToken}` },
+    });
+
+    const join = await realFetch(`${base}/api/sync/register`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: victim, mode: "join", clientId: "dev-1" }),
+    });
+    expect(join.status, "join 404＝客户端自愈路径登出，账号无从重建").toBe(404);
+    expect(db.userExists(victim), "users 行必须仍是删干净的状态").toBe(false);
   });
 });

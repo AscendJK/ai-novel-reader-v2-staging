@@ -123,7 +123,7 @@ app.use((err, req, res, _next) => {
         ? "服务器内部错误"
         // 第七轮 P3：剥掉消息里的服务器绝对路径（sendFile ENOENT 会带 repo 全路径，
         // 4xx 回给客户端等于把服务器目录结构说出去）
-        : String(err?.message ?? "请求无效").replace(/[A-Za-z]:\[^\s"]+/g, "[path]").replace(/\/[^\s":]*\/server\/[^\s"]*/g, "[path]").slice(0, 200);
+        : String(err?.message ?? "请求无效").replace(/[A-Za-z]:[\/][^\s"]+/g, "[path]").replace(/[\\/][^\s":]*[\\/]server[\\/][^\s"]*/g, "[path]").slice(0, 200);
   res.status(status).json({ error: message });
 });
 

@@ -27,7 +27,7 @@ const m = vi.hoisted(() => ({
   graphRun: vi.fn(),
   mapRun: vi.fn(),
   saveSummary: vi.fn(),
-  saveSummaryDeduped: vi.fn(async () => true),
+  saveSummaryDeduped: vi.fn(async (_summary?: unknown) => true),
   saveMap: vi.fn(async () => true),
   saveGraph: vi.fn(async () => true),
   deleteMap: vi.fn(async () => true),

@@ -136,6 +136,21 @@ interface RAGState {
 
 const _topKConfig = loadTopKConfig();
 
+/**
+ * 第八轮 P2：登录后 RAG 口味重读。engine/savedCustomModels/downloadedModels/cacheSize
+ * 四格在模块加载时按"当时的身份"读了一次——登出重登（本页不 reload）后仍挂着上一套
+ * （症状：engine 回裸键默认，tfidf 被别的引擎顶掉）。换身份处与 rehydrateTTSPrefs
+ * 同一批调用。
+ */
+export function rehydrateRAGPrefs(): void {
+  useRAGStore.setState({
+    engine: loadPref(),
+    savedCustomModels: loadSavedModels(),
+    downloadedModels: loadDownloadedModels(),
+    cacheSizeMB: loadCacheSize(),
+  });
+}
+
 export const useRAGStore = create<RAGState>((set, get) => ({
   engine: loadPref(),
   savedCustomModels: loadSavedModels(),

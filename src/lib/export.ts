@@ -2,6 +2,7 @@ import { sharedDB, getUserDB } from "@/db/database";
 import { userKey, getCurrentUsername, isSensitiveSettingKey } from "@/lib/user-utils";
 import { useNovelStore } from "@/stores/novel-store";
 import { cancelPendingRetreats } from "@/sync/pending-leave";
+import { clearRetired } from "@/sync/retired-books";
 
 function download(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -369,6 +370,11 @@ export async function importFromJSON(file: File): Promise<{
   // 去重挡住新账、补发又过滤 leaveSent ⇒ 重导后再删，那句 leave 永远说不出去。
   // （书名行被「本机更新」跳过的那些不算"弄回来"，账照旧。）
   for (const id of importedNovelIds) {
+    try {
+      // 第八轮 P2：备份导入同样算"用户亲手弄回来"——retired 记号一并清掉，
+      // 否则这一本的键被记号挡着，同步那一趟永远不把它搬回来/推上去
+      clearRetired(id);
+    } catch { /* 读不到记号就算了 */ }
     try { cancelPendingRetreats(id); } catch { /* 账读不到就放着：补发那半句本就是幂等的 */ }
   }
   // Settings go to shared DB —— 但 API 配置不许进来：一份别人给的备份就能往这台机器

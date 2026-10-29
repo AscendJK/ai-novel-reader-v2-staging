@@ -764,7 +764,9 @@ async function cloudDelete(row) {
       if (r.ok) {
         let back = [];
         try { back = JSON.parse(t || "[]"); } catch (e) { back = []; }
-        lineState = Array.isArray(back) && back.length > 0 ? "deleted" : "gone";
+        // 第八轮 P2：0 行 ≠ "本来就没有"——RLS 把 DELETE 拦掉时也回 0 行空体，
+        // 当 gone 就会把书行留着却把五格删了还报"已删除"（dataDelete:925 同一口径）。
+        lineState = Array.isArray(back) && back.length > 0 ? "deleted" : "rls-blocked";
       } else note = note || ("那一行没删掉，云端回 " + r.status + "：" + cloudBrief(t));
     } catch (e) { note = note || "云端没回话（网络或地址不通）"; }
   }
