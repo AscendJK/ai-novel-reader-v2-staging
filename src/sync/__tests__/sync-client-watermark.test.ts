@@ -543,7 +543,7 @@ describe("第八轮 P2：H9 本机口径扣掉 retired 书的行", () => {
     }) as unknown as Response);
 
     const client = new SyncClient();
-    client.start({ gatherChanges: makeGather, applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} });
+    client.start({ gatherChanges: async () => makeGather(), applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} });
     expect(await client.syncOnce({ force: true })).toBe(true);
 
     expect(
