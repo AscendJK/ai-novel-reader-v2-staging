@@ -212,11 +212,25 @@ function splitBySentence(text: string, maxLength: number): { raw: string; text: 
   for (const raw of sentences) {
     const sentence = raw.trim();
     if (!sentence) continue;
-    // 单句超过上限：不硬切，整句独立成一个 chunk（保证句子完整）
+    // 单句超过上限：按上限硬切（第八轮 P1#13）。旧形状「宁超不拆」整句独立成 chunk——
+    // server 引擎 >900 字直接 400（前端重试 3 次后停在该段不动）、zipvoice 单任务长时间
+    // 占满唯一 worker。优先切在窗口内最后一个逗号（朗读停顿自然），窗口内没有逗号才按上限切。
     if (sentence.length > maxLength) {
       if (currentRaw.trim().length > 0) parts.push({ raw: currentRaw, text: currentRaw.trim() });
-      parts.push({ raw, text: sentence });
       currentRaw = "";
+      let rest = raw;
+      while (rest.trim().length > maxLength) {
+        const window = rest.slice(0, maxLength + 1);
+        let cut = -1;
+        // 优先切在窗口内最后一个句读上（句尾标点 > 逗号：TTS 停顿最自然）
+        for (let i = window.length - 1; i >= 1; i--) {
+          if (/[。！？；,，]/.test(window[i])) { cut = i + 1; break; }
+        }
+        if (cut <= 0) cut = maxLength;
+        parts.push({ raw: rest.slice(0, cut), text: rest.slice(0, cut).trim() });
+        rest = rest.slice(cut);
+      }
+      if (rest.trim().length > 0) parts.push({ raw: rest, text: rest.trim() });
       continue;
     }
     if ((currentRaw + raw).trim().length > maxLength && currentRaw.length > 0) {

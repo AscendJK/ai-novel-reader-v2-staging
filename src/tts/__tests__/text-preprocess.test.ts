@@ -62,12 +62,27 @@ describe("prepareTextForTTS", () => {
     expect(result.map(c => c.text).join("")).toBe(text);
   });
 
-  it("句子完整性：单句超过上限时整句保留，不硬切", () => {
-    // 一句 50 字 > 上限 30：整句作为一个 chunk（宁超不拆）
+  // 第八轮 P1#13 推翻「宁超不拆」：整句保留的旧契约在 server 引擎那头 >900 字直接 400
+  // （前端重试 3 次后停在该段不动）、zipvoice 单任务长时间占满唯一 worker。现在超长单句
+  // 按上限硬切（句内逗号优先），「句子完整」让位给「每片都在引擎上限内」。
+  it("单句超过上限 ⇒ 按上限硬切，每片不超上限、拼回原文一字不丢", () => {
+    // 38 字 > 上限 30：句号落在窗口内 ⇒ 第一片切在句号上
+    const longSentence = "短句一号在这里结束。然后继续说一些别的内容把整句拖到三十个字以上去验证硬切。";
+    const result = prepareTextForTTS(longSentence, 30);
+    expect(result.length).toBeGreaterThan(1);
+    for (const chunk of result) {
+      expect(chunk.text.length, `片长 ${chunk.text.length} 超过上限`).toBeLessThanOrEqual(30);
+    }
+    expect(result.map((c) => c.text).join("")).toBe(longSentence);
+    expect(result[0].text.endsWith("。"), "句号在窗口内 ⇒ 优先切在句尾标点上").toBe(true);
+  });
+
+  it("窗口内没有任何句读 ⇒ 按上限硬切（不再整句保留）", () => {
     const longSentence = "这是一个非常长的句子用来验证单个句子超过字数上限时不会被硬切开的处理逻辑是否正确运行。";
     const result = prepareTextForTTS(longSentence, 30);
-    expect(result.length).toBe(1);
-    expect(result[0].text).toBe(longSentence);
+    expect(result.length).toBeGreaterThan(1);
+    for (const chunk of result) expect(chunk.text.length).toBeLessThanOrEqual(30);
+    expect(result.map((c) => c.text).join("")).toBe(longSentence);
   });
 
   it("尾句短于 5 字不许丢：并进上一片，拼回仍与原文一致", () => {
@@ -344,5 +359,33 @@ describe("长段拆分的段落映射坐标系（P2）", () => {
         expect(c.paragraphBreaks[i], "breaks 必须递增（段落映射单调）").toBeGreaterThan(c.paragraphBreaks[i - 1]);
       }
     }
+  });
+});
+
+// 第八轮 P1#13：超长单句「宁超不拆」的旧形状——server 引擎 >900 字直接 400（前端重试
+// 3 次后停在该段不动）、zipvoice 单任务长时间占满唯一 worker。硬切后每片必须在上限内。
+describe("超长单句硬切（第八轮 P1#13）", () => {
+  it("无句读的 1200 字单句 ⇒ 每片不超过上限、拼回原文一字不丢", () => {
+    const text = "长".repeat(1200);
+    const chunks = prepareTextForTTS(text, 900);
+    expect(chunks.length, "整句一个 chunk＝server 900 闸必拒").toBeGreaterThan(1);
+    for (const c of chunks) expect(c.text.length, `片长 ${c.text.length} 超过引擎上限`).toBeLessThanOrEqual(900);
+    expect(chunks.map((c) => c.text).join("")).toBe(text);
+  });
+
+  it("带逗号的超长句 ⇒ 优先切在句内逗号上，仍不超上限", () => {
+    const text = "他沿着山道一路向北走去，".repeat(80); // 12 字 × 80 = 960
+    const chunks = prepareTextForTTS(text, 900);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) expect(c.text.length).toBeLessThanOrEqual(900);
+    expect(chunks.map((c) => c.text).join("")).toBe(text);
+    // 能切在逗号上就别硬切：第一片应以逗号收尾
+    expect(chunks[0].text.endsWith("，")).toBe(true);
+  });
+
+  it("对照臂：普通短句不受影响（仍然整句成片）", () => {
+    const chunks = prepareTextForTTS("这是一句正常的短句。", 900);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0].text).toBe("这是一句正常的短句。");
   });
 });
