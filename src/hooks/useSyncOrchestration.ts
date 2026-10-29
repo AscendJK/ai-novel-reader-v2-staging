@@ -748,9 +748,12 @@ const applySyncData = useCallback(async (data: SyncData) => {
     let loginResult: { success: boolean; error?: string } = { success: false };
     try {
       try {
-        loginResult = await syncClient.login(username, "join");
+        // 第八轮 P2：决策（合并/覆盖/改名）之前不许把服务器数据写进本机——
+        // 旧行「先落地」让「改名」分支的新账号继承原账号数据。落地改由各分支
+        // 的 syncOnce 自带（推送+回包数据应用）。
+        loginResult = await syncClient.login(username, "join", { deferApply: true });
         if (!loginResult.success) {
-          loginResult = await syncClient.login(username, "create");
+          loginResult = await syncClient.login(username, "create", { deferApply: true });
         }
       } catch {
         syncClient.markServerUnreachable();
@@ -801,7 +804,7 @@ const applySyncData = useCallback(async (data: SyncData) => {
               try {
                 await migrateUserData(username, trimmedName);
                 try {
-                  const regResult = await syncClient.login(trimmedName, "create");
+                  const regResult = await syncClient.login(trimmedName, "create", { deferApply: true });
                   if (regResult.success) {
                     await syncClient.syncOnce({ force: true });
                     await syncJoinedNovels({ bootTrip: true });
