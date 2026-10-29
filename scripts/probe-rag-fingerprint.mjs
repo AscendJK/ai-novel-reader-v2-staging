@@ -71,6 +71,8 @@ try {
   const fp = runChild(`${seed}
     const before = builder.chapterFingerprint("n1");
     sqlite.prepare("UPDATE chapters SET content = ? WHERE id = 'n1-ch1'").run("乙".repeat(101));
+    // 第八轮 P2：产品里正文变化只随重传发生（重传必 bump novels.updated_at）——指纹 memo 的失效键就是这个口径
+    sqlite.prepare("UPDATE novels SET updated_at = updated_at + 1 WHERE id = 'n1'").run();
     console.log("BEFORE=" + before);
     console.log("AFTER=" + builder.chapterFingerprint("n1"));
     console.log("OTHER=" + builder.chapterFingerprint("nonexistent"));
@@ -93,6 +95,7 @@ try {
   const stale = runChild(`${seed}
     markReady(384);
     sqlite.prepare("UPDATE chapters SET content = ? WHERE id = 'n1-ch1'").run("乙".repeat(300));
+    sqlite.prepare("UPDATE novels SET updated_at = updated_at + 1 WHERE id = 'n1'").run();
     const r = builder.buildIndex("n1", ENGINE);
     const row = sqlite.prepare("SELECT status, source_fingerprint FROM rag_indices WHERE novel_id='n1' AND engine=?").get(ENGINE);
     console.log("STATUS=" + r.status);
@@ -122,6 +125,7 @@ try {
   const staleRead = runChild(`${seed}
     markReady(384);
     sqlite.prepare("UPDATE chapters SET content = ? WHERE id = 'n1-ch1'").run("乙".repeat(300));
+    sqlite.prepare("UPDATE novels SET updated_at = updated_at + 1 WHERE id = 'n1'").run();
     console.log("PROGRESS=" + JSON.stringify(builder.getProgress("n1", ENGINE)));
     console.log("STATUS1=" + JSON.stringify(builder.getStatuses(["n1"], ENGINE)["n1"]));
     console.log("STATUSALL=" + JSON.stringify(builder.getAllStatuses(["n1"])["n1"][ENGINE]));

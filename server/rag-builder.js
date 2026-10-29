@@ -62,17 +62,19 @@ const MAX_QUEUE = 10;
  * 章节指纹：数量 + 正文总字数 + 标题总字数。
  * 用一条 SQL 在 SQLite 内部算，不把正文搬进 Node 内存。
  */
-// 第八轮 P2：指纹按 (novel_id, novels.updated_at) memo。书架 5s 轮询的三个状态读通道
-// 曾对每本 ready 书跑 COUNT+SUM(LENGTH(content)) 全文扫描——书架越大每轮越重。正文
-// 只随上传变（re-upload 必 bump novels.updated_at），拿它当失效键；读一行 novels 代替
-// 聚合正文。updated_at 为 null（书已删）也照 memo。
-const fingerprintCache = new Map(); // novelId -> { updatedAt, fp }
+// 第八轮 P2：指纹按 (novels.updated_at, 章数, 最大 rowid) memo。书架 5s 轮询的三个状态
+// 读通道曾对每本 ready 书跑 COUNT+SUM(LENGTH(content)) 全文扫描——书架越大每轮越重。
+// 产品里正文唯一的写入路径是重传（必 bump novels.updated_at），拿它当主失效键；章数与
+// max(rowid) 是索引级廉价的第二道（兜「只增删章没 bump」的形状）。真指纹（含正文
+// LENGTH 聚合）只在键 miss 时重算。
+const fingerprintCache = new Map(); // novelId -> { key, fp }
 
 export function chapterFingerprint(novelId) {
   const novel = db.db.prepare("SELECT updated_at FROM novels WHERE id = ?").get(novelId);
-  const updatedAt = novel ? novel.updated_at : null;
+  const cheap = db.db.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS m FROM chapters WHERE novel_id = ?").get(novelId);
+  const key = `${novel ? novel.updated_at : null}:${cheap.n}:${cheap.m}`;
   const hit = fingerprintCache.get(novelId);
-  if (hit && hit.updatedAt === updatedAt) return hit.fp;
+  if (hit && hit.key === key) return hit.fp;
   const r = db.db.prepare(`
     SELECT COUNT(*) AS n,
            COALESCE(SUM(LENGTH(content)), 0) AS chars,
@@ -80,7 +82,7 @@ export function chapterFingerprint(novelId) {
     FROM chapters WHERE novel_id = ?
   `).get(novelId);
   const fp = `${r.n}:${r.chars}:${r.tchars}`;
-  fingerprintCache.set(novelId, { updatedAt, fp });
+  fingerprintCache.set(novelId, { key, fp });
   return fp;
 }
 
