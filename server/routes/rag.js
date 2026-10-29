@@ -213,7 +213,7 @@ router.post("/tts/synthesize", requireAuth, rateLimit(60), async (req, res) => {
     };
     res.on("close", onClientGone);
     try {
-      const result = await pyWorker.generate(text, voiceId, s, req.username, pyRef);
+      const result = await pyWorker.generate(text, voiceId, s, req.username, pyRef, req.body?.role === "warm" ? "warm" : "play");
       const wavBuf = Buffer.from(result.wavBase64, "base64");
       res.setHeader("Content-Type", "audio/wav");
       res.setHeader("Content-Length", wavBuf.length);
@@ -257,7 +257,7 @@ router.post("/tts/debug", requireAuth, (req, res) => {
 // 前端停止朗读时调用，立即释放队列位置（其他用户无需等待作废请求生成完）。
 router.post("/tts/cancel", requireAuth, (req, res) => {
   try {
-    const cancelled = pyWorker.cancelForUser(req.username);
+    const cancelled = pyWorker.cancelForUser(req.username, req.body?.role === "play" ? "play" : "all");
     res.json({ cancelled });
   } catch (e) {
     res.status(500).json({ error: "取消失败: " + e.message });

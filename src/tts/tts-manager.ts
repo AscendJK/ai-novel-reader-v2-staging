@@ -386,7 +386,7 @@ export class ZipVoiceTTSEngine {
    * @param _voice 音色 id
    * @param _speed 语速
    */
-  protected async generate(_text: string, _voice: string, _speed: number, _priority?: boolean): Promise<{ samples: Float32Array; sampleRate: number }> {
+  protected async generate(_text: string, _voice: string, _speed: number, _priority?: boolean, _role?: "play" | "warm"): Promise<{ samples: Float32Array; sampleRate: number }> {
     void _text; void _voice; void _speed; void _priority;
     throw new Error("generate() 未实现");
   }
@@ -604,6 +604,7 @@ export class ZipVoiceTTSEngine {
    */
   async generateBuffer(
     text: string, speed: number, isCancelled?: () => boolean, priority?: boolean,
+    role: "play" | "warm" = "play",
   ): Promise<AudioBuffer> {
     this.stopped = false; // 重置引擎级作废标志（新一轮生成）
     const ctx = this.getAudioContext();
@@ -612,7 +613,7 @@ export class ZipVoiceTTSEngine {
     if (!(await this.tryResumeContext(ctx))) {
       throw new Error("浏览器阻止了自动播放，请点击页面任意位置后重试");
     }
-    const { samples, sampleRate } = await this.generate(text, this.voice, speed, priority);
+    const { samples, sampleRate } = await this.generate(text, this.voice, speed, priority, role);
     if (this.stopped || isCancelled?.()) throw new Error("已取消");
     const buffer = ctx.createBuffer(1, samples.length, sampleRate);
     buffer.copyToChannel(new Float32Array(samples), 0);
@@ -821,7 +822,7 @@ export class ZipVoiceTTSEngine {
  * 浏览器离线推理引擎（Kokoro wasm，单线程，可离线）
  */
 class BrowserKokoroEngine extends ZipVoiceTTSEngine {
-  protected async generate(text: string, voice: string, speed: number, priority?: boolean): Promise<{ samples: Float32Array; sampleRate: number }> {
+  protected async generate(text: string, voice: string, speed: number, priority?: boolean, _role?: "play" | "warm"): Promise<{ samples: Float32Array; sampleRate: number }> {
     let audio: Float32Array | null = null;
     await generateAudio(text, { voice, speed, priority }, async (audioData) => { audio = audioData; });
     if (audio === null) throw new Error("浏览器推理未生成音频");
@@ -834,8 +835,8 @@ class BrowserKokoroEngine extends ZipVoiceTTSEngine {
  * 依赖服务器 Python + sherpa-onnx；音频经 /api/rag/tts/synthesize 获取。
  */
 class ServerKokoroEngine extends ZipVoiceTTSEngine {
-  protected async generate(text: string, voice: string, speed: number): Promise<{ samples: Float32Array; sampleRate: number }> {
-    return await synthesizeServer(text, { voice, speed });
+  protected async generate(text: string, voice: string, speed: number, _priority?: boolean, role?: "play" | "warm"): Promise<{ samples: Float32Array; sampleRate: number }> {
+    return await synthesizeServer(text, { voice, speed, role });
   }
 }
 
@@ -1126,6 +1127,7 @@ export class TTSManager {
           const buffer = await kokoro.generateBuffer(
             chunk.text, effectiveSpeed,
             () => this.stopped || this.warmEpoch !== epoch,
+            undefined, "warm",
           );
           if (this.stopped || this.warmEpoch !== epoch) return; // 停止/换实例：宁可白扔
           this.warmBuffers.set(key, buffer);
@@ -1172,9 +1174,9 @@ export class TTSManager {
    * 停止服务端推理的排队请求（fire-and-forget，不阻塞停止流程）。
    * 只有 server 引擎需要：zipvoice（浏览器推理）无服务器队列。
    */
-  private cancelServerInference(): void {
+  private cancelServerInference(role: "play" | "warm" | "all" = "all"): void {
     if (this.engine !== "server") return;
-    cancelServerInference().catch(() => { /* 静默 */ });
+    cancelServerInference(role).catch(() => { /* 静默 */ });
   }
 
   setVoice(voiceId: string) {
@@ -1301,7 +1303,7 @@ export class TTSManager {
     this.seekId++;
     this.currentParagraphIndex = 0;
     this.clearPrefetch();
-    this.cancelServerInference(); // 新朗读开始：清理上一轮遗留的排队请求
+    this.cancelServerInference("play"); // 新朗读开始：只清朗读腿——章界预热存活（第八轮 P2）
     if (this.zipvoice) this.zipvoice.stop();
     this.webSpeech.stop();
 

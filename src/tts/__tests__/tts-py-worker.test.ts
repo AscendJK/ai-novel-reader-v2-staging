@@ -584,3 +584,36 @@ describe("空闲时长来自环境", () => {
     expect(idleTimeoutMsFromEnv({ TTS_PY_IDLE_SECONDS: "乱七八糟" })).toBe(600000);
   });
 });
+
+// 第八轮 P2（制作人拍板⑥）：翻章开播只清 play 腿——role=play 的取消不许连坐排队的
+// warm 请求（章界预热存活，新章开场直接吃到预热音频）。
+describe("cancelForUser 的 role 过滤（第八轮 P2）", () => {
+  it("role=play 只清朗读腿——排队的 warm 请求存活", async () => {
+    const s = setup();
+    const warmRef: { id?: number } = {};
+    const playRef: { id?: number } = {};
+    const warmP = s.worker.generate("预热段", 45, 1, "alice", warmRef, "warm");
+    const playP = s.worker.generate("朗读段", 45, 1, "alice", playRef);
+
+    const cancelled = s.worker.cancelForUser("alice", "play");
+    expect(cancelled, "play 腿要被清掉").toBe(1);
+
+    let warmSettled = false;
+    warmP.then(() => { warmSettled = true; }, () => { warmSettled = true; });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(warmSettled, "预热请求被 role=play 连坐＝翻章白杀预热").toBe(false);
+    await expect(playP).rejects.toThrow(/已取消/);
+
+    // 清场：warm 那条也得 settle，别把挂起的 promise 留给下一个用例
+    s.worker.cancelForUser("alice", "all");
+    await new Promise((r) => setTimeout(r, 10));
+  });
+
+  it("对照臂：role=all 连预热一起清（停止/seek 语义不变）", async () => {
+    const s = setup();
+    const warmRef: { id?: number } = {};
+    const warmP = s.worker.generate("预热段", 45, 1, "alice", warmRef, "warm");
+    expect(s.worker.cancelForUser("alice", "all")).toBe(1);
+    await expect(warmP).rejects.toThrow(/已取消/);
+  });
+});

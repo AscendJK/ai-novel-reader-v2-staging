@@ -286,7 +286,7 @@ export function createTtsPyWorker(options = {}) {
   /** 提交一次生成请求，返回 { sampleRate, wavBase64 }。
    *  username 用于取消协议：前端停止时按用户清掉排队中的请求。
    *  先入队（等待 Python 就绪期间也可被 cancel 取消），进程就绪后再写入 stdin。 */
-  async function generate(text, sid, speed, username = "", idRef = null) {
+  async function generate(text, sid, speed, username = "", idRef = null, role = "play") {
     cancelPyIdleShutdown(); // 有新请求：取消空闲关闭计划
     const id = pyNextId++;
     if (idRef) idRef.id = id; // 同步回填：调用方要在 await 之前就能拿到 id 做出队
@@ -308,7 +308,7 @@ export function createTtsPyWorker(options = {}) {
         }, genTimeoutMs);
         pyQueue.get(id).timer = t;
       };
-      pyQueue.set(id, { resolve, reject, timer: null, username, started: false });
+      pyQueue.set(id, { resolve, reject, timer: null, username, started: false, role });
       // 异步等进程就绪后写入；期间被 cancel 移除则静默放弃（reject 已由 cancel 触发）
       (async () => {
         try {
@@ -342,12 +342,12 @@ export function createTtsPyWorker(options = {}) {
    *    请求，它们的 promise 由 exit 处理器统一 reject。
    *  ⚠️ 不依赖 pyReady：Python 启动窗口内（pyReady=false）也有排队中的请求需要取消。
    * 返回被取消的请求数。 */
-  function cancelForUser(username) {
+  function cancelForUser(username, role = "all") {  // 第八轮 P2：role 过滤——翻章开播只清 play 腿，章界预热的排队请求存活
     if (!username) return 0;
     let cancelled = 0;
     let killed = false;
     for (const [id, p] of pyQueue) {
-      if (p.username === username) {
+      if (p.username === username && (role === "all" || p.role === role)) {
         if (p.started && pyProc && !killed) {
           // 在跑的：杀进程（callback 中断实测不可用，见 tts-worker.py 顶部注释）
           shutdownPyProcess("cancel-running");

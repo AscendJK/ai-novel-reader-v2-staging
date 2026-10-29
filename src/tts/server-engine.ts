@@ -89,7 +89,7 @@ export class ServerInferenceTimeoutError extends Error {
 /** 服务端推理生成一段音频（同步请求，返回 Float32Array） */
 export async function synthesizeServer(
   text: string,
-  options?: { voice?: string; speed?: number },
+  options?: { voice?: string; speed?: number; role?: "play" | "warm" },
 ): Promise<{ samples: Float32Array; sampleRate: number }> {
   const cleanText = normalizeText(text);
   if (!cleanText) throw new Error("文本为空");
@@ -105,7 +105,7 @@ export async function synthesizeServer(
     res = await apiFetch("/api/rag/tts/synthesize", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: cleanText, sid, speed: options?.speed ?? 1.0 }),
+      body: JSON.stringify({ text: cleanText, sid, speed: options?.speed ?? 1.0 }),  // 第八轮 P2：role 打标——翻章只取消 play 腿，章界预热（warm）存活
       signal: AbortSignal.timeout(SERVER_SYNTH_TIMEOUT_MS),
     });
   } catch (e) {
@@ -134,9 +134,9 @@ export async function synthesizeServer(
  * 服务器立即释放队列位置（其他用户无需等待作废请求生成完）。
  * fire-and-forget：网络失败静默，不影响停止流程。
  */
-export async function cancelServerInference(): Promise<void> {
+export async function cancelServerInference(role: "play" | "warm" | "all" = "all"): Promise<void> {
   try {
-    await apiFetch("/api/rag/tts/cancel", { method: "POST" });
+    await apiFetch("/api/rag/tts/cancel", { method: "POST", body: JSON.stringify({ role }) });  // 第八轮 P2：role 过滤——all 连预热清，play 留预热（翻章开播）
   } catch {
     /* 静默：取消失败不影响本地停止 */
   }
