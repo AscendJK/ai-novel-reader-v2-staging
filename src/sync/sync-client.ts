@@ -134,7 +134,7 @@ export class SyncClient {
     }
   }
 
-  async login(username: string, mode: "create" | "join" = "create"): Promise<{ success: boolean; isNew: boolean; activeCount: number; error?: string }> {
+  async login(username: string, mode: "create" | "join" = "create", opts?: { deferApply?: boolean }): Promise<{ success: boolean; isNew: boolean; activeCount: number; error?: string; serverData?: unknown }> {
     // 先快照旧用户名：rollbackUsernameOnReject 需要区分"覆盖前是谁"——
     // 若在覆写后才取，prev === attempted 恒成立，回滚退化为空操作
     const prevUsername = this.username;
@@ -183,7 +183,10 @@ export class SyncClient {
       localStorage.setItem(this.syncTimeKey, "0");
 
       // 修复根因3：将 register 返回的服务器数据立即落地到本地（此前被丢弃，导致首屏空白）
-      if (result.data && this.applyData) {
+      // 第八轮 P2：登录冲突的「先落地后决策」格——orchestration 传 deferApply 时跳过
+      // （合并/覆盖/改名决策之前不许动本机；决策后各分支的 syncOnce 自带落地），
+      // serverData 随结果交回调用方。普通登录不带这一格，行为不回退。
+      if (result.data && this.applyData && !opts?.deferApply) {
         try {
           await this.applyData(result.data);
           console.log("[sync] applied server data from register");
@@ -192,7 +195,7 @@ export class SyncClient {
         }
       }
 
-      return { success: true, isNew: result.isNew, activeCount: result.activeCount };
+      return { success: true, isNew: result.isNew, activeCount: result.activeCount, serverData: result.data };
     } catch (e) {
       console.error("[sync] login error:", e);
       throw e; // 让调用方区分网络错误和服务器业务错误

@@ -124,3 +124,45 @@ describe("被顶下线（kicked:true）⇒ handleKicked 清账", () => {
     expect(useUIStore.getState().offlineMode).toBe(false);
   });
 });
+
+/**
+ * 第八轮 P2（制作人拍板）：登录冲突「先落地后决策」——login 立即 applyData，弹
+ * 合并/覆盖/改名框之前服务器数据已写进本机，选「改名」的新账号继承原账号数据。
+ * 修法：login 增 deferApply 选项；决策后的落地由 orchestration 各分支的 syncOnce
+ * 自带（推送+回包数据应用），普通登录不带 deferApply 的行为不许回退（首屏空白教训）。
+ */
+describe("第八轮 P2：login(deferApply) 决策前不落地", () => {
+  function loginHarness() {
+    const applied: unknown[] = [];
+    localStorage.setItem("sync-username", "login-user");
+    localStorage.setItem("sync-clientId", "device-1");
+    const client = new SyncClient();
+    client.start({
+      gatherChanges: async () => makeGather(),
+      applyData: async (d) => { applied.push(d); },
+      isAiRunning: () => false,
+      onKicked: () => {},
+    });
+    mockFetch.mockImplementation(async () => resp(200, {
+      clientId: "device-2", token: "tok-2", activeCount: 1, isNew: false,
+      data: { summaries: [{ id: "srv-s1", novelId: "n1", updatedAt: 9_000 }] },
+    }));
+    return { client, applied };
+  }
+
+  it("对照臂：不带 deferApply ⇒ 照旧立即落地（首屏空白教训不许回退）", async () => {
+    const { client, applied } = loginHarness();
+    const r = await client.login("login-user", "join");
+    expect(r.success).toBe(true);
+    expect(applied.length, "普通登录的服务器数据必须落地").toBe(1);
+    client.stop();
+  });
+
+  it("带 deferApply ⇒ 登录时不落地（决策之前本机一个字都不动）", async () => {
+    const { client, applied } = loginHarness();
+    const r = await client.login("login-user", "join", { deferApply: true });
+    expect(r.success).toBe(true);
+    expect(applied, "合并/覆盖/改名决策之前不许把服务器数据写进本机").toHaveLength(0);
+    client.stop();
+  });
+});
