@@ -187,12 +187,19 @@ export function TTSSettings() {
   // 语音试听
   const [previewing, setPreviewing] = useState(false);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 第八轮 P2：卸载只停**试听**。ref 而非 state：cleanup 读的是卸载那一刻的值，
+  // state 闭包在 [] 依赖的 effect 里永远停在初始值。
+  const previewActiveRef = useRef(false);
 
   useEffect(() => () => {
     if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
     // 第七轮 P3：卸载停掉 Web Speech 试听——zipvoice/server 两支都停了，就这支漏了；
-    // 不停的话试听继续念完且 previewing 随组件销毁，无任何出口可停
-    try { window.speechSynthesis?.cancel(); } catch { /* 忽略 */ }
+    // 不停的话试听继续念完且 previewing 随组件销毁，无任何出口可停。
+    // 第八轮 P2：无差别 cancel 会把正文朗读一并截断（manager 的 onend 被当自然播完
+    // ⇒ 自动翻章/状态漂移），只在本页真的开过试听时才停。
+    if (previewActiveRef.current) {
+      try { window.speechSynthesis?.cancel(); } catch { /* 忽略 */ }
+    }
   }, []);
 
   /**
@@ -216,11 +223,17 @@ export function TTSSettings() {
     utterance.lang = "zh-CN";
     const voice = browserVoices.find(v => v.voiceURI === previewVoiceId);
     if (voice) utterance.voice = voice;
-    utterance.onend = () => { if (previewTimerRef.current) { clearTimeout(previewTimerRef.current); previewTimerRef.current = null; } setPreviewing(false); };
-    utterance.onerror = () => { if (previewTimerRef.current) { clearTimeout(previewTimerRef.current); previewTimerRef.current = null; } setPreviewing(false); };
+    const stopPreview = () => {
+      if (previewTimerRef.current) { clearTimeout(previewTimerRef.current); previewTimerRef.current = null; }
+      previewActiveRef.current = false;
+      setPreviewing(false);
+    };
+    utterance.onend = stopPreview;
+    utterance.onerror = stopPreview;
     setPreviewing(true);
+    previewActiveRef.current = true;
     speechSynthesis.speak(utterance);
-    previewTimerRef.current = setTimeout(() => { speechSynthesis.cancel(); previewTimerRef.current = null; setPreviewing(false); }, 30000);
+    previewTimerRef.current = setTimeout(() => { speechSynthesis.cancel(); stopPreview(); }, 30000);
   }, [browserVoices, previewing, stopReadingForPreview]);
 
   // ── ZipVoice 离线音色试听 ──

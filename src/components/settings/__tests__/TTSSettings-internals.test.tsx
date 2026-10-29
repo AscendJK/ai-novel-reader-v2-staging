@@ -445,4 +445,40 @@ describe("TTSSettings 内部：切引擎、试听、逐帧解析与语音列表"
     expect(screen.getByRole("button", { name: "试听" })).toBeEnabled();
   });
   });
+  // 第八轮 P2：卸载 cleanup 原来无差别 speechSynthesis.cancel()——边听正文边进设置再退出，
+  // 当前段被截断、manager 的 onend 被当自然播完 ⇒ 自动翻章/状态漂移。改成只停**试听**。
+  describe("第八轮 P2：卸载只停试听，不截正文朗读", () => {
+    it("没点过试听 ⇒ 卸载不许 cancel", async () => {
+      const cancelSpy = vi.fn();
+      vi.stubGlobal("speechSynthesis", {
+        getVoices: () => [] as SpeechSynthesisVoice[],
+        speak: (u: { text: string }) => fake.spoken.push(u.text),
+        cancel: cancelSpy,
+        pause: () => undefined,
+      });
+      const { unmount } = render(<TTSSettings />);
+      await settle();
+      unmount();
+      expect(cancelSpy, "无差别 cancel 会截断正文当前段并让 onend 被当成自然播完").not.toHaveBeenCalled();
+    });
+
+    it("点了试听再卸载 ⇒ cancel 照旧要停（试听那条不能漏）", async () => {
+      const cancelSpy = vi.fn();
+      fake.getVoices = () => [voice("zh-1", "zh-CN")];
+      vi.stubGlobal("speechSynthesis", {
+        getVoices: () => fake.getVoices() as SpeechSynthesisVoice[],
+        speak: (u: { text: string }) => fake.spoken.push(u.text),
+        cancel: cancelSpy,
+        pause: () => undefined,
+      });
+      useTTSStore.setState({ engine: "webspeech", playing: false, generating: false, browserVoices: [], voiceId: "" });
+      const { unmount } = render(<TTSSettings />);
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: /试听/ }));
+      await settle();
+      unmount();
+      expect(cancelSpy, "试听在响的时候卸载必须停").toHaveBeenCalled();
+    });
+  });
+
 });
