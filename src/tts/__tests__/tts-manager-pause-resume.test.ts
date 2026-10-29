@@ -774,3 +774,31 @@ describe("段落追踪与块级错误", () => {
     manager.destroy();
   }, 15000);
 });
+
+// 第八轮 P2：A2 盯的是「暂停后再 seek」；这一格是反序——seek 的 0ms 定时器已排进队，
+// pause() 在定时器醒来前按下。旧形状 seekId++ 只写在 webspeech 的 else 分支里，
+// zipvoice/server 的这枚定时器照常 speakNextChunk：UI 显示暂停、音频在响。
+describe("第八轮 P2：seek 定时器醒来前暂停 ⇒ 不许开口（所有引擎都受 seekId 保护）", () => {
+  it("zipvoice：seekToChunk 排进定时器后立刻 pause，定时器醒来不得生成/开播", async () => {
+    const manager = new TTSManager();
+    manager.setEngine("zipvoice");
+    manager.setPrefetchCount(0);
+    const cb = makeCallbacks();
+    const chain = manager.speak(chunks, cb).catch(() => {});
+    await flush(40);
+    const sourcesBefore = ctxState.createSourceCalls;
+
+    manager.seekToChunk(1);
+    manager.pause();
+    await flush(40);
+
+    expect(manager.isPaused()).toBe(true);
+    // onChunkStart 在 speakNextChunk 入口就喊（早于生成）——定时器醒来开走了它必然已喊出
+    expect(cb.onChunkStart, "pause 不 bump seekId ⇒ 0ms 定时器醒来照常 speakNextChunk（UI 暂停而播放链在走）").not.toHaveBeenCalledWith(1, 2, 1);
+    expect(ctxState.createSourceCalls, "也不许真的开播").toBe(sourcesBefore);
+
+    manager.stop();
+    await chain;
+    manager.destroy();
+  }, 15000);
+});

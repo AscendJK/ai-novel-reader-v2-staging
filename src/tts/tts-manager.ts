@@ -1521,6 +1521,11 @@ export class TTSManager {
   }
 
   pause(): void {
+    // 第七轮 P3＋第八轮 P2：pause 同样 bump seekId——seekToChunk 的 setTimeout(0) 回调
+    // 只校验 seekId；不 bump 的话输入事件与 0ms 定时器竞争时，pause 之后定时器照常
+    // speakNextChunk 开口（UI 显示暂停而播放链在走）。这层保护对**所有引擎**成立：
+    // 旧形状把它写在 webspeech 的 else 分支里，zipvoice/server 的定时器没人拦。
+    this.seekId++;
     if (this.engine !== "webspeech" && this.zipvoice) this.zipvoice.pause();
     else {
       // Web Speech API：保存当前段落位置，cancel 后恢复时从该位置继续。
@@ -1528,9 +1533,6 @@ export class TTSManager {
       // 防线——代次一变，任何仍在飞行中的 onend/onError 回调都会被守卫丢弃，
       // 不会被误当成"播完"而推进到下一段。
       this.generationId++;
-      // 第七轮 P3：pause 同样 bump seekId——seekToChunk 的 setTimeout(0) 回调只校验 seekId；
-      // 不 bump 的话输入事件与 0ms 定时器竞争时，pause 之后定时器照常 speakNextChunk 开口（UI 显示暂停而音频在响）
-      this.seekId++;
       this.webSpeech.stop();
     }
     this.userPaused = true;
