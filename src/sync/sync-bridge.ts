@@ -34,11 +34,19 @@ export function fromFarFuture(ms: number | undefined | null, nowMs: number = Dat
 export async function countLocalRows(): Promise<Record<"summaries" | "notes" | "maps" | "graphs", number>> {
   try {
     const udb = getUserDB();
+    // 第八轮 P2：与 gatherChanges 同一口径——retired 书的行不进 payload，也不许进这
+    // 里的分母。旧形状数全表：退过书的设备从此永远"服务器比本机少"，每 24h 强制一次
+    // 全量重扫重推。novelId 缺省的行照旧数（同 notRetired 的口径）。
+    const retired = loadRetired();
+    const countOf = async (table: { filter: (fn: (r: { novelId?: string }) => boolean) => { count: () => Promise<number> } }) =>
+      retired.size === 0
+        ? (table as unknown as { count: () => Promise<number> }).count().catch(() => 0)
+        : table.filter((r) => !r.novelId || !retired.has(r.novelId)).count().catch(() => 0);
     const [summaries, notes, maps, graphs] = await Promise.all([
-      udb.summaries.count().catch(() => 0),
-      udb.notes.count().catch(() => 0),
-      udb.maps.count().catch(() => 0),
-      udb.graphs.count().catch(() => 0),
+      countOf(udb.summaries),
+      countOf(udb.notes),
+      countOf(udb.maps),
+      countOf(udb.graphs),
     ]);
     return { summaries, notes, maps, graphs };
   } catch {

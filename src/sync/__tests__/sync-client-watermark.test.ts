@@ -17,6 +17,7 @@ import { apiFetch } from "@/lib/api-client";
 import "fake-indexeddb/auto";
 import { SyncClient } from "../sync-client";
 import { getUserDB, setCurrentUser } from "@/db/database";
+import { markRetired } from "../retired-books";
 import type { GatherResult } from "../sync-bridge";
 import type { SyncData } from "../types";
 
@@ -510,6 +511,45 @@ describe("第八轮 P1#6｜钟回跳那一趟推完后，水位必须落回当�
     const wm = Number(localStorage.getItem(SYNC_TIME_KEY));
     expect(wm).toBeGreaterThanOrEqual(past);
     expect(wm).toBeLessThanOrEqual(Date.now() + 60_000);
+    client.stop();
+  });
+});
+
+/**
+ * 第八轮 P2：H9 的两侧口径不一致——`countLocalRows` 数**全表**，gatherChanges 却把
+ * retired 书的行挡在 payload 外。退过书的设备从此永远"服务器比本机少"⇒ 每 24h
+ * 强制一次全量重扫重推。本机口径必须与收集同刀：retired 书的行不数。
+ */
+describe("第八轮 P2：H9 本机口径扣掉 retired 书的行", () => {
+  it("本机含 retired 书的行、服务器与活跃行一致 ⇒ 不挂全量重扫", async () => {
+    localStorage.setItem("sync-username", USER);
+    localStorage.setItem("sync-clientId", "device-1");
+    localStorage.setItem(SYNC_TIME_KEY, "0");
+    localStorage.removeItem(`novel-reader-need-full-rescan:${USER}`);
+    localStorage.removeItem(`novel-reader-last-full-rescan:${USER}`);
+    const db = getUserDB();
+    setCurrentUser(USER);
+    await Promise.all([db.summaries, db.notes, db.maps, db.graphs].map((t) => t.clear()));
+    await db.summaries.bulkPut([
+      { id: "act-1", novelId: "n-active", chapterId: "c1", chapterTitle: "t", content: "b", tokensUsed: 0, createdAt: 1, updatedAt: 5_000, type: "chapter" },
+      { id: "old-1", novelId: "n-old", chapterId: "c2", chapterTitle: "t", content: "b", tokensUsed: 0, createdAt: 1, updatedAt: 4_000, type: "chapter" },
+      { id: "old-2", novelId: "n-old", chapterId: "c3", chapterTitle: "t", content: "b", tokensUsed: 0, createdAt: 1, updatedAt: 4_100, type: "chapter" },
+    ] as never);
+    markRetired("n-old");
+
+    mockFetch.mockImplementation(async () => ({
+      ok: true, status: 200,
+      json: async () => ({ merged: true, data: {}, tableCounts: { summaries: 1, notes: 0, maps: 0, graphs: 0 } }),
+    }) as unknown as Response);
+
+    const client = new SyncClient();
+    client.start({ gatherChanges: makeGather, applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} });
+    expect(await client.syncOnce({ force: true })).toBe(true);
+
+    expect(
+      localStorage.getItem(`novel-reader-need-full-rescan:${USER}`),
+      "服务器与活跃行数一致 ⇒ 不许挂全量重扫（旧行形状拿全表数比，退过书的设备每 24h 重扫重推）",
+    ).toBeNull();
     client.stop();
   });
 });
