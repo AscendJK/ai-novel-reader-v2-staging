@@ -166,3 +166,58 @@ describe("第八轮 P2：login(deferApply) 决策前不落地", () => {
     client.stop();
   });
 });
+
+/**
+ * 第八轮 P2（制作人拍板②）：两标签同时 401 ⇒ 各自 register 会互相顶号
+ * （服务端 register 删同用户其他会话）→ 15s 一轮注册风暴。修法：reRegister 串行化
+ * （navigator.locks），锁内先看 localStorage 里有没有别的标签页刚写入的新 token——
+ * 有就采用、不注册；没有才注册。锁不可用的旧 WebView 退化（拍板接受）。
+ */
+describe("第八轮 P2：两标签同时 401 ⇒ 只注册一次", () => {
+  it("锁串行下第二标签采用别页刚写入的新 token，不重复注册", async () => {
+    // 串行化的锁桩：并发 request 排队执行
+    let tail: Promise<unknown> = Promise.resolve();
+    const anyNav = navigator as unknown as { locks?: unknown };
+    const hadLocks = "locks" in anyNav;
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {
+        request: (_name: string, cb: () => Promise<boolean>) => {
+          const p = tail.then(() => cb());
+          tail = p.catch(() => undefined);
+          return p;
+        },
+      },
+    });
+    try {
+      let registers = 0;
+      mockFetch.mockImplementation(async (path: string) => {
+        if (String(path).includes("/api/sync/register")) {
+          registers += 1;
+          return resp(200, { clientId: "device-x", token: `fresh-${registers}`, activeCount: 1 });
+        }
+        return resp(401, {});
+      });
+      localStorage.setItem("sync-username", USER);
+      localStorage.setItem("sync-clientId", "device-1");
+      localStorage.setItem("sync-token", "tok-1");
+      localStorage.setItem(SYNC_TIME_KEY, "1000");
+      const start = { gatherChanges: async () => makeGather(), applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} };
+      const a = new SyncClient();
+      a.start(start);
+      const b = new SyncClient();
+      b.start(start);
+
+      const [ra, rb] = await Promise.all([a.refreshSession(), b.refreshSession()]);
+
+      expect(ra).toBe(true);
+      expect(rb).toBe(true);
+      expect(registers, "各自 register＝互相顶号（服务端 register 删同用户其他会话）").toBe(1);
+      expect(localStorage.getItem("sync-token")).toBe("fresh-1");
+      a.stop();
+      b.stop();
+    } finally {
+      if (!hadLocks) delete (anyNav as { locks?: unknown }).locks;
+    }
+  });
+});

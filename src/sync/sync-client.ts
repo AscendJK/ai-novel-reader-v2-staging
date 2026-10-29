@@ -637,6 +637,34 @@ export class SyncClient {
     if (!this.username) return false;
     this.reRegistering = true;
     try {
+      // 第八轮 P2：跨标签串行（navigator.locks）＋锁内先采用别页刚续的 token——
+      // 两标签同时 401 时各自 register 会互相顶号（服务端 register 删同用户其他
+      // 会话）→ 15s 一轮注册风暴。锁不可用的旧 WebView 退化（拍板接受）。
+      const lockName = `anr-re-register:${this.username}`;
+      const anyNav = navigator as unknown as { locks?: { request: (n: string, cb: () => Promise<boolean>) => Promise<boolean> } };
+      if (typeof anyNav.locks?.request === "function") {
+        return await anyNav.locks.request(lockName, () => this.doReRegisterLocked());
+      }
+      return await this.doReRegisterLocked();
+    } finally {
+      this.reRegistering = false;
+    }
+  }
+
+  private async doReRegisterLocked(): Promise<boolean> {
+    if (!this.username) return false;
+    try {
+      // 锁内第一步：别的标签页是不是已经续过期？localStorage 里有同用户名、
+      // 且不同于本页出发时那把的 token ＝ 刚有标签页 register 过——直接采用，
+      // 不再打一发（打了会把对方顶下来）。
+      const storedUser = localStorage.getItem("sync-username");
+      const storedToken = localStorage.getItem("sync-token");
+      if (storedUser === this.username && storedToken && storedToken !== this.token) {
+        this.token = storedToken;
+        this.clientId = localStorage.getItem("sync-clientId") || this.clientId;
+        console.log("[sync] 另一标签页刚完成重注册——直接采用新 token，不重复注册");
+        return true;
+      }
       // 自愈只 join（第八轮 P1 拍板）：join 404＝账号在服务器上不存在（管理端删号、库被清）。
       // 旧形状这里紧接着 create 把账号重建回来，随后 H9 再把本机四表全量推回——删号被完整撤销。
       // create 只属于登录页的显式「创建新用户」；404 就地清会话登出。
@@ -671,7 +699,6 @@ export class SyncClient {
         return true;
       }
     } catch { /* re-register failed */ }
-    finally { this.reRegistering = false; }
     return false;
   }
 
