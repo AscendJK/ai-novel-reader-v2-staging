@@ -387,7 +387,7 @@ describe("BookSelect：构建状态那一圈", () => {
     await waitFor(() => expect(vi.mocked(buildAndPollRAGIndex)).toHaveBeenCalled());
     stubStatuses({ n1: { [ENGINE]: { status: "ready" } } });
     await rerunShelf();
-    await waitFor(() => expect(downloadAndCacheIndex.mock.calls.length, "构建是显式要索引——记名要被摘掉，腿把成品取回来（stub 下载不落缓存，腿每轮都会再取，判至少一次）").toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(vi.mocked(downloadAndCacheIndex).mock.calls.length, "构建是显式要索引——记名要被摘掉，腿把成品取回来（stub 下载不落缓存，腿每轮都会再取，判至少一次）").toBeGreaterThanOrEqual(1));
   });
 });
 

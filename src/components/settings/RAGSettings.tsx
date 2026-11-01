@@ -251,7 +251,7 @@ export function RAGSettings() {
                     showToast(`清除没做完：缓存里还剩 ${remaining} 行（可能被占用），稍后再试一次`, "warn");
                   } else {
                     markNoAutoDownload(clearedIds);
-                    showToast("已清除全部 RAG 索引缓存；这些书不会再被自动下载回来（重建或重传后恢复）", "ok");
+                    showToast("已清除全部 RAG 索引缓存；这些书不会再被自动下载回来（重建或重传后恢复）", "success");
                   }
                 } catch {
                   showToast("清除失败（存储可能被占满或被占用）——请重试一次", "warn");

@@ -158,7 +158,7 @@ describe("清除全部缓存的回执真话（P2）", () => {
     expect(
       nodl.collect.mock.invocationCallOrder[0],
       "collect 必须在 clearCache 之前——键集是「清之前还有缓存的书」",
-    ).toBeLessThan(clearCache.mock.invocationCallOrder[0]);
+    ).toBeLessThan(vi.mocked(clearCache).mock.invocationCallOrder[0]);
     await waitFor(() => {
       expect(showToast).toHaveBeenCalledWith(
         expect.stringContaining("不会再被自动下载"),
