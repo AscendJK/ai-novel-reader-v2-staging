@@ -406,7 +406,8 @@ export function downloadAndCache(
       // 入库形状不变（仍 ArrayBuffer）：读侧零改动，fake-indexeddb/旧 WebView 的
       // Blob 克隆怪癖也不再进测试面。老 WebView 没有 Blob.arrayBuffer() 时退回堆内
       // 拼合——功能不回退，只是那些设备回到旧的内存画像。
-      const blob = new Blob(chunks);
+      // TS 的泛型 Uint8Array<ArrayBufferLike> 与 BlobPart 的收窄口角，运行时本来就是合法 BlobPart
+      const blob = new Blob(chunks as unknown as BlobPart[]);
       if (blob.size !== received) {
         throw new Error(`下载 ${name} 不完整：拼合 ${blob.size}/${received} 字节`);
       }
