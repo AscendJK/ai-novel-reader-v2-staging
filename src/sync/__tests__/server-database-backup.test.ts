@@ -166,3 +166,54 @@ describe("checkpointWAL", () => {
     expect(() => db.checkpointWAL()).not.toThrow();
   });
 });
+
+describe("createBackup 的同步抛与半截备份（第八轮 P2）", () => {
+  it("恢复互斥窗内调用走 reject，不是 sync throw（.catch 接得住）", async () => {
+    // restoreBackup 的同步段先把互斥旗立起来（inner 同步 throw 也要等一个微任务才落地）
+    const inflight = db.restoreBackup("nonexistent.db").catch(() => "done");
+    let syncThrown: unknown = null;
+    let ret: Promise<unknown> | null = null;
+    try {
+      ret = db.createBackup() as Promise<unknown>;
+    } catch (e) {
+      syncThrown = e;
+    }
+    expect(syncThrown, "同步段失败必须走 reject：调用方全是 .catch()，sync throw 会绕过它炸进全局").toBeNull();
+    await expect(ret).rejects.toThrow("正在恢复备份");
+    expect(await inflight).toBe("done");
+  });
+
+  it("备份先落 .tmp、integrity_check 过了才用正式名；成功后不留 .tmp 残留", async () => {
+    const p = (await db.createBackup()) as string;
+    expect(p.endsWith(".db")).toBe(true);
+    expect(fs.existsSync(p), "正式名在").toBe(true);
+    const dir = path.join(TMP, "backups");
+    expect(
+      fs.readdirSync(dir).filter((f) => f.endsWith(".tmp")),
+      "改名成功后 .tmp 不许留",
+    ).toEqual([]);
+    // 正式文件本身是完整库：integrity ok 且 novels 表在——半截文件进不了正式名单
+    const Database = (await import("better-sqlite3")).default;
+    const probe = new Database(p, { readonly: true, fileMustExist: true });
+    try {
+      expect(probe.pragma("integrity_check", { simple: true })).toBe("ok");
+      const { c } = probe.prepare("SELECT count(*) AS c FROM sqlite_master WHERE type='table' AND name='novels'").get();
+      expect(c).toBeGreaterThan(0);
+    } finally {
+      probe.close();
+    }
+  });
+
+  it("半截 .db 混进目录也恢复不了（恢复前的只读预检挡住）", async () => {
+    fs.mkdirSync(path.join(TMP, "backups"), { recursive: true });
+    fs.writeFileSync(path.join(TMP, "backups", "half.db"), "SQLite format 3" + "x".repeat(64));
+    await expect(db.restoreBackup("half.db")).rejects.toThrow("备份文件无法读取");
+  });
+
+  it("静态锚：tmp→integrity→rename 链在位（写一半崩溃那形的行为造不出来，机制用锚钉）", () => {
+    const src = fs.readFileSync(path.resolve(process.cwd(), "server/database.js"), "utf8");
+    expect(src).toMatch(/backupPath \+ "\.tmp"/);
+    expect(src).toMatch(/integrity_check/);
+    expect(src).toMatch(/renameSync\(tmpPath, backupPath\)/);
+  });
+});

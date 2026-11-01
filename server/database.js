@@ -823,19 +823,42 @@ function newBackupPath(kind = "novels") {
 }
 
 export function createBackup() {
-  // 恢复换库期间主库连接会被 close，此刻备份会拿到半截状态或直接失败
-  if (isRestoring || restoreInFlight) throw new Error("服务器正在恢复备份，暂不能创建备份");
-  if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  const backupPath = newBackupPath("novels");
-  // db.backup() 是异步任务（线程池执行）。这里不 catch：吞掉失败就等于对调用方
-  // 谎报"备份成功"。失败以 reject 上抛，两类调用方各自负责——admin 手动备份
-  // await 它并把错误回给人，启动/定时器 .catch(log)（漏掉 .catch 由 index.js
-  // 的全局 unhandledRejection 兜底，不至于崩进程）
-  return db.backup(backupPath).then(() => {
-    console.log(`[backup] created: ${backupPath}`);
-    cleanOldBackups();
-    return backupPath;
-  });
+  // 第八轮 P2：同步段的两处同步抛（恢复互斥守卫、mkdirSync 的文件系统错误）也要走
+  // reject 而不是 sync throw——调用方全是 `createBackup().catch(...)`，sync throw 会
+  // 绕过 .catch 直接炸进全局（index.js 没有 uncaughtException 处理器）。
+  // db.backup() 是异步任务（线程池执行）。异步段不 catch 谎报成功的问题：失败以
+  // reject 上抛，admin await 它把错误回给人，启动/定时器 .catch(log)。
+  try {
+    // 恢复换库期间主库连接会被 close，此刻备份会拿到半截状态或直接失败
+    if (isRestoring || restoreInFlight) throw new Error("服务器正在恢复备份，暂不能创建备份");
+    if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    const backupPath = newBackupPath("novels");
+    // 第八轮 P2：半截备份不许被列出/恢复——先落 .tmp，integrity_check 过了才原子改名
+    // 成正式名。写一半的进程崩溃/断电留在盘上的只有 .tmp（listBackups 只认 .db 后缀、
+    // restoreBackup 的文件名闸同样只放 .db），半截文件进不了正式名单。
+    const tmpPath = backupPath + ".tmp";
+    return db.backup(tmpPath)
+      .then(() => {
+        const probe = new Database(tmpPath, { readonly: true, fileMustExist: true });
+        try {
+          const verdict = probe.pragma("integrity_check", { simple: true });
+          if (verdict !== "ok") throw new Error("备份完整性校验失败: " + verdict);
+        } finally {
+          probe.close();
+        }
+        fs.renameSync(tmpPath, backupPath);
+        console.log("[backup] created: " + backupPath);
+        cleanOldBackups();
+        return backupPath;
+      })
+      .catch((e) => {
+        // 失败那一趟把 .tmp 收掉（integrity 不过/改名失败都不留垃圾；收不掉就算了）
+        try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+        throw e;
+      });
+  } catch (e) {
+    return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+  }
 }
 
 let isRestoring = false;
