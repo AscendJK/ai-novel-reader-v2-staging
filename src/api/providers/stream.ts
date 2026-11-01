@@ -12,7 +12,10 @@ const IDLE_TIMEOUT_MS = 90_000;
 const FIRST_TOKEN_TIMEOUT_MS = 180_000;
 
 /** 读取 SSE 流式响应体，解析所有 data: 行的 JSON */
-export async function readSSEData(response: Response): Promise<{ events: unknown[]; raw: string }> {
+export async function readSSEData(
+  response: Response,
+  opts?: { isFinalEvent?: (evt: unknown) => boolean }
+): Promise<{ events: unknown[]; raw: string; complete: boolean }> {
   const reader = response.body?.getReader();
   if (!reader) {
     throw new Error("API 响应没有可读的 body");
@@ -22,6 +25,11 @@ export async function readSSEData(response: Response): Promise<{ events: unknown
   let buffer = "";
   let raw = "";
   const events: unknown[] = [];
+  // 「流有没有说完」：OpenAI 协议的结束标记是 `data: [DONE]`；别的格式（如 Anthropic 的
+  // message_stop）由调用方经 `isFinalEvent` 在解析出的事件里认。连接干净关闭但没等到
+  // 任何一个标记 = 半截流，调用方据此把收到的内容当失败抛（第八轮 P2：半截流从前被
+  // 当完整成功，断章会喂进总结/问答）。
+  let sawDone = false;
 
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let idleReject: ((e: Error) => void) | null = null;
@@ -56,7 +64,7 @@ export async function readSSEData(response: Response): Promise<{ events: unknown
         buffer = buffer.slice(idx + 1);
         if (line.startsWith("data:")) {
           const data = line.slice(5).trim();
-          if (data === "[DONE]") continue;
+          if (data === "[DONE]") { sawDone = true; continue; }
           try {
             events.push(JSON.parse(data));
           } catch {
@@ -88,7 +96,9 @@ export async function readSSEData(response: Response): Promise<{ events: unknown
   const lastLine = buffer.trim();
   if (lastLine.startsWith("data:")) {
     const data = lastLine.slice(5).trim();
-    if (data !== "[DONE]") {
+    if (data === "[DONE]") {
+      sawDone = true;
+    } else {
       try {
         events.push(JSON.parse(data));
       } catch {
@@ -97,5 +107,6 @@ export async function readSSEData(response: Response): Promise<{ events: unknown
     }
   }
 
-  return { events, raw };
+  const complete = sawDone || (opts?.isFinalEvent ? events.some(opts.isFinalEvent) : false);
+  return { events, raw, complete };
 }

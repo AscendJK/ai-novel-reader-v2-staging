@@ -116,7 +116,7 @@ export function createOpenAIProvider(config: ProviderConfig): AIProvider {
 
   /** 解析 OpenAI 格式的流式 SSE 响应，聚合 delta.content */
   async function parseStreamedResponse(response: Response): Promise<ChatCompletionResponse> {
-    const { events, raw } = await readSSEData(response);
+    const { events, raw, complete } = await readSSEData(response);
     let content = "";
     let inputTokens = 0;
     let outputTokens = 0;
@@ -159,6 +159,17 @@ export function createOpenAIProvider(config: ProviderConfig): AIProvider {
           reasoningTokens = usage.completion_tokens_details.reasoning_tokens;
         }
       }
+    }
+
+    // 第八轮 P2：连接干净关闭但没等到 [DONE] = 半截流。拿半截当完整成功会把断章喂进
+    // 总结/问答；空流那一格也归它接住（比"空结果"说得更准）。
+    if (!complete) {
+      throw new APIError(
+        `流式响应提前中断（连接关闭但没收到结束标记 [DONE]），收到的半截内容不作数。原始响应：${raw.slice(0, 300)}`,
+        "server",
+        200,
+        raw
+      );
     }
 
     // 流式结束后内容为空 → 抛错（避免静默返回空白结果）

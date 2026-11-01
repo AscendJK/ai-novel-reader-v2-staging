@@ -109,6 +109,41 @@ describe("readSSEData 分包与行解析", () => {
   });
 });
 
+/**
+ * 「流说完没有」的读数（第八轮 P2）：连接干净关闭但没等到结束标记 = 半截流。
+ * OpenAI 族认 `data: [DONE]`；别的格式由调用方经 isFinalEvent 在解析出的事件里认。
+ */
+describe("readSSEData 的 complete 读数", () => {
+  it("见到 [DONE] ⇒ complete；干净关闭但没等到 ⇒ 不许说完整", async () => {
+    const ok = await readSSEData(fakeStream({ chunks: [dataLine({ a: 1 }), "data: [DONE]\n"] }).response);
+    expect(ok.complete, "收到结束标记要说完整").toBe(true);
+
+    const cut = await readSSEData(fakeStream({ chunks: [dataLine({ a: 1 })] }).response);
+    expect(cut.complete, "没等到 [DONE] 就断开的是半截流").toBe(false);
+    expect(cut.events, "半截流已解析的事件照常交出（调用方要拿 raw 归因）").toEqual([{ a: 1 }]);
+  });
+
+  it("[DONE] 恰好落在无换行的最后一行（tail 路径）也算数", async () => {
+    const { response } = fakeStream({ chunks: [dataLine({ a: 1 }), "data: [DONE]"] });
+    const { complete } = await readSSEData(response);
+    expect(complete).toBe(true);
+  });
+
+  it("isFinalEvent：调用方认的结束事件命中 ⇒ complete，不命中 ⇒ false", async () => {
+    const ok = await readSSEData(
+      fakeStream({ chunks: [dataLine({ type: "content_block_delta", delta: { text: "x" } }), dataLine({ type: "message_stop" })] }).response,
+      { isFinalEvent: (e) => (e as { type?: string })?.type === "message_stop" },
+    );
+    expect(ok.complete).toBe(true);
+
+    const cut = await readSSEData(
+      fakeStream({ chunks: [dataLine({ type: "content_block_delta", delta: { text: "x" } })] }).response,
+      { isFinalEvent: (e) => (e as { type?: string })?.type === "message_stop" },
+    );
+    expect(cut.complete).toBe(false);
+  });
+});
+
 describe("readSSEData 空闲看门狗", () => {
   it("首块之前给 180 秒：思考模型出首字前的长时间静默是合法的", async () => {
     vi.useFakeTimers();

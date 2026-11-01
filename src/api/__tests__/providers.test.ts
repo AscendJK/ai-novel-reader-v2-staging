@@ -387,6 +387,19 @@ describe("OpenAI provider parseResponse", () => {
     expect(err.message).toContain("model not found");
   });
 
+  it("流被干净掐断（没等到 [DONE]）时半截内容不作数，按失败抛（第八轮 P2）", async () => {
+    (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+      new Response(
+        ['data: {"id":"1","choices":[{"index":0,"delta":{"content":"半截答案"}}]}', ""].join("\n"),
+        { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } }
+      )
+    );
+    const provider = createOpenAIProvider(openaiConfig);
+    const err = await provider.chat({ messages: [{ role: "user", content: "hi" }] }).catch((e) => e);
+    expect(err).toBeInstanceOf(APIError);
+    expect(err.message, "半截流不许当完整成功返回").toContain("提前中断");
+  });
+
   it("流式响应无任何内容时抛错（空流）", async () => {
     (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
       new Response(
@@ -976,6 +989,24 @@ describe("Anthropic provider parseResponse", () => {
     const err = await provider.chat({ messages: [{ role: "user", content: "hi" }] }).catch((e) => e);
     expect(err).toBeInstanceOf(APIError);
     expect(err.message).toContain("bad key");
+  });
+
+  it("流被干净掐断（没收到 message_stop）时半截内容不作数，按失败抛（第八轮 P2）", async () => {
+    (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+      new Response(
+        [
+          'data: {"type":"message_start","message":{"id":"msg-1","usage":{"input_tokens":5,"output_tokens":0}}}',
+          "",
+          'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"半截答案"}}',
+          "",
+        ].join("\n"),
+        { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } }
+      )
+    );
+    const provider = createAnthropicProvider(anthropicConfig);
+    const err = await provider.chat({ messages: [{ role: "user", content: "hi" }] }).catch((e) => e);
+    expect(err).toBeInstanceOf(APIError);
+    expect(err.message, "半截流不许当完整成功返回").toContain("提前中断");
   });
 
   it("流式响应无内容时抛错", async () => {

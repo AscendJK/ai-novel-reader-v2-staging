@@ -133,7 +133,10 @@ export function createAnthropicProvider(config: ProviderConfig): AIProvider {
 
   /** 解析 Anthropic 格式的流式 SSE 响应，聚合 content_block_delta 事件中的 text */
   async function parseStreamedResponse(response: Response): Promise<ChatCompletionResponse> {
-    const { events, raw } = await readSSEData(response);
+    // Anthropic 的结束标记是 message_stop 事件（OpenAI 那个 [DONE] 它不发），由 isFinalEvent 认
+    const { events, raw, complete } = await readSSEData(response, {
+      isFinalEvent: (e) => (e as Record<string, unknown> | null)?.type === "message_stop",
+    });
     let content = "";
     let inputTokens = 0;
     let outputTokens = 0;
@@ -169,6 +172,16 @@ export function createAnthropicProvider(config: ProviderConfig): AIProvider {
         outputTokens = typeof usage?.output_tokens === "number" ? usage.output_tokens : 0;
         if ((e.delta as Record<string, unknown> | undefined)?.stop_reason === "max_tokens") cut = true;
       }
+    }
+
+    // 第八轮 P2：连接干净关闭但没等到 message_stop = 半截流，半截不作数
+    if (!complete) {
+      throw new APIError(
+        `流式响应提前中断（连接关闭但没收到 message_stop 结束事件），收到的半截内容不作数。原始响应：${raw.slice(0, 300)}`,
+        "server",
+        200,
+        raw
+      );
     }
 
     // 流式结束后内容为空 → 抛错（避免静默返回空白结果）
