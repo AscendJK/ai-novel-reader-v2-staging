@@ -119,4 +119,28 @@ describe("云账号换绑的跨标签广播", () => {
     expect(probed, "探针要被踹醒（立刻重探 gate）").toHaveBeenCalled();
     off();
   });
+
+  it("接收手自己炸（清账手抛错／发版后 chunk 404 的同形）：接住说一声，不许落成 unhandled rejection，踹探针照常", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    gates.resetCloudSchedules.mockImplementationOnce(() => {
+      throw new Error("清账手炸了");
+    });
+    const probed = vi.fn();
+    const off = onCloudGateChanged(probed);
+
+    const handlers = bc.handlers.get("cloud-identity-changed") ?? [];
+    for (const h of handlers) h({ type: "cloud-identity-changed" });
+
+    // fire-and-forget 那一发的 rejection 必须有人接：接住的形状是 warn 说一声
+    // （裸 void 会落成 unhandled rejection——第八轮复审记档的那格）
+    await vi.waitFor(() => {
+      expect(warnSpy, "炸了要被接住并说出来，不许无声落进 unhandled rejection").toHaveBeenCalledWith(
+        expect.stringContaining("[cloud]"),
+        expect.any(Error),
+      );
+    });
+    expect(probed, "清账那一发炸不炸，探针那一腿都照常踹").toHaveBeenCalled();
+    off();
+    warnSpy.mockRestore();
+  });
 });

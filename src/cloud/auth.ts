@@ -35,7 +35,14 @@ import { broadcast } from "@/lib/broadcast";
 // （第八轮 P2）。顺带把显示层的探针踹醒（进程内通知），gate 不用等下一个 3 分钟周期探针。
 // 广播层自己忽略来源标签，本页刚执行过的清扫不会再来一遍。
 broadcast.on("cloud-identity-changed", () => {
-  void sweepCloudLedgers();
+  // fire-and-forget 那一发也要有人接：现实里的 rejection 源是动态 import 本身
+  // （发版后旧页拉不到新代码的 chunk）或清账手自己的抛错——裸 void 会落成
+  // unhandled rejection。接住说一声就行：本页的账这趟没收成，下一次身份变更再收
+  // （第八轮复审记档）。await 的两处（save/clear）不在此列——它们的调用方自己
+  // 处理失败，不在这里吞。
+  void sweepCloudLedgers().catch((e) => {
+    console.warn("[cloud] 跨标签清账那一发失败了（本页账未收，下次身份变更再收）:", e);
+  });
   notifyCloudGateChanged();
 });
 
