@@ -122,7 +122,9 @@ describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死�
     let failure: unknown = null;
     const attempt = downloadAndCache();
     attempt.then(() => { settled = true; }, (e) => { settled = true; failure = e; });
-    for (let i = 0; i < 10 && !settled; i++) {
+    // 第八轮 P2 小改实录：插桩下合并桥每文件多两拍真实异步（Blob 拼合＋arrayBuffer 回取），
+    // 10 圈假钟不够流水线走完——上限放宽（settled 即早退，快跑不付代价）
+    for (let i = 0; i < 40 && !settled; i++) {
       await vi.advanceTimersByTimeAsync(30_000);
     }
     expect(settled, "断流的下载永不落定＝锁被挂死，重试拿到的还是同一只 promise").toBe(true);
@@ -148,7 +150,7 @@ describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死�
     // `advanceTimersByTimeAsync` 对**流式 body 的微任务链**排空能力有限（fed=7 全喂完、
     // failure=null、settled 仍 false）。改用「假钟推进 + 真微任务让步」交替：每轮喂完
     // 块后让出真实事件循环一拍，流管线自己走完。
-    for (let i = 0; i < 120 && !settled; i++) {
+    for (let i = 0; i < 300 && !settled; i++) {
       await vi.advanceTimersByTimeAsync(10_000);
       if (dripController && fed < 7) {
         dripController.enqueue(new Uint8Array(1024));
