@@ -22,7 +22,25 @@ const gates = vi.hoisted(() => ({
 vi.mock("../reset-schedules", () => ({ resetCloudSchedules: gates.resetCloudSchedules }));
 vi.mock("../marks", () => ({ clearAllCellMarks: gates.clearAllCellMarks }));
 
+/** 跨标签广播的桩：记 send、收注册，测试里手动投递（第八轮 P2 的两臂用） */
+const bc = vi.hoisted(() => ({
+  sends: [] as string[],
+  handlers: new Map<string, Array<(m: unknown) => void>>(),
+}));
+vi.mock("@/lib/broadcast", () => ({
+  broadcast: {
+    send: (type: string) => { bc.sends.push(type); },
+    on: (type: string, handler: (m: unknown) => void) => {
+      const list = bc.handlers.get(type) ?? [];
+      list.push(handler);
+      bc.handlers.set(type, list);
+      return () => {};
+    },
+  },
+}));
+
 import { saveCloudSession, clearCloudSession } from "../auth";
+import { onCloudGateChanged } from "../status";
 import type { CloudSession } from "../client";
 
 const session = (sub: string): CloudSession => ({
@@ -36,6 +54,7 @@ beforeEach(() => {
   localStorage.clear();
   gates.resetCloudSchedules.mockClear();
   gates.clearAllCellMarks.mockClear();
+  bc.sends.length = 0;
 });
 
 describe("云账号换绑的总闸（P1#6）", () => {
@@ -59,5 +78,45 @@ describe("云账号换绑的总闸（P1#6）", () => {
     await saveCloudSession(session("c")); // 登出之后另登 C：没有上一份会话可比
     expect(gates.resetCloudSchedules, "登出已清过一次，冷状态首登不重复清").toHaveBeenCalledTimes(2);
     expect(gates.clearAllCellMarks).toHaveBeenCalledTimes(2);
+  });
+});
+
+/**
+ * 第八轮 P2：总闸是每标签内存态——同标签那一趟上面钉着，跨标签那一半在这里：
+ * 别的页换绑/登出时，本页的账本同样按内容记键、同样不带云身份，收到广播必须跟着收掉，
+ * 并把显示层的探针踹醒（gate 不用等 3 分钟周期探针）。
+ */
+describe("云账号换绑的跨标签广播", () => {
+  // 用独立的 user 作用域：上面那个 describe 已往默认键里写过会话（c），别让跨 describe
+  // 的库状态把"冷启动首登"变成"换绑"
+  it("换绑/登出要广播，同账号续期与冷启动首登不许发", async () => {
+    await saveCloudSession(session("a"), "tag-bc");
+    expect(bc.sends, "冷启动首登不广播").toEqual([]);
+
+    await saveCloudSession(session("a"), "tag-bc");
+    expect(bc.sends, "同账号续期不广播").toEqual([]);
+
+    await saveCloudSession(session("b"), "tag-bc");
+    expect(bc.sends, "换绑 A→B 要广播（别的页的 lastSent 同样串身份）").toEqual(["cloud-identity-changed"]);
+
+    await clearCloudSession("tag-bc");
+    expect(bc.sends, "登出也要广播").toEqual(["cloud-identity-changed", "cloud-identity-changed"]);
+  });
+
+  it("接收臂：别的页换绑，本页收账本＋踹醒探针", async () => {
+    const probed = vi.fn();
+    const off = onCloudGateChanged(probed);
+
+    const handlers = bc.handlers.get("cloud-identity-changed") ?? [];
+    expect(handlers.length, "auth 模块要在挂载时订阅广播").toBeGreaterThan(0);
+    for (const h of handlers) h({ type: "cloud-identity-changed" });
+
+    // 接收手是 async（动态 import 清账手），等它落定
+    await vi.waitFor(() => {
+      expect(gates.resetCloudSchedules, "本页的三份 lastSent 要跟着收掉").toHaveBeenCalled();
+    });
+    expect(gates.clearAllCellMarks, "本页的 GC 水位要跟着收掉").toHaveBeenCalled();
+    expect(probed, "探针要被踹醒（立刻重探 gate）").toHaveBeenCalled();
+    off();
   });
 });

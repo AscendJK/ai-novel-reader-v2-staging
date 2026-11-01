@@ -6,7 +6,7 @@
 type MessageHandler = (data: BroadcastMessage) => void;
 
 export interface BroadcastMessage {
-  type: 'sync-complete' | 'data-changed' | 'user-switched' | 'logout' | 'model-download-complete';
+  type: 'sync-complete' | 'data-changed' | 'user-switched' | 'logout' | 'model-download-complete' | 'cloud-identity-changed';
   payload?: unknown;
   source: string; // 标签页 ID
   timestamp: number;

@@ -28,6 +28,16 @@ import {
 
 const CONFIG_PREFIX = "cloud-config";
 import { notifyCloudGateChanged } from "./status";
+import { broadcast } from "@/lib/broadcast";
+
+// 别的标签换云账号／登出：这一页的模块级内存账（三份 lastSent＋防抖计时器＋GC 水位戳）
+// 也要跟着收掉——同标签那一趟在下面 save/clear 的身份变更支里，跨标签靠这条广播
+// （第八轮 P2）。顺带把显示层的探针踹醒（进程内通知），gate 不用等下一个 3 分钟周期探针。
+// 广播层自己忽略来源标签，本页刚执行过的清扫不会再来一遍。
+broadcast.on("cloud-identity-changed", () => {
+  void sweepCloudLedgers();
+  notifyCloudGateChanged();
+});
 
 /**
  * 换云账号的清账手（第七轮 P1#6）。**必须动态 import**：本模块被 cell/stack/progress
@@ -127,6 +137,8 @@ export async function saveCloudSession(session: CloudSession, user?: string): Pr
   const prev = await loadCloudSession(user);
   if (prev && prev.userSub !== session.userSub) {
     await sweepCloudLedgers();
+    // 跨标签那一半（第八轮 P2）：别的页同样按内容记键的账本也要收掉
+    broadcast.send("cloud-identity-changed");
   }
   await sharedDB.settings.put({ key: cloudScopedKey(SESSION_PREFIX, user), value: session });
   notifyCloudGateChanged();
@@ -138,6 +150,8 @@ export async function clearCloudSession(user?: string): Promise<void> {
   if (prev) {
     // 登出（含续期失败清会话那一支）：把"上一位收过哪一叠"的账一起收掉，同 saveCloudSession 注
     await sweepCloudLedgers();
+    // 跨标签那一半（第八轮 P2）：别的页同样按内容记键的账本也要收掉
+    broadcast.send("cloud-identity-changed");
   }
   notifyCloudGateChanged();
 }
