@@ -72,7 +72,7 @@ vi.mock("@/db/database", () => ({
   }),
 }));
 vi.mock("@/lib/api-client", () => ({ apiFetch: vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) })) }));
-vi.mock("@/lib/broadcast", () => ({ broadcast: { onDataChanged: () => () => undefined, send: vi.fn() } }));
+vi.mock("@/lib/broadcast", () => ({ broadcast: { onDataChanged: () => () => undefined, send: vi.fn(), on: () => () => undefined } }));
 vi.mock("@/rag/model-loader", () => ({ ensureModelReady: vi.fn(async () => true) }));
 vi.mock("@/rag/engines", () => ({ resolveModelKey: () => "X", getEngineDisplayName: (e: string) => e }));
 vi.mock("@/rag/build-index", () => ({ buildAndPollRAGIndex: vi.fn(), downloadAndCacheIndex: vi.fn() }));

@@ -193,6 +193,7 @@ describe("createBackup 的同步抛与半截备份（第八轮 P2）", () => {
       "改名成功后 .tmp 不许留",
     ).toEqual([]);
     // 正式文件本身是完整库：integrity ok 且 novels 表在——半截文件进不了正式名单
+    // @ts-expect-error - better-sqlite3 无类型声明（后端原生模块，测试只按运行时用）
     const Database = (await import("better-sqlite3")).default;
     const probe = new Database(p, { readonly: true, fileMustExist: true });
     try {

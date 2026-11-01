@@ -254,7 +254,7 @@ async function startServers() {
       });
     } catch (e) {
       console.error("[ssl] HTTPS 服务启动失败（证书/私钥在启动前损坏？）：", e?.message ?? e);
-      console.error("[ssl] 继续以 HTTP 模式运行。要修复 HTTPS：删除 data/cert.pem 与 data/key.pem 后重启（mkcert 会重签）");
+      console.error("[ssl] 继续以 HTTP 模式运行。要修复 HTTPS：删除数据目录下的证书与私钥两个文件后重启（mkcert 会重签）");
     }
   }
 

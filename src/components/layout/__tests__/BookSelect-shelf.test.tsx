@@ -102,6 +102,8 @@ vi.mock("@/lib/broadcast", () => ({
       return () => { dataChangedCb.current = null; };
     },
     send: vi.fn(),
+    // auth.ts 模块作用域会订阅 cloud-identity-changed（第八轮 P2）——桩要备着 on
+    on: () => () => {},
   },
 }));
 

@@ -151,7 +151,7 @@ vi.mock("@/db/database", () => {
 });
 
 vi.mock("@/lib/api-client", () => ({ apiFetch: vi.fn() }));
-vi.mock("@/lib/broadcast", () => ({ broadcast: { onDataChanged: () => () => {}, send: vi.fn() } }));
+vi.mock("@/lib/broadcast", () => ({ broadcast: { onDataChanged: () => () => {}, send: vi.fn(), on: () => () => {} } }));
 vi.mock("@/rag/model-loader", () => ({ ensureModelReady: vi.fn().mockResolvedValue(true) }));
 vi.mock("@/rag/engines", () => ({ resolveModelKey: () => ENGINE, getEngineDisplayName: (e: string) => e }));
 vi.mock("@/rag/build-index", () => ({ buildAndPollRAGIndex: vi.fn(), downloadAndCacheIndex: vi.fn() }));

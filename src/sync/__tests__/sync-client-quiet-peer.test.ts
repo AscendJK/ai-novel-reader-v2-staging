@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const send = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/broadcast", () => ({
-  broadcast: { send, onSyncComplete: vi.fn(() => () => {}), onUserSwitched: vi.fn(() => () => {}), onLogout: vi.fn(() => () => {}) },
+  broadcast: { send, onSyncComplete: vi.fn(() => () => {}), onUserSwitched: vi.fn(() => () => {}), onLogout: vi.fn(() => () => {}), on: vi.fn(() => () => {}) },
 }));
 vi.mock("@/lib/api-client", () => ({
   apiFetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ merged: true, data: {} }) })),

@@ -149,6 +149,8 @@ vi.mock("@/lib/broadcast", () => ({
     onUserSwitched: (h: (u: string) => void) => { m.userHandlers.push(h); return () => { m.userHandlers.splice(m.userHandlers.indexOf(h), 1); }; },
     onLogout: (h: () => void) => { m.logoutHandlers.push(h); return () => { m.logoutHandlers.splice(m.logoutHandlers.indexOf(h), 1); }; },
     onDataChanged: () => () => {},
+    // auth.ts 模块作用域会订阅 cloud-identity-changed（第八轮 P2）——桩要备着 on
+    on: () => () => {},
   },
 }));
 vi.mock("@/sync/sync-client", () => ({ syncClient: { isLoggedIn: false, user: "甲", pushNow: vi.fn(async () => {}) } }));

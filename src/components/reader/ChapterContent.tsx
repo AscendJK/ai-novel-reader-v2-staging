@@ -566,7 +566,7 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
   //    getPaginatedCarryOffset 被 useContinuousScroll 的恢复腿取走）。失效窗（pages 空）跳过，
   //    保留上一次的有效值——getter 的章 id 守卫兜跨章的旧值。
   useEffect(() => {
-    if (!isPaginated) return;
+    if (!isPaginated || !selectedChapterId) return;
     const page = isDouble ? pages[spreadIndex * 2] : pages[safePage];
     const measure = measureRef.current;
     if (!page || !measure) return;
