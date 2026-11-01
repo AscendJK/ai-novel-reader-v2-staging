@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -e
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR"
 
 echo "===== AI Novel Reader ====="
 echo ""
@@ -58,7 +59,11 @@ if [ ! -f "server/data/cert.pem" ] || [ ! -f "server/data/key.pem" ]; then
   if command -v mkcert &>/dev/null; then
     echo "Generating SSL certificate with mkcert..."
     mkdir -p server/data
-    mkcert -install -cert-file server/data/cert.pem -key-file server/data/key.pem localhost 127.0.0.1 $(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.' | head -5) 2>/dev/null || echo "Warning: mkcert failed, using HTTP only"
+    # 与 server/index.js 同一道闸（第八轮 P2）：默认不改系统信任库，要装就显式 ANR_MKCERT_INSTALL=1
+    INSTALL_FLAG=""
+    if [ "${ANR_MKCERT_INSTALL:-0}" = "1" ]; then INSTALL_FLAG="-install "; echo "Will install mkcert root into system trust store (ANR_MKCERT_INSTALL=1)"; fi
+    mkcert $INSTALL_FLAG-cert-file server/data/cert.pem -key-file server/data/key.pem localhost 127.0.0.1 $(hostname -I 2>/dev/null | tr ' ' '
+' | grep -E '^[0-9]+\.' | head -5) 2>/dev/null || echo "Warning: mkcert failed, using HTTP only"
   fi
 fi
 
@@ -66,10 +71,10 @@ echo "Starting server..."
 echo "Prod running: https://localhost:8443 or http://localhost:5173"
 echo "Press Ctrl+C to stop the server."
 echo ""
-node server/index.js --full
+node "$SCRIPT_DIR/server/index.js" --full
 if [ $? -eq 0 ] && [ -z "$ANR_NO_AUTO_RESTART" ]; then
   echo ""
   echo "[INFO] Server exited cleanly (likely after a backup restore). Restarting in 3 seconds... (ANR_NO_AUTO_RESTART=1 disables)"
   sleep 3
-  node server/index.js --full
+  node "$SCRIPT_DIR/server/index.js" --full
 fi

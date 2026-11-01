@@ -72,12 +72,17 @@ echo.
 
 rem Install SSL certificate to trusted root store
 if exist "server\data\cert.pem" (
-    echo Installing SSL certificate...
-    certutil -addstore -f "Root" server\data\cert.pem >nul 2>&1
-    if !errorlevel! equ 0 (
-        echo SSL certificate installed successfully.
+    rem 与 server/index.js 同一道闸（第八轮 P2）：默认不改系统信任库，要装就显式 ANR_MKCERT_INSTALL=1
+    if "!ANR_MKCERT_INSTALL!"=="1" (
+        echo Installing SSL certificate...
+        certutil -addstore -f "Root" server\data\cert.pem >nul 2>&1
+        if !errorlevel! equ 0 (
+            echo SSL certificate installed successfully.
+        ) else (
+            echo [WARNING] Failed to install SSL certificate. Run as administrator if needed.
+        )
     ) else (
-        echo [WARNING] Failed to install SSL certificate. Run as administrator if needed.
+        echo Skipping SSL certificate install. Set ANR_MKCERT_INSTALL=1 to install it.
     )
 )
 
@@ -86,13 +91,13 @@ echo Starting server...
 echo Prod running: http://localhost:5173/ai-novel-reader-v2/ (same-origin, works on iOS)
 echo Press Ctrl+C to stop the server.
 echo.
-node server/index.js --full
+node "%~dp0server\index.js" --full
 if !errorlevel! equ 0 if not defined ANR_NO_AUTO_RESTART (
     echo.
     echo [INFO] Server exited cleanly (likely after a backup restore). Restarting in 3 seconds...
     echo (set ANR_NO_AUTO_RESTART=1 to disable auto-restart)
     timeout /t 3 /nobreak >nul
-    node server/index.js --full
+    node "%~dp0server\index.js" --full
 )
 if %errorlevel% neq 0 (
     echo.

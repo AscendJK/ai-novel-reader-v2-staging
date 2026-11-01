@@ -17,6 +17,7 @@ import { novelsRouter, ragRouter, syncRouter, proxyRouter, versionRouter } from 
 import { extraAllowedOrigins, isOriginAllowed } from "./lib/cors-policy.mjs";
 import { restoringGate } from "./lib/restoring-gate.mjs";
 import { resolveDataDir } from "./lib/data-paths.mjs";
+import { isCertPairValid } from "./lib/cert-check.mjs";
 
 import { mountAdminRoutes } from "./admin.js";
 
@@ -137,17 +138,10 @@ const dataDir = resolveDataDir();
 const certPath = path.join(dataDir, "cert.pem");
 const keyPath = path.join(dataDir, "key.pem");
 
-async function isCertValid(certFile) {
-  try {
-    // 用 Node 内置 X509 而不是 PATH 里的 openssl：Windows 上通常没有 openssl，
-    // execSync 抛错会被判为"证书过期"，于是每次启动都白重签一遍
-    const { X509Certificate } = await import("node:crypto");
-    const cert = new X509Certificate(fs.readFileSync(certFile));
-    return new Date(cert.validTo) > new Date();
-  } catch {
-    return false;
-  }
-}
+// 第八轮 P2：证书与私钥的有效性判断挪进 server/lib/cert-check.mjs（判据在
+// server-cert-check.test.ts）。旧形状只看证书有效期：key.pem 损坏/不配对时判"有效"，
+// https.createServer 当场同步抛 → 进程活着但零监听（挂死）。现在私钥解析与公钥配对
+// 一起验，坏了就走重签/HTTP 兜底。
 
 // Collect all non-internal IPv4 addresses of this machine
 async function getLanIPv4s() {
@@ -215,10 +209,10 @@ async function getIpsMissingFromCert(certFile) {
 
 // Start servers
 async function startServers() {
-  // Check if certificate exists and is valid
+  // Check if certificate exists and is valid（含私钥解析与配对，见 cert-check.mjs）
   let hasSSL = fs.existsSync(certPath) && fs.existsSync(keyPath);
-  if (hasSSL && !(await isCertValid(certPath))) {
-    console.log("[ssl] Certificate expired, regenerating...");
+  if (hasSSL && !(await isCertPairValid(certPath, keyPath))) {
+    console.log("[ssl] 证书/私钥不可用（过期、损坏或不配对），重新生成...");
     hasSSL = await generateCert();
   }
   // IP 变化自动重签：换了 Wi-Fi / 路由器重启后当前 IP 不在旧证书覆盖范围内时直接重签，
@@ -238,62 +232,57 @@ async function startServers() {
   }
 
   if (hasSSL) {
-    // Start HTTPS server
-    const httpsServer = https.createServer({
-      cert: fs.readFileSync(certPath),
-      key: fs.readFileSync(keyPath),
-    }, app);
-    httpsServer.on("error", (err) => {
-      if (err.code === "EADDRINUSE") {
-        console.error(`[ssl] HTTPS port ${HTTPS_PORT} is already in use. Another instance may be running.`);
-        console.error(`[ssl] Stop the other instance first, or set HTTPS_PORT env to use a different port.`);
-      } else {
-        console.error("[ssl] HTTPS server error:", err.message);
-      }
-      process.exit(1); // 端口冲突/监听失败必须退出，避免半启动状态让客户端连上旧实例
-    });
-    httpsServer.listen(HTTPS_PORT, "0.0.0.0", () => {
-      console.log(`[sync] https://0.0.0.0:${HTTPS_PORT} (${isFullMode ? "full" : "api-only"})`);
-    });
-    // Also start HTTP server for backward compatibility
-    const httpServer = app.listen(PORT, "0.0.0.0", () => {
-      console.log(`[sync] http://0.0.0.0:${PORT} (${isFullMode ? "full" : "api-only"})`);
-    });
-    httpServer.on("error", (err) => {
-      if (err.code === "EADDRINUSE") {
-        console.error(`[server] ⚠️ 端口 ${PORT} 已被占用：可能有旧的服务端进程仍在运行（node.exe / python.exe）。`);
-        console.error(`[server] 请先彻底关闭旧进程再启动本服务：`);
-        console.error(`[server]   任务管理器结束 node.exe 和 python.exe，或执行:`);
-        console.error(`[server]     taskkill /F /IM node.exe /T`);
-        console.error(`[server]     taskkill /F /IM python.exe`);
-        console.error(`[server]   或改用其他端口: set PORT=5175 && npm run server`);
-      } else {
-        console.error("[server] HTTP server error:", err.message);
-      }
-      process.exit(1);
-    });
-  } else {
-    // Start HTTP server only
-    const httpServer = app.listen(PORT, "0.0.0.0", () => {
-      console.log(`[sync] http://0.0.0.0:${PORT} (${isFullMode ? "full" : "api-only"})`);
-    });
-    httpServer.on("error", (err) => {
-      if (err.code === "EADDRINUSE") {
-        console.error(`[server] ⚠️ 端口 ${PORT} 已被占用：可能有旧的服务端进程仍在运行（node.exe / python.exe）。`);
-        console.error(`[server] 请先彻底关闭旧进程再启动本服务：`);
-        console.error(`[server]   任务管理器结束 node.exe 和 python.exe，或执行:`);
-        console.error(`[server]     taskkill /F /IM node.exe /T`);
-        console.error(`[server]     taskkill /F /IM python.exe`);
-        console.error(`[server]   或改用其他端口: set PORT=5175 && npm run server`);
-      } else {
-        console.error("[server] HTTP server error:", err.message);
-      }
-      process.exit(1);
-    });
+    // Start HTTPS server。createServer 对损坏的 key 当场同步抛——旧形状这一抛会逃出
+    // startServers（裸调用）变成 unhandledRejection，进程活着但零监听。兜住它：HTTPS
+    // 起不来就带告警继续跑 HTTP 腿（第八轮 P2）
+    try {
+      const httpsServer = https.createServer({
+        cert: fs.readFileSync(certPath),
+        key: fs.readFileSync(keyPath),
+      }, app);
+      httpsServer.on("error", (err) => {
+        if (err.code === "EADDRINUSE") {
+          console.error(`[ssl] HTTPS port ${HTTPS_PORT} is already in use. Another instance may be running.`);
+          console.error(`[ssl] Stop the other instance first, or set HTTPS_PORT env to use a different port.`);
+        } else {
+          console.error("[ssl] HTTPS server error:", err.message);
+        }
+        process.exit(1); // 端口冲突/监听失败必须退出，避免半启动状态让客户端连上旧实例
+      });
+      httpsServer.listen(HTTPS_PORT, "0.0.0.0", () => {
+        console.log(`[sync] https://0.0.0.0:${HTTPS_PORT} (${isFullMode ? "full" : "api-only"})`);
+      });
+    } catch (e) {
+      console.error("[ssl] HTTPS 服务启动失败（证书/私钥在启动前损坏？）：", e?.message ?? e);
+      console.error("[ssl] 继续以 HTTP 模式运行。要修复 HTTPS：删除 data/cert.pem 与 data/key.pem 后重启（mkcert 会重签）");
+    }
   }
+
+  // HTTP 腿永远都起（有 HTTPS 时作向后兼容，没有时是唯一活路）——两种情形共用一份
+  const httpServer = app.listen(PORT, "0.0.0.0", () => {
+    console.log(`[sync] http://0.0.0.0:${PORT} (${isFullMode ? "full" : "api-only"})`);
+  });
+  httpServer.on("error", (err) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(`[server] ⚠️ 端口 ${PORT} 已被占用：可能有旧的服务端进程仍在运行（node.exe / python.exe）。`);
+      console.error(`[server] 请先彻底关闭旧进程再启动本服务：`);
+      console.error(`[server]   任务管理器结束 node.exe 和 python.exe，或执行:`);
+      console.error(`[server]     taskkill /F /IM node.exe /T`);
+      console.error(`[server]     taskkill /F /IM python.exe`);
+      console.error(`[server]   或改用其他端口: set PORT=5175 && npm run server`);
+    } else {
+      console.error("[server] HTTP server error:", err.message);
+    }
+    process.exit(1);
+  });
 }
 
-startServers();
+startServers().catch((e) => {
+  // 第八轮 P2：启动流程意外失败宁可退出也不能活成零监听的僵尸——
+  // 旧形状裸调用下这里只进 unhandledRejection 的 log，用户对着"已启动"的窗口连不上
+  console.error("[server] 启动流程意外失败，退出（exit 1）：", e);
+  process.exit(1);
+});
 
 // ── TTS 资源：按需下载（不再启动时自动下载）──────────────────
 // 模型（约 350MB）只在用户于设置页启用「服务端推理」或「浏览器推理」时

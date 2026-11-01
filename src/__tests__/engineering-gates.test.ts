@@ -135,7 +135,44 @@ describe("启动脚本的恢复自愈腿（第八轮 P2）", () => {
     it(`${f} 干净退出后重启，且带 ANR_NO_AUTO_RESTART 逃生闸`, () => {
       const src = read(f);
       expect(src, `${f} 缺恢复自愈腿（干净退出应自动拉起）`).toMatch(/-z "\$ANR_NO_AUTO_RESTART"/);
-      expect(src).toMatch(/node server\/index\.js/);
+      // 第八轮 P2：起法改成绝对路径（cleanup 的 pgrep -f 才认得到）——锚跟着重钉
+      expect(src).toMatch(/node "\$SCRIPT_DIR\/server\/index\.js"/);
     });
   }
+});
+
+describe("启动脚本绝对路径起法与证书安装闸（第八轮 P2）", () => {
+  it("sh 脚本全部用 $SCRIPT_DIR 绝对路径起 node（命令行带项目路径，cleanup 的 pgrep -f 才认得到）", () => {
+    for (const f of ["start.sh", "start-backend.sh", "start-full-backend.sh"]) {
+      const src = read(f);
+      expect(src, `${f} 要定义 SCRIPT_DIR 绝对路径`).toMatch(/SCRIPT_DIR=/);
+      expect(src, `${f} 起服务要带绝对路径`).toMatch(/node "\$SCRIPT_DIR\/server\/index\.js"/);
+      expect(src, `${f} 不许再留相对路径起法`).not.toMatch(/^node server\/index\.js/m);
+    }
+  });
+
+  it("bat 脚本全部用 %~dp0 绝对路径起 node（ps1 的项目路径匹配同理）", () => {
+    for (const f of ["start.bat", "start-backend.bat", "start-full-backend.bat"]) {
+      const src = read(f);
+      // 正则里 \\ 是一个字面反斜杠（bat 路径分隔符）
+      expect(src, `${f} 起服务要带绝对路径`).toMatch(/node "%~dp0server\\index\.js"/);
+      expect(src, `${f} 不许再留相对路径起法`).not.toMatch(/^node server\\index\.js/m);
+    }
+  });
+
+  it("start.sh 的 mkcert -install 与 ANR_MKCERT_INSTALL 同闸（默认不装信任库，与 index.js 同口径）", () => {
+    const src = read("start.sh");
+    expect(src).toMatch(/ANR_MKCERT_INSTALL/);
+    expect(src, "裸 -install 不许再出现（无条件装信任库是启动脚本绕闸的旧病）").not.toMatch(/mkcert -install /);
+  });
+
+  it("start.bat 的 certutil 装信任库也同闸（它连 mkcert 都不用，比立案还多一条绕闸的路）", () => {
+    const src = read("start.bat");
+    const gateAt = src.indexOf("ANR_MKCERT_INSTALL");
+    const certutilAt = src.indexOf("certutil -addstore");
+    expect(gateAt, "闸要在场").toBeGreaterThan(-1);
+    expect(certutilAt, "certutil 要在场").toBeGreaterThan(-1);
+    expect(certutilAt, "certutil 必须住在闸的分支里（闸先出现）").toBeGreaterThan(gateAt);
+    expect(src).toMatch(/Skipping SSL certificate install/);
+  });
 });

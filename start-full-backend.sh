@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -e
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR"
 
 echo "===== AI Novel Reader (Full Bundle) ====="
 
@@ -31,10 +32,10 @@ fi
 
 echo "Starting server (full mode, frontend included)..."
 echo "Open in browser: http://localhost:5173/ai-novel-reader-v2/"
-node server/index.js --full
+node "$SCRIPT_DIR/server/index.js" --full
 if [ $? -eq 0 ] && [ -z "$ANR_NO_AUTO_RESTART" ]; then
   echo ""
   echo "[INFO] Server exited cleanly (likely after a backup restore). Restarting in 3 seconds... (ANR_NO_AUTO_RESTART=1 disables)"
   sleep 3
-  node server/index.js --full
+  node "$SCRIPT_DIR/server/index.js" --full
 fi
