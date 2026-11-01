@@ -350,6 +350,45 @@ describe("BookSelect：构建状态那一圈", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(downloadAndCacheIndex).toHaveBeenCalledTimes(1);
   });
+
+  // 第八轮 P2 收尾：设置里清空缓存后，腿几秒内把整份索引原样下回来＝用户的显式操作
+  // 被静默撤销。清过的书（rag-no-auto-download 记名）不许再被自动下载；
+  // 解禁走显式动作（书架点构建／重传重导），对照臂保证「解了名腿照常工作」。
+  it("用户清过的书不再被自动下载；书架点构建解禁后恢复", async () => {
+    const { markNoAutoDownload, clearNoAutoDownload } = await import("@/rag/rag-no-auto-download");
+    freshRows([meta({ id: "n1", title: "洛阳旧事" })]);
+    stubStatuses({ n1: { [ENGINE]: { status: "ready" } } });
+    markNoAutoDownload(["n1"]);
+    render(<BookSelect />);
+    await screen.findByText("《洛阳旧事》");
+    await new Promise((r) => setTimeout(r, 60));
+    expect(downloadAndCacheIndex, "清过的书不许被腿自动下回来").not.toHaveBeenCalled();
+
+    // 解禁＝显式要这本的索引：书架上点构建（handleBuild 摘记名）
+    clearNoAutoDownload("n1");
+    await rerunShelf();
+    await waitFor(() => expect(downloadAndCacheIndex, "解了名之后腿要照常工作（对照臂）").toHaveBeenCalledTimes(1));
+  });
+
+  it("书架上发起构建＝显式要索引：handleBuild 摘记名，构建完腿把成品取回来", async () => {
+    freshRows([meta({ id: "n1", title: "洛阳旧事" })]);
+    stubStatuses({ n1: { [ENGINE]: { status: "ready" } } });
+    const nodl = await import("@/rag/rag-no-auto-download");
+    nodl.markNoAutoDownload(["n1"]);
+    render(<BookSelect />);
+    await screen.findByText("《洛阳旧事》");
+    await new Promise((r) => setTimeout(r, 40));
+    expect(downloadAndCacheIndex).not.toHaveBeenCalled();
+
+    // 构建/重试按钮只在「未构建」态渲染：先把状态 stub 回未构建，点掉再 stub 回 ready
+    stubStatuses({});
+    await rerunShelf();
+    fireEvent.click(screen.getByRole("button", { name: "构建" }));
+    await waitFor(() => expect(vi.mocked(buildAndPollRAGIndex)).toHaveBeenCalled());
+    stubStatuses({ n1: { [ENGINE]: { status: "ready" } } });
+    await rerunShelf();
+    await waitFor(() => expect(downloadAndCacheIndex.mock.calls.length, "构建是显式要索引——记名要被摘掉，腿把成品取回来（stub 下载不落缓存，腿每轮都会再取，判至少一次）").toBeGreaterThanOrEqual(1));
+  });
 });
 
 describe("BookSelect：删除与 join 那两步", () => {

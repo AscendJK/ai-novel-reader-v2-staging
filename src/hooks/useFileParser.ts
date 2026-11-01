@@ -9,6 +9,7 @@ import { apiFetch } from "@/lib/api-client";
 import { showToast } from "@/lib/toast-store";
 import { broadcast } from "@/lib/broadcast";
 import { clearCache } from "@/rag/index";
+import { clearNoAutoDownload } from "@/rag/rag-no-auto-download";
 import { cloudReceiptText, pushBookToCloud } from "@/cloud/write";
 import { sha256HexOfBlob } from "@/cloud/content-hash";
 import { loadCloudConfig } from "@/cloud/auth";
@@ -166,6 +167,8 @@ export function useFileParser() {
       try {
         clearCache(novel.id);
       } catch (e) { console.warn("[useFileParser] 清除 RAG 缓存失败:", e); }
+      // 重传/重导＝显式要这本的新索引：摘掉「清过别自动下」的记名（第八轮 P2 收尾）
+      clearNoAutoDownload(novel.id);
 
       // Upload to server + auto-join (await + retry, 修复根因2：fir-and-forget 导致小说未达服务器)
       const uploadToServer = async (retries = 2): Promise<boolean> => {

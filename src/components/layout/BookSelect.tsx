@@ -31,6 +31,7 @@ import { resolveModelKey } from "@/rag/engines";
 import { apiFetch } from "@/lib/api-client";
 import { cancelNovelTasks } from "@/lib/ai-task-queue";
 import { buildAndPollRAGIndex, downloadAndCacheIndex } from "@/rag/build-index";
+import { isNoAutoDownload, clearNoAutoDownload } from "@/rag/rag-no-auto-download";
 import { onCacheEviction } from "@/rag/rag-cache-utils";
 import { enqueuePendingLeave, clearPendingLeave, markCloudDelivered } from "@/sync/pending-leave";
 import { clearRetired, markRetired } from "@/sync/retired-books";
@@ -381,7 +382,10 @@ export function BookSelect() {
     for (const novel of savedNovels) {
       const cacheKey = `${novel.id}-${engine}`;
       const st = buildStatuses[novel.id]?.[engine];
-      if (st?.status === "ready" && !cachedKeys.has(cacheKey) && !downloadingRef.current.has(cacheKey) && !evictedKeysRef.current.has(cacheKey)) {
+      if (st?.status === "ready" && !cachedKeys.has(cacheKey) && !downloadingRef.current.has(cacheKey) && !evictedKeysRef.current.has(cacheKey)
+        // 第八轮 P2 收尾：用户在设置里清过缓存的书记了名——自动下载不许悄悄下回来，
+        // 解禁走显式动作（点构建／重传重导）
+        && !isNoAutoDownload(novel.id)) {
         downloadingRef.current.add(cacheKey);
         (async () => {
           try {
@@ -403,6 +407,8 @@ export function BookSelect() {
     // 卡片上连"失败"都不会出现——这正是原来那次"点了没反应"的第二个原因。
     const buildStore = useBuildStore.getState();
     buildStore.startBuild(novelId, buildEngine);
+    // 显式要这本的索引＝解禁：摘掉「清过别自动下」的记名，构建完腿把成品取回来（第八轮 P2 收尾）
+    clearNoAutoDownload(novelId);
 
     try {
       // Ensure engine model is downloaded before building

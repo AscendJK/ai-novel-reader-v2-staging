@@ -97,7 +97,7 @@ export function StorageManager() {
   // RAG 索引缓存清理（复用 rag/index 的 clearCache）
   const cleanRAG = () => runCleanup(
     "rag-index",
-    "确认清除所有 RAG 索引缓存？\n\n清除后打开小说时需要重新构建索引（较慢），不影响小说正文与 AI 分析结果。",
+    "确认清除所有 RAG 索引缓存？\n\n清除后打开小说时需要重新构建索引（较慢），不影响小说正文与 AI 分析结果。\n这些书也不会再被自动下载回来（重建或重传后恢复）。",
     async () => {
       // 以前这一发没 await：清库还在飞，下面就去重算大小，异常也没人接。
       await clearRAGCache();

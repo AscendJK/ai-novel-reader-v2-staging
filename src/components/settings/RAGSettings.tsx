@@ -3,6 +3,7 @@ import { useRAGStore } from "@/stores/rag-store";
 import { useUIStore } from "@/stores/ui-store";
 import { ALL_ENGINES, downloadModel, getMirrorOptions } from "@/rag/model-loader";
 import { clearCache } from "@/rag/index";
+import { collectCachedNovelIds, markNoAutoDownload } from "@/rag/rag-no-auto-download";
 import { updateRagCacheSize } from "@/rag/rag-cache-utils";
 import { ragCacheRowCount } from "@/rag/rag-cache-utils";
 import { showToast } from "@/lib/toast-store";
@@ -236,15 +237,21 @@ export function RAGSettings() {
               size="sm"
               className="h-7 text-[10px] text-destructive hover:bg-destructive/10"
               onClick={async () => {
-                if (!window.confirm("确认清除所有 RAG 索引缓存？清除后需要重新构建。")) return;
+                if (!window.confirm("确认清除所有 RAG 索引缓存？清除后需要重新构建；这些书也不会再被自动下载回来（重建或重传后恢复）。")) return;
                 // 第七轮 P2：await＋按真行数判成败——clearCache 的全站分支吞异常，旧行状
                 // 未 await 且无条件把占用清成 0：清库失败时进度条说 0、界面无任何回执
                 // （StorageManager 同族已修，这只没修）
                 try {
+                  // 第八轮 P2 收尾：先collect「当时有缓存的书」再清——清完记名，
+                  // 书架自动下载腿不再悄悄把它们下回来（解禁＝点构建／重传重导）
+                  const clearedIds = await collectCachedNovelIds();
                   await clearCache();
                   const remaining = await ragCacheRowCount();
                   if (remaining > 0) {
                     showToast(`清除没做完：缓存里还剩 ${remaining} 行（可能被占用），稍后再试一次`, "warn");
+                  } else {
+                    markNoAutoDownload(clearedIds);
+                    showToast("已清除全部 RAG 索引缓存；这些书不会再被自动下载回来（重建或重传后恢复）", "ok");
                   }
                 } catch {
                   showToast("清除失败（存储可能被占满或被占用）——请重试一次", "warn");

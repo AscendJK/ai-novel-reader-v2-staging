@@ -113,6 +113,18 @@ describe("「当前」那枚徽章的主色从哪儿来", () => {
 // 未 await、失败静默、进度条说假话（StorageManager 同族已修，这只没修）
 vi.mock("@/lib/toast-store", () => ({ showToast: vi.fn() }));
 
+// 第八轮 P2 收尾：清空入口要把「当时有缓存的书」记名（自动下载从此跳过）
+const nodl = vi.hoisted(() => ({
+  collect: vi.fn(async () => ["n1", "n2"]),
+  mark: vi.fn(),
+}));
+vi.mock("@/rag/rag-no-auto-download", () => ({
+  collectCachedNovelIds: nodl.collect,
+  markNoAutoDownload: nodl.mark,
+  isNoAutoDownload: () => false,
+  clearNoAutoDownload: vi.fn(),
+}));
+
 describe("清除全部缓存的回执真话（P2）", () => {
   it("清库没清干净（行还在）⇒ toast 当场说，不许装成功", async () => {
     vi.stubGlobal("confirm", () => true);
@@ -126,6 +138,32 @@ describe("清除全部缓存的回执真话（P2）", () => {
     fireEvent.click(screen.getByRole("button", { name: "清除全部缓存" }));
     await waitFor(() => {
       expect(showToast, "还剩 3 行必须说出来").toHaveBeenCalledWith(expect.stringContaining("还剩 3 行"), "warn");
+    });
+    vi.unstubAllGlobals();
+  });
+
+  it("清除全部＝记名：collect 出来的书要被 mark，且 collect 在清库之前（键集要清前的）", async () => {
+    vi.stubGlobal("confirm", () => true);
+    const { clearCache } = await import("@/rag/index");
+    const { ragCacheRowCount } = await import("@/rag/rag-cache-utils");
+    const { showToast } = await import("@/lib/toast-store");
+    vi.mocked(clearCache).mockClear().mockResolvedValue(undefined);
+    vi.mocked(ragCacheRowCount).mockResolvedValue(0);
+    nodl.collect.mockClear().mockResolvedValue(["n1", "n2"]);
+    nodl.mark.mockClear();
+
+    render(<RAGSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "清除全部缓存" }));
+    await waitFor(() => expect(nodl.mark, "清出来的书要被记名").toHaveBeenCalledWith(["n1", "n2"]));
+    expect(
+      nodl.collect.mock.invocationCallOrder[0],
+      "collect 必须在 clearCache 之前——键集是「清之前还有缓存的书」",
+    ).toBeLessThan(clearCache.mock.invocationCallOrder[0]);
+    await waitFor(() => {
+      expect(showToast).toHaveBeenCalledWith(
+        expect.stringContaining("不会再被自动下载"),
+        expect.anything(),
+      );
     });
     vi.unstubAllGlobals();
   });
