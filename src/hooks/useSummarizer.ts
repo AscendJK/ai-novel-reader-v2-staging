@@ -668,6 +668,12 @@ export function useSummarizer() {
             const actualFrom = sentTitles[0] || rangeChapters[0]?.title || `第${fromChapter}章`;
             const actualTo = sentTitles[sentTitles.length - 1] || `第${toChapter}章`;
             const omittedChapters = wantedChapters.length - sentTitles.length;
+            // 第八轮 P2：一章正文都没送出去（懒加载没跟上／失效进度／范围越界）时不许把
+            // 「实际提供原文 0 章」的空 prompt 打出去——AI 只能照着标题编，还白烧一发额度。
+            if (sentTitles.length === 0) {
+              failTask(novel.id, `第${fromChapter}-${toChapter}章 范围总结：范围内没有可用章节正文（可能还没加载或超出本书范围），请先在阅读页翻到对应章节再试`);
+              return null;
+            }
             ragLog(`范围总结: 送入 ${sentTitles.length}/${wantedChapters.length} 章, combinedText=${totalChars}字`);
 
             const prompt = `你是一位专业的小说分析助手。请对以下小说章节范围进行总结分析。
