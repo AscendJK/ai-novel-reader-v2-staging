@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { getStorageBreakdown, formatBytes, type StorageBreakdown } from "@/lib/storage-stats";
 import { clearCache as clearRAGCache } from "@/rag/index";
+import { collectCachedNovelIds, markNoAutoDownload } from "@/rag/rag-no-auto-download";
 import { clearCache as clearTTSCache, cleanupOrphanFiles } from "@/tts/tts-cache";
 import { resetTTSPreloadStatus } from "@/tts/tts-preload";
 import { clearAllModelCache, deleteModelCache, getTransformersCacheInfo, type TransformersCacheInfo } from "@/rag/model-loader";
@@ -100,12 +101,18 @@ export function StorageManager() {
     "确认清除所有 RAG 索引缓存？\n\n清除后打开小说时需要重新构建索引（较慢），不影响小说正文与 AI 分析结果。\n这些书也不会再被自动下载回来（重建或重传后恢复）。",
     async () => {
       // 以前这一发没 await：清库还在飞，下面就去重算大小，异常也没人接。
+      // 3f2e25b 漏网补接（第八轮复审）：先 collect「当时有缓存的书」再清——清完记名，
+      // 书架自动下载腿不再悄悄把它们下回来（解禁＝点构建／重传重导）。确认框里那句
+      // 「不会再被自动下载回来」既然从这个入口说出去，就得真做得到。
+      const clearedIds = await collectCachedNovelIds();
       await clearRAGCache();
       const { updateRagCacheSize, ragCacheRowCount } = await import("@/rag/rag-cache-utils");
       // clearCache 内部把 DB 错误吞成一条 warn（它还被删书/重导当 fire-and-forget 用），
-      // 所以这里用"还数得到行"当判据：没清干净就说失败，不许报"清理完成"。
+      // 所以这里用"还数得到行"当判据：没清干净就说失败，不许报"清理完成"，也不许记名
+      // （清失败的事记成做过了，标记说的就是没发生过的事）。
       const left = await ragCacheRowCount();
       if (left > 0) throw new Error(`索引缓存没有清干净（还剩 ${left} 条）`);
+      markNoAutoDownload(clearedIds);
       await updateRagCacheSize();
     },
   );

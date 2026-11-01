@@ -89,6 +89,15 @@ vi.mock("@/rag/rag-cache-utils", () => ({
   updateRagCacheSize: vi.fn(async () => { H.calls.push("rag-size"); }),
   ragCacheRowCount: vi.fn(async () => { H.calls.push("rag-rows"); return H.ragRows; }),
 }));
+// 第八轮复审补接（3f2e25b 漏网）：RAG 全量清空要按书记名，自动下载腿才不会把缓存填回来
+const nodl = vi.hoisted(() => ({
+  collect: vi.fn(async () => ["n1", "n2"]),
+  mark: vi.fn(),
+}));
+vi.mock("@/rag/rag-no-auto-download", () => ({
+  collectCachedNovelIds: nodl.collect,
+  markNoAutoDownload: nodl.mark,
+}));
 vi.mock("@/tts/tts-cache", () => ({
   clearCache: vi.fn(async () => { H.calls.push("tts"); }),
   cleanupOrphanFiles: vi.fn(async () => {
@@ -195,6 +204,8 @@ beforeEach(async () => {
   H.confirmReturn = true;
   H.ragErr = null;
   H.ragRows = 0;
+  nodl.collect.mockClear().mockResolvedValue(["n1", "n2"]);
+  nodl.mark.mockClear();
   vi.spyOn(window, "confirm").mockImplementation(() => H.confirmReturn);
 });
 
@@ -623,6 +634,52 @@ describe("清理腿底层失败：不许报成「清理完成」", () => {
     await settled();
     expect(screen.getByText("清理完成")).toBeTruthy();
     expect(H.calls).toEqual(["rag", "rag-rows", "rag-size"]);
+  });
+});
+
+// ================================================================ RAG 清空的按书记名
+// 第八轮复审补接：3f2e25b 只给 RAGSettings 接了记名，StorageManager 只改了确认框文案——
+// 「这些书也不会再被自动下载回来」从这只入口说出去，行为却没跟上。这三条臂把话和事钉齐。
+describe("RAG 清空的按书记名：确认框许的愿要真做得到", () => {
+  it("清干净＝记名：collect 在清库之前拿键集，mark 在行数判定之后拿同一份清单", async () => {
+    await mount();
+    await settled();
+    fireEvent.click(cleanBtn("RAG 索引缓存"));
+    await settled();
+    const ragMod = await import("@/rag/index");
+    const rowsFn = await import("@/rag/rag-cache-utils");
+    expect(nodl.mark, "清出来的书要被记名，不然书架腿把缓存原样填回").toHaveBeenCalledWith(["n1", "n2"]);
+    // invocationCallOrder 是全文件单调计数：前面用例早已动过 clearCache/ragCacheRowCount，
+    // 这里必须各取**末次**（本用例这一发）来比，取 [0] 会比到上一用例的旧次序
+    const collectAt = nodl.collect.mock.invocationCallOrder.at(-1)!;
+    const clearAt = vi.mocked(ragMod.clearCache).mock.invocationCallOrder.at(-1)!;
+    const rowsAt = vi.mocked(rowsFn.ragCacheRowCount).mock.invocationCallOrder.at(-1)!;
+    const markAt = nodl.mark.mock.invocationCallOrder.at(-1)!;
+    expect(collectAt, "键集要在清库之前收集（清完就没得collect了）").toBeLessThan(clearAt);
+    expect(rowsAt, "先数行确认清干净，才轮到记名（没清干净不许记）").toBeLessThan(markAt);
+    // 确认文案里那句承诺（行为就是被这句话钉住的）
+    expect(String(vi.mocked(window.confirm).mock.calls[0][0])).toContain("不会再被自动下载回来");
+  });
+
+  it("没清干净（还剩行）不记名：清失败的事不许记成做过了", async () => {
+    H.ragRows = 3;
+    await mount();
+    await settled();
+    fireEvent.click(cleanBtn("RAG 索引缓存"));
+    await settled();
+    expect(nodl.collect).toHaveBeenCalledTimes(1);
+    expect(nodl.mark, "库里还有索引却记了名＝标记说的是没发生过的事").not.toHaveBeenCalled();
+  });
+
+  it("collect 那一发自己抛：清理腿报失败，mark 不许执行", async () => {
+    nodl.collect.mockRejectedValueOnce(new Error("键集收集失败"));
+    await mount();
+    await settled();
+    fireEvent.click(cleanBtn("RAG 索引缓存"));
+    await settled();
+    expect(screen.getByText(/清理失败/).textContent).toContain("键集收集失败");
+    expect(nodl.mark).not.toHaveBeenCalled();
+    expect(H.calls, "collect 在最前面，它炸了后面一步都不许走").toEqual([]);
   });
 });
 
