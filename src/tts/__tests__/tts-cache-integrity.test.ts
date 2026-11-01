@@ -81,6 +81,8 @@ vi.mock("@/lib/quota-guard", () => ({
 }));
 
 import { isCacheReady, downloadAndCache, takeFilesForTransfer, clearCache, TTSCacheIntegrityError } from "../tts-cache";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 const PREFIX = "kokoro-v3/";
 
@@ -214,4 +216,26 @@ describeSeq("TTS 缓存清单", () => {
     expect(err).toBeInstanceOf(TTSCacheIntegrityError);
     expect((err as TTSCacheIntegrityError).keys).toEqual([`${PREFIX}tokens.txt`]);
   }, 60000);
+});
+
+/**
+ * 第八轮 P2 小改（制作人拍板）：旧形状在下载入库前堆内拼合大 Uint8Array——chunks 与
+ * 整块同时在堆里＝2× 文件体积的瞬时峰值（310MB 模型 ≈ 620MB，iOS jetsam 主因）。现在
+ * 分块先喂 Blob（拼合归浏览器、背后存储可落盘）、分块引用在取回整块**之前**交还 GC，
+ * 分块与整块不再同时在堆里，JS 堆峰值 2×→≈1×；入库形状不变（仍 ArrayBuffer），读侧
+ * 零改动。真实内存行为 jsdom 量不到，判据只能是结构锚（弱判据，如实记档：它钉「桥在、
+ * 分块先放」这个形状）；**字节完好的行为面由上面整个套件当对照**——下载入库、清单
+ * sha、transfer 字节、坏记录自愈全部要照旧绿，桥接那一步改坏了它们当场红。
+ * 老 WebView 无 Blob.arrayBuffer() 的退路（堆内拼合）是功能保底，也只锚其存在。
+ */
+describeSeq("下载合并的削峰桥（第八轮 P2 小改）", () => {
+  it("结构锚：分块喂 Blob、取回前先放分块、老 WebView 有退路", () => {
+    const src = readFileSync(path.resolve(process.cwd(), "src/tts/tts-cache.ts"), "utf8");
+    expect(src, "分块要先喂 Blob（拼合归浏览器，背后存储可落盘）").toMatch(/new Blob\(chunks\)/);
+    expect(
+      src,
+      "削峰的那一刀：chunks 引用必须在 blob.arrayBuffer() 取回整块之前清掉——顺序错了 2× 峰值原样回来",
+    ).toMatch(/chunks\.length = 0;[\s\S]*?await blob\.arrayBuffer\(\)/);
+    expect(src, "老 WebView 没有 Blob.arrayBuffer() 时要有堆内拼合退路（功能不回退）").toMatch(/typeof blob\.arrayBuffer === "function"/);
+  });
 });

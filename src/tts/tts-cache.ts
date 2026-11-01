@@ -398,20 +398,34 @@ export function downloadAndCache(
         throw new Error(`下载 ${name} 不完整：收到 ${received}/${contentLength} 字节`);
       }
 
-      // 内存优化：合并时逐块释放 chunks 引用。大文件（model.onnx 310MB）合并时
-      // chunks 与 buffer 同时存在会产生约 2 倍文件体积的瞬时峰值，是 iOS jetsam
-      // 崩溃的主因；每块 set 完立即置空，让 GC 在合并过程中持续回收。
-      const totalLength = chunks.reduce((sum, c) => sum + (c?.length ?? 0), 0);
-      const buffer = new Uint8Array(totalLength);
-      let offset = 0;
-      for (let i = 0; i < chunks.length; i++) {
-        const chunk = chunks[i];
-        if (!chunk) continue;
-        buffer.set(chunk, offset);
-        offset += chunk.length;
-        chunks[i] = undefined as unknown as Uint8Array; // 已合并的 chunk 交还 GC
+      // 小改（第八轮 P2，制作人拍板）：旧形状在这里堆内拼合大 Uint8Array——chunks 与
+      // 整块同时在堆里＝2× 文件体积的瞬时峰值（310MB 模型 ≈ 620MB，iOS jetsam 的
+      // 主因；逐块释放发生在拷贝之后，救不了分配那一刻）。现在分块先喂 Blob（拼合归
+      // 浏览器，大 Blob 的背后存储可落盘、不占 JS 堆），分块引用随即交还 GC，再从
+      // Blob 取回整块——分块与整块不再同时在堆里，下载侧 JS 堆峰值从 2× 回落到 ≈1×。
+      // 入库形状不变（仍 ArrayBuffer）：读侧零改动，fake-indexeddb/旧 WebView 的
+      // Blob 克隆怪癖也不再进测试面。老 WebView 没有 Blob.arrayBuffer() 时退回堆内
+      // 拼合——功能不回退，只是那些设备回到旧的内存画像。
+      const blob = new Blob(chunks);
+      if (blob.size !== received) {
+        throw new Error(`下载 ${name} 不完整：拼合 ${blob.size}/${received} 字节`);
       }
-      const arrayBuffer = buffer.buffer;
+      let arrayBuffer: ArrayBuffer;
+      if (typeof blob.arrayBuffer === "function") {
+        chunks.length = 0; // 数据已进 Blob 的背后存储——这一刀就是削峰：分块与整块不再同时在堆里
+        arrayBuffer = await blob.arrayBuffer();
+      } else {
+        // 旧路（兼容无 Blob.arrayBuffer 的旧 WebView）：堆内拼合，2× 瞬时峰值回到旧画像
+        const totalLength = chunks.reduce((sum, c) => sum + (c?.length ?? 0), 0);
+        const buffer = new Uint8Array(totalLength);
+        let offset = 0;
+        for (const chunk of chunks) {
+          buffer.set(chunk, offset);
+          offset += chunk.length;
+        }
+        arrayBuffer = buffer.buffer;
+        chunks.length = 0;
+      }
 
       // 立即存入 IndexedDB（下载即入库，不在内存中长期持有）。
       // 写失败必须整体失败：私有浏览模式下每次都写不进，若继续宣告就绪，
