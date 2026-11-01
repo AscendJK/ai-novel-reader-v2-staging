@@ -23,6 +23,7 @@ import { buildIndex, retrieveRelevantWithDetails, checkAndDownloadIfReady } from
 import { invalidateQaContext, qaContextCache } from "@/rag/qa-context-cache";
 import { useRAGStore } from "@/stores/rag-store";
 import { syncClient } from "@/sync/sync-client";
+import { runWhenAiIdle } from "@/lib/ai-state";
 import { addDebugEntry } from "@/lib/debug-store";
 import { ragLog } from "@/lib/logger";
 import { getCurrentUsername } from "@/lib/user-utils";
@@ -89,7 +90,7 @@ function taskHooks(ctx: AiTaskContext): TaskStatusHooks {
       if (msg !== "操作已取消") failTask(ctx.novelId, msg);
     },
     onDone: () => undefined,
-    onPush: () => { void syncClient.pushNow(); },
+    onPush: () => { runWhenAiIdle(() => { void syncClient.pushNow(); }); },  // 任务完成的那一发补推落在「任务仍在册」窗口里，直发被 isAiRunning 闸吃掉——挂到排空（第八轮 P2）
   };
 }
 

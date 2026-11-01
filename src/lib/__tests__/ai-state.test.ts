@@ -2,7 +2,7 @@
  * ai-state 测试：运行态是任务队列的派生值，不是谁都能写的布尔
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { getAiRunning, onAiRunningChange } from "../ai-state";
+import { getAiRunning, onAiRunningChange, runWhenAiIdle } from "../ai-state";
 import { runAiTask, cancelAllAiTasks } from "../ai-task-queue";
 import { useAiTaskStore } from "@/stores/ai-task-store";
 
@@ -73,5 +73,52 @@ describe("ai-state", () => {
       c.finish();
       return c.promise;
     });
+  });
+});
+
+/**
+ * runWhenAiIdle（第八轮 P2）：runTask 的 onPush 落在「任务仍在册」的窗口里，
+ * 直发必被 sync-client 的 isAiRunning 闸吃掉——补推必须挂到「全部排空」那一刻。
+ * 这里用真队列（hold 的占位任务）钉它的四个行为面。
+ */
+describe("runWhenAiIdle（任务完成补推的挂起闸）", () => {
+  it("空闲就立刻办", () => {
+    const run = vi.fn();
+    runWhenAiIdle(run);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("有活儿时挂起，全部排空那一刻才办", async () => {
+    const a = hold("novel-A");
+    const run = vi.fn();
+    runWhenAiIdle(run);
+    expect(run, "任务在册时不许出闸").not.toHaveBeenCalled();
+    a.finish();
+    await a.promise;
+    expect(run, "排空那一刻补发").toHaveBeenCalledTimes(1);
+  });
+
+  it("等待期的多次挂起合并成排空后一发", async () => {
+    const a = hold("novel-A");
+    const run = vi.fn();
+    runWhenAiIdle(run);
+    runWhenAiIdle(run);
+    runWhenAiIdle(run);
+    a.finish();
+    await a.promise;
+    expect(run, "批量 N 章的 N 次补推挂起只落一发").toHaveBeenCalledTimes(1);
+  });
+
+  it("排空之后再来新活儿不再触发（订阅已摘，不留常驻闸）", async () => {
+    const a = hold("novel-A");
+    const run = vi.fn();
+    runWhenAiIdle(run);
+    a.finish();
+    await a.promise;
+    expect(run).toHaveBeenCalledTimes(1);
+    const b = hold("novel-A");
+    b.finish();
+    await b.promise;
+    expect(run, "第二轮的排空不归这一发管").toHaveBeenCalledTimes(1);
   });
 });

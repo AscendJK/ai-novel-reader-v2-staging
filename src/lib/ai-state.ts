@@ -30,3 +30,37 @@ export function onAiRunningChange(fn: (running: boolean) => void): () => void {
     }
   });
 }
+
+/**
+ * 「等 AI 排空再办」（第八轮 P2）：空闲就立刻办；有活儿就挂到**全部排空**那一刻办。
+ *
+ * 为什么存在：runTask 的 `finally { onPush(); }` 落在「任务仍在册」的窗口里
+ * （队列 settleWith→removeTask 在 body resolve 之后），此刻直发 pushNow 必被
+ * sync-client 的 isAiRunning 闸吃掉——任务写完的那次立即同步就这样永远丢失，
+ * 只剩 30 秒的周期同步兜底。挂到这里，排空的翻转回调里任务已经除名，闸自然放行；
+ * 别的书还有活儿时继续等（与闸的语义一致：任何 AI 在写都不推）。
+ *
+ * 等待期间的多次挂起**合并成一发**：挂上来的都是同一件事（任务完成后的补推），
+ * 批量 N 章的 N 次 onPush 排空后补一发就够。排空之后再起的新活儿不归这一发管
+ * （订阅已摘）。
+ */
+let idleRunnerScheduled = false;
+export function runWhenAiIdle(run: () => void): void {
+  if (!getAiRunning()) {
+    run();
+    return;
+  }
+  if (idleRunnerScheduled) return;
+  idleRunnerScheduled = true;
+  const off = onAiRunningChange((running) => {
+    if (!running) {
+      off();
+      idleRunnerScheduled = false;
+      try {
+        run();
+      } catch {
+        // 补发那一下自己抛错不许把闸挂死（flag 已在上面复位，这里只兜同步异常）
+      }
+    }
+  });
+}
