@@ -231,7 +231,7 @@ describeSeq("TTS 缓存清单", () => {
 describeSeq("下载合并的削峰桥（第八轮 P2 小改）", () => {
   it("结构锚：分块喂 Blob、取回前先放分块、老 WebView 有退路", () => {
     const src = readFileSync(path.resolve(process.cwd(), "src/tts/tts-cache.ts"), "utf8");
-    expect(src, "分块要先喂 Blob（拼合归浏览器，背后存储可落盘）").toMatch(/new Blob\(chunks/);
+    expect(src, "分块要先喂 Blob（拼合归浏览器，背后存储可落盘）").toMatch(/new Blob\(chunks\b/);
     expect(
       src,
       "削峰的那一刀：chunks 引用必须在 blob.arrayBuffer() 取回整块之前清掉——顺序错了 2× 峰值原样回来",
