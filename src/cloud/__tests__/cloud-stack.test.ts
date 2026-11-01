@@ -25,7 +25,7 @@
  * - **挂点**（什么时候推／什么时候取）由静态那条清单钉（`cloud-stack-hooks-wired.test.ts`）。
  */
 import "fake-indexeddb/auto";
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { sharedDB, getUserDB, setCurrentUser } from "@/db/database";
 import { saveNovel, setNovelContentHash } from "@/db/repositories";
 import { createFakeCloud, FAKE_ACCOUNT, type FakeCloud } from "../fake-cloud";
@@ -566,5 +566,36 @@ describe("判据 S7｜回执与界面那一行话要说准（文案唯一出处�
       .toContain("还留着");
     expect(stackSupersededText("graphs", { superseded: { data: {}, updatedAt: NOW, replacedAt: NOW, from: "back" } }))
       .toContain("换回来过");
+  });
+});
+
+// ================================================================ 出口层的红收成 outcome（第八轮 P3 深审）
+// pushNovelStack/pullCloudStacks 的契约是「返回 outcome，不抛」（pull 的注释自己写着「不许抛」），
+// 但 openGate（loadCloudConfig＋getLiveSession）排在 try 外——getLiveSession 一抛（sweep fail-closed
+// 的同形）契约就被炸穿，防抖调度器两处 void 那里就成了 unhandled rejection。
+vi.mock("../auth", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../auth")>();
+  return { ...actual, getLiveSession: vi.fn(actual.getLiveSession) };
+});
+
+describe("出口层的红收成 outcome（P3 深审）", () => {
+  it("getLiveSession 抛 ⇒ pushNovelStack 回 failed(server) 并挂账，不许把 rejection 漏给调度器的 void", async () => {
+    await seedNovel(HASH);
+    await seedLocal("maps", NOW);
+    const auth = await import("../auth");
+    vi.mocked(auth.getLiveSession).mockRejectedValueOnce(new Error("清账手炸了"));
+    const outcome = await pushNovelStack(NOVEL, "maps", { cloudFetch: fake.fetchImpl, now: NOW });
+    expect(outcome).toEqual({ status: "failed", reason: "server" });
+    // 与 signed_out 同一口径：这一叠要挂账，登录后自动补
+    const { loadUnsent } = await import("../unsent");
+    expect(loadUnsent()).toMatchObject([{ kind: "maps", key: HASH, reason: "server" }]);
+  });
+
+  it("getLiveSession 抛 ⇒ pullCloudStacks 回 failed(server)，守住「这一只手不许抛」的自家注释", async () => {
+    const auth = await import("../auth");
+    vi.mocked(auth.getLiveSession).mockRejectedValueOnce(new Error("清账手炸了"));
+    const s = await pullCloudStacks("maps", { cloudFetch: fake.fetchImpl });
+    expect(s.status).toBe("failed");
+    expect(s.reason).toBe("server");
   });
 });

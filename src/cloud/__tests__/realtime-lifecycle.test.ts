@@ -16,12 +16,15 @@ const m = vi.hoisted(() => ({
   loadCfg: vi.fn(),
   loadSession: vi.fn(),
   pull: vi.fn(),
+  /** 非 null 时 getLiveSession 直接抛（第八轮 P3 深审：fire-and-forget 调用方的接法判据用） */
+  liveReject: null as Error | null,
 }));
 
 vi.mock("../auth", () => ({
   loadCloudConfig: m.loadCfg,
   loadCloudSession: m.loadSession,
   getLiveSession: vi.fn(async () => {
+    if (m.liveReject) throw m.liveReject;
     const session = await m.loadSession();
     return session ? { ok: true, session } : { ok: false, kind: "not_signed_in" };
   }),
@@ -57,6 +60,7 @@ beforeEach(() => {
   FakeWS.instances = [];
   vi.stubGlobal("WebSocket", FakeWS);
   vi.clearAllMocks();
+  m.liveReject = null;
   m.loadCfg.mockResolvedValue(CFG);
   m.loadSession.mockResolvedValue(SESSION);
   m.pull.mockResolvedValue({ status: "done", applied: 0, kept: 0 });
@@ -266,5 +270,18 @@ describe("teardown 的清场", () => {
     await syncRealtimeWithGate();
 
     expect(softKickState()).toEqual({ peerOnline: false, yielded: false, peerName: null });
+  });
+});
+
+// ================================================================ fire-and-forget 的接法（第八轮 P3 深审）
+describe("重摆腿自己炸要接住（P3 深审）", () => {
+  it("getLiveSession 抛 ⇒ syncRealtimeWithGate 落定不抛，warn 说一声（useRealtime 两处 void 不许漏 unhandled rejection）", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    m.liveReject = new Error("清账手炸了");
+    await expect(syncRealtimeWithGate()).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("[realtime]"), expect.any(Error));
+    // 炸的时候不许留下半摆的状态：连一只 socket 都不该建
+    expect(FakeWS.instances).toHaveLength(0);
+    warnSpy.mockRestore();
   });
 });

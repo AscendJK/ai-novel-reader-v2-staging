@@ -133,6 +133,10 @@ async function mergeAll(cfg: CloudConfig): Promise<void> {
       // 书架/UI 的计数读的是本机库与账：合并完广播一句，让挂着的界面重读那几样（不发请求）
       notifyCloudDataArrived();
     } while (mergePending);
+  } catch (e) {
+    // 后台合并的红不许打扰界面，也不许从 `void mergeAll` 那两处漏成 unhandled rejection
+    //（第八轮 P3 深审）；这一趟作废，下一声门铃再合。
+    console.warn("[realtime] 后台合并那一发抛了:", e);
   } finally {
     mergeInFlight = false;
   }
@@ -367,19 +371,26 @@ function connect(myEpoch: number, cfg: CloudConfig): void {
 
 /** 前置一变（开关／登录／登出）就重摆一次。开着且登录着才连。 */
 export async function syncRealtimeWithGate(): Promise<void> {
-  const cfg = await loadCloudConfig();
-  if (cfg?.enabled !== true) {
-    teardown("cloud-off");
-    return;
+  try {
+    const cfg = await loadCloudConfig();
+    if (cfg?.enabled !== true) {
+      teardown("cloud-off");
+      return;
+    }
+    const live = await getLiveSession(cfg);
+    if (!live.ok || !live.session.userSub) {
+      teardown("signed-out");
+      return;
+    }
+    teardown("re-arm");
+    epoch += 1;
+    connect(epoch, cfg);
+  } catch (e) {
+    // useRealtime 两处 `void syncRealtimeWithGate()` 都是 fire-and-forget：前置那几只手
+    // （loadCloudConfig/getLiveSession）一抛就漏成 unhandled rejection——接住说一声，
+    // 这趟不摆，下次 gate 翻动再试（第八轮 P3 深审）。
+    console.warn("[realtime] 重摆实时腿那一发抛了:", e);
   }
-  const live = await getLiveSession(cfg);
-  if (!live.ok || !live.session.userSub) {
-    teardown("signed-out");
-    return;
-  }
-  teardown("re-arm");
-  epoch += 1;
-  connect(epoch, cfg);
 }
 
 /** 应用退出/登出时显式停（登出那半由 auth 层调） */

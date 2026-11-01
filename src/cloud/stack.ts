@@ -173,7 +173,16 @@ export async function pushNovelStack(novelId: string, kind: CloudStackKind, deps
     return { status: "unchanged", key };
   }
 
-  const gate = await openGate(deps);
+  // 出口层的红也收成 outcome（第八轮 P3 深审）：openGate 里的 loadCloudConfig/getLiveSession
+  // 一抛（sweep fail-closed 的同形），outcome 契约就被炸穿，防抖调度器两处 void 就成了
+  // unhandled rejection。与下面 writeCloudCellIfNewer 的 catch 同一口径：挂账＋failed(server)。
+  let gate: Awaited<ReturnType<typeof openGate>>;
+  try {
+    gate = await openGate(deps);
+  } catch {
+    noteAt(ledger, kind, key, "server");
+    return { status: "failed", reason: "server" };
+  }
   if (!gate.ok) {
     if (gate.why === "signed_out") {
       noteAt(ledger, kind, key, "signed_out");
@@ -215,7 +224,10 @@ export function scheduleStackPush(novelId: string, kind: CloudStackKind, delayMs
   if (existing) clearTimeout(existing);
   timers.set(slot, setTimeout(() => {
     timers.delete(slot);
-    void pushNovelStack(novelId, kind, deps);
+    // pushNovelStack 按 outcome 契约不抛；这把 catch 兜的是契约外的形（本机库读挂了）
+    void pushNovelStack(novelId, kind, deps).catch((e) => {
+      console.warn("[stack] 推叠那一发抛了:", e);
+    });
   }, delayMs));
 }
 
@@ -225,7 +237,9 @@ export function flushStackPush(novelId: string, kind: CloudStackKind): void {
   if (!existing) return;
   clearTimeout(existing);
   timers.delete(slot);
-  void pushNovelStack(novelId, kind);
+  void pushNovelStack(novelId, kind).catch((e) => {
+    console.warn("[stack] 补推那一发抛了:", e);
+  });
 }
 
 export function clearStackSchedule(): void {
@@ -257,7 +271,14 @@ export async function pullCloudStacks(kind: CloudStackKind, deps: StackDeps = {}
     cfg = creds.cfg;
     session = creds.session;
   } else {
-    const gate = await openGate(deps);
+    // 「这一只手不许抛」是自家注释许的愿（同 cell.ts）：出口层的红也收成 failed，
+    // 不许让 openGate 那一发把契约炸穿（第八轮 P3 深审）
+    let gate: Awaited<ReturnType<typeof openGate>>;
+    try {
+      gate = await openGate(deps);
+    } catch {
+      return { ...s, status: "failed", reason: "server" };
+    }
     if (!gate.ok) return { ...s, status: "skipped", why: gate.why };
     cfg = gate.cfg;
     session = gate.session;

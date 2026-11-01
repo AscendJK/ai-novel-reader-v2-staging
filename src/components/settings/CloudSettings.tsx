@@ -126,14 +126,21 @@ export function CloudSettings() {
 
   const phase = phaseOf(cfg, hasSession);
 
+  const failMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
   const handleToggle = async (enabled: boolean) => {
     setError("");
-    const saved = await saveCloudConfig({ enabled });
-    setCfg(saved);
-    if (!enabled) {
-      // 关掉开关不等于退出：会话还在本机。但既然不许白打公网，这里把读数清掉，
-      // 免得界面留着一句上一版的"能读到 3 本"骗人。
-      setProbe(null);
+    try {
+      const saved = await saveCloudConfig({ enabled });
+      setCfg(saved);
+      if (!enabled) {
+        // 关掉开关不等于退出：会话还在本机。但既然不许白打公网，这里把读数清掉，
+        // 免得界面留着一句上一版的"能读到 3 本"骗人。
+        setProbe(null);
+      }
+    } catch (e) {
+      // 这一腿原先连 try 都没有：rejection 漏出去＝开关无声弹回（第八轮 P3 深审）
+      setError(`开关没存上（${failMsg(e)}），请重试`);
     }
   };
 
@@ -145,6 +152,8 @@ export function CloudSettings() {
       setDraftUrl(saved.baseUrl);
       setCfg(saved);
       setProbe(null);
+    } catch (e) {
+      setError(`地址与密钥没存上（${failMsg(e)}），请重试`);
     } finally {
       setBusy("");
     }
@@ -177,6 +186,10 @@ export function CloudSettings() {
       await reconcileCloudAfterSignIn().catch((e) => console.warn("[cloud] 登录后补账异常（不影响登录）:", e));
       setPassword("");
       await refresh();
+    } catch (e) {
+      // saveCloudSession 是 fail-closed（清账手炸了会话就不写）：把实话给到屏上，
+      // 不许静默无反应——用户看到的不能只是 busy 复位（第八轮 P3 深审）
+      setError(`登录没完成（${failMsg(e)}）——账号没有换过去，请重试`);
     } finally {
       setBusy("");
     }
@@ -189,6 +202,11 @@ export function CloudSettings() {
       await clearCloudSession();
       setProbe(null);
       await refresh();
+    } catch (e) {
+      // clearCloudSession 先删会话后清账：走到这里盘上多半已经退出——界面按真话重读，
+      // 再把没做完的那半句说出去（第八轮 P3 深审）
+      await refresh().catch(() => {});
+      setError(`退出没做完（${failMsg(e)}）——界面已按当前状态重读，请重试`);
     } finally {
       setBusy("");
     }
@@ -208,6 +226,8 @@ export function CloudSettings() {
       const effective: CloudConfig = { baseUrl: draftUrl || cfg?.baseUrl || "", publishableKey: draftKey || cfg?.publishableKey || "", enabled: true };
       const session = await loadCloudSession();
       setProbe(await probeCloud(effective, session));
+    } catch (e) {
+      setError(`检查没做成（${failMsg(e)}），请重试`);
     } finally {
       setBusy("");
     }

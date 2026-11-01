@@ -25,6 +25,22 @@ const FAKE_URL = "http://127.0.0.1:59999/cloud";
 let fake: ReturnType<typeof createFakeCloud>;
 const realFetch = globalThis.fetch;
 
+// 第八轮 P3 深审：面板的 promise 路径要有「失败要说话」的判据。四只手包一层 pass-through
+// 的 vi.fn，平时走真实现（假云那套照旧），臂里用 mockRejectedValueOnce/mockImplementationOnce 注入失败。
+vi.mock("@/cloud/auth", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/cloud/auth")>();
+  return {
+    ...actual,
+    saveCloudConfig: vi.fn(actual.saveCloudConfig),
+    saveCloudSession: vi.fn(actual.saveCloudSession),
+    clearCloudSession: vi.fn(actual.clearCloudSession),
+  };
+});
+vi.mock("@/cloud/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/cloud/client")>();
+  return { ...actual, probeCloud: vi.fn(actual.probeCloud) };
+});
+
 beforeEach(async () => {
   localStorage.clear();
   await sharedDB.settings.clear();
@@ -331,3 +347,99 @@ describe("gate 翻动后 cfg 必须重读（P2）", () => {
     await waitFor(() => expect(checkbox, "停在旧态＝用户一次点不回「开」").not.toBeChecked());
   });
 });
+
+// ================================================================ 失败要说话（第八轮 P3 深审）
+// 五条 promise 路径的失败形状各不相同：开关腿连 try 都没有、保存/登录/退出/检查四条
+// try/finally 没有 catch——rejection 漏到 React 事件 handler 外＝静默无反应（busy 复位、
+// 无提示、unhandled rejection）。每一臂钉「屏上有一句能行动的话」＋各自的后果面。
+describe("失败要说话：五条 promise 路径不许静默（P3 深审）", () => {
+  it("开关腿：saveCloudConfig 抛 ⇒ 屏上有话，开关停在原态（不许无声弹回）", async () => {
+    const auth = await import("@/cloud/auth");
+    vi.mocked(auth.saveCloudConfig).mockRejectedValueOnce(new Error("库被锁住"));
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("开关没存上");
+    expect(alert.textContent).toContain("库被锁住");
+    await settledOff();
+    expect(screen.getByText("未开启")).toBeTruthy();
+  });
+
+  it("保存腿：saveCloudConfig 抛 ⇒ 屏上有话（busy 照常复位）", async () => {
+    const auth = await import("@/cloud/auth");
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    vi.mocked(auth.saveCloudConfig).mockRejectedValueOnce(new Error("配额满"));
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.click(screen.getByRole("button", { name: /保存地址与密钥/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("地址与密钥没存上");
+    expect(alert.textContent).toContain("配额满");
+    // busy 复位＝按钮能再按（finally 那一格不许被 catch 挤掉）
+    expect((screen.getByRole("button", { name: /保存地址与密钥/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("检查腿：probeCloud 抛 ⇒ 屏上有话，不冒充成功读数", async () => {
+    const client = await import("@/cloud/client");
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    vi.mocked(client.probeCloud).mockRejectedValueOnce(new Error("网络断了"));
+    fireEvent.click(screen.getByRole("button", { name: /检查/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("检查没做成");
+    expect(alert.textContent).toContain("网络断了");
+    expect(screen.queryByText(/能读到/)).toBeNull();
+  });
+
+  it("登录腿 fail-closed 要说话：saveCloudSession 抛（清账手炸的形状）⇒ 屏上有话，且会话不许落盘", async () => {
+    const auth = await import("@/cloud/auth");
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    fireEvent.change(screen.getByLabelText("云端邮箱"), { target: { value: EMAIL } });
+    fireEvent.change(screen.getByLabelText("云端密码"), { target: { value: PASSWORD } });
+    vi.mocked(auth.saveCloudSession).mockRejectedValueOnce(new Error("清账手炸了"));
+    fireEvent.click(screen.getByRole("button", { name: /登录云端/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("登录没完成");
+    expect(alert.textContent).toContain("清账手炸了");
+    // fail-closed 的可观察面：sweep 排在会话落盘之前，它炸了会话就不许写进库
+    await settledOff();
+    expect(await sharedDB.settings.get("cloud-auth:_anonymous"), "会话没落盘＝账号没有换过去").toBeUndefined();
+  });
+
+  it("退出腿先删后清：clearCloudSession 删完才抛 ⇒ 屏上有话，且徽章必须跟盘上的真话（回到未登录）", async () => {
+    const auth = await import("@/cloud/auth");
+    const toggle = await renderPanel();
+    fireEvent.click(toggle);
+    await screen.findByText("已开启 · 未登录");
+    fireEvent.change(screen.getByLabelText("项目地址"), { target: { value: FAKE_URL } });
+    fireEvent.change(screen.getByLabelText(/Publishable Key/), { target: { value: fake.key } });
+    fireEvent.change(screen.getByLabelText("云端邮箱"), { target: { value: EMAIL } });
+    fireEvent.change(screen.getByLabelText("云端密码"), { target: { value: PASSWORD } });
+    fireEvent.click(screen.getByRole("button", { name: /登录云端/ }));
+    await screen.findByText("已登录");
+
+    // 真删（走默认 pass-through 那条腿）之后才抛＝「先删后清」顺序的实况
+    vi.mocked(auth.clearCloudSession).mockImplementationOnce(async (...a: Parameters<typeof auth.clearCloudSession>) => {
+      await auth.clearCloudSession(...a);
+      throw new Error("清账炸了");
+    });
+    fireEvent.click(screen.getByRole("button", { name: /退出云端/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("退出没做完");
+    expect(alert.textContent).toContain("清账炸了");
+    // 会话在盘上已经没了 ⇒ 徽章必须重读到「未登录」，不许停在已登录骗人
+    await waitFor(() => expect(screen.getByText("已开启 · 未登录")).toBeTruthy());
+    expect(await sharedDB.settings.get("cloud-auth:_anonymous")).toBeUndefined();
+  });
+});
+
+/** 等异步尾巴（Dexie 写／catch 里的刷新）落定 */
+async function settledOff() {
+  await new Promise((r) => setTimeout(r, 0));
+}
