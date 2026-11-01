@@ -38,8 +38,10 @@ broadcast.on("cloud-identity-changed", () => {
   // fire-and-forget 那一发也要有人接：现实里的 rejection 源是动态 import 本身
   // （发版后旧页拉不到新代码的 chunk）或清账手自己的抛错——裸 void 会落成
   // unhandled rejection。接住说一声就行：本页的账这趟没收成，下一次身份变更再收
-  // （第八轮复审记档）。await 的两处（save/clear）不在此列——它们的调用方自己
-  // 处理失败，不在这里吞。
+  // （第八轮复审记档）。await 的两处（save/clear）刻意**不**吞：sweep 排在会话
+  // 落盘之前，它炸了会话就不写＝fail-closed——P1#6 的灾难形状正是「换了身份
+  // 没清账」。观感缺口（CloudSettings 登录/登出 handler 没接这个 rejection，
+  // 静默无反应）记台账 P3 候选。
   void sweepCloudLedgers().catch((e) => {
     console.warn("[cloud] 跨标签清账那一发失败了（本页账未收，下次身份变更再收）:", e);
   });
