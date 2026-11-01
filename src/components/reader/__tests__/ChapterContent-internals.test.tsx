@@ -882,3 +882,46 @@ describe("播放栏", () => {
     expect(screen.getByTestId("audio-player")).toBe(first);
   });
 });
+
+/**
+ * 模式互换的章内位置搬运（第八轮 P2）：以前翻页→滚动恢复到章顶、滚动→翻页落在切换前的
+ * 旧页码上——两个方向都把"正在读哪一段"丢了。假几何下 20 段切 3 页（第 8 段＝idx 7 起第 2 页），
+ * 每段 64px，所以第 2 页首段的章内偏移＝448：两个方向都以它为锚互验。
+ */
+describe("模式互换的章内位置搬运", () => {
+  it("翻页→滚动：第 2 页切回滚动，恢复请求落在那一页首段的章内偏移（448），不是章顶", async () => {
+    const novel = novelOf(3, [true, true, true]);
+    mount({ novel, chapterId: "ch-1" }); // 默认 readingMode: single
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await act(async () => {}); // 冲一遍提交：翻页侧的捕获要在切换之前跑掉
+    scrollRequests.length = 0;
+
+    useUIStore.getState().setReadingMode("scroll");
+    await settle();
+    await act(async () => {
+      vi.advanceTimersByTime(700); // 恢复的静默窗走完，scrollTo 的纠正落笔
+    });
+    expect(scrollRequests.length, "切回滚动要发一次回位请求").toBeGreaterThan(0);
+    expect(scrollRequests[0].top, "落点＝第 2 页首段（第 8 段）的章内偏移 7×64=448").toBe(448);
+  });
+
+  it("滚动→翻页：滚到章内 448px 再切分页，落在第 2 页，不是第 1 页", async () => {
+    useUIStore.getState().setReadingMode("scroll");
+    const novel = novelOf(3, [true, true, true]);
+    mount({ novel, chapterId: "ch-1" });
+    await settle();
+    await act(async () => {
+      vi.advanceTimersByTime(1700); // 开机恢复的静默窗整个走完，别让它的纠正跟下面的定位打架
+    });
+    pinScrollTop(scrollBox(), 448);
+    fireEvent.scroll(scrollBox());
+
+    useUIStore.getState().setReadingMode("single");
+    // 给足两次刷新边界：模式切换后容器量尺寸→重渲染→分页 100ms 防抖→rAF，链条比首挂载长一截
+    await settle();
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(pageLabel().textContent, "章内 448px＝第 2 页（第 8 段起），不许落回第 1 页").toBe("2 / 3");
+  });
+});
+

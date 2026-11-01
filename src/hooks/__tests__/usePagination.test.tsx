@@ -8,6 +8,14 @@ import { renderHook, act } from "@testing-library/react";
 import { usePagination } from "../usePagination";
 
 describe("usePagination result pages", () => {
+  // 段落数组必须提在回调外面：hook 现在按「来源 paragraphs 的数组身份」判失效
+  // （换章＝新数组），写在 renderHook 回调里的字面量每次渲染都是新数组，
+  // 会被当成永远在换章、页数永远出不来
+  const PARAS_SINGLE = ["段落1"];
+  const PARAS_TWO = ["段落1", "段落2"];
+  const PARAS_THREE = ["段落1", "段落2", "段落3"];
+  const PARAS_LONG = ["很长的一段文字"];
+
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -19,7 +27,7 @@ describe("usePagination result pages", () => {
   it("未启用时返回空页", () => {
     const { result } = renderHook(() =>
       usePagination({
-        paragraphs: ["段落1", "段落2"],
+        paragraphs: PARAS_TWO,
         fontSize: 16,
         lineHeight: 1.5,
         fontWeight: 400,
@@ -62,7 +70,7 @@ describe("usePagination result pages", () => {
   it("无 contentWidth 时返回空页", () => {
     const { result } = renderHook(() =>
       usePagination({
-        paragraphs: ["段落1"],
+        paragraphs: PARAS_SINGLE,
         fontSize: 16,
         lineHeight: 1.5,
         fontWeight: 400,
@@ -83,7 +91,7 @@ describe("usePagination result pages", () => {
   it("设置 DOM 后计算分页", () => {
     const { result } = renderHook(() =>
       usePagination({
-        paragraphs: ["段落1", "段落2"],
+        paragraphs: PARAS_TWO,
         fontSize: 16,
         lineHeight: 1.5,
         fontWeight: 400,
@@ -124,7 +132,7 @@ describe("usePagination result pages", () => {
   it("多段落自动分页", () => {
     const { result } = renderHook(() =>
       usePagination({
-        paragraphs: ["段落1", "段落2", "段落3"],
+        paragraphs: PARAS_THREE,
         fontSize: 16,
         lineHeight: 1.5,
         fontWeight: 400,
@@ -176,7 +184,7 @@ describe("usePagination result pages", () => {
   it("单个段落超出一页（强制放在一页）", () => {
     const { result } = renderHook(() =>
       usePagination({
-        paragraphs: ["很长的一段文字"],
+        paragraphs: PARAS_LONG,
         fontSize: 16,
         lineHeight: 1.5,
         fontWeight: 400,
@@ -206,11 +214,65 @@ describe("usePagination result pages", () => {
     expect(result.current.pages[0]).toEqual({ startIndex: 0, endIndex: 0 });
   });
 
+  it("换章（paragraphs 换新数组）后、重算完成前，旧页界立即失效不许顶在头上（第八轮 P2）", () => {
+    const { result, rerender } = renderHook(
+      (props: { paragraphs: string[] }) =>
+        usePagination({
+          paragraphs: props.paragraphs,
+          fontSize: 16,
+          lineHeight: 1.5,
+          fontWeight: 400,
+          fontFamily: "sans-serif",
+          paragraphSpacing: 4,
+          contentWidth: 400,
+          contentHeight: 200,
+          enabled: true,
+        }),
+      { initialProps: { paragraphs: ["章A一", "章A二"] } }
+    );
+
+    // 章 A：两段各高 30 → 一页
+    const containerA = document.createElement("div");
+    for (const top of [0, 34]) {
+      const child = document.createElement("div");
+      child.getBoundingClientRect = vi.fn(() => ({
+        top, bottom: top + 30, height: 30, width: 400, left: 0, right: 400, x: 0, y: 0,
+        toJSON: () => ({}),
+      })) as unknown as () => DOMRect;
+      containerA.appendChild(child);
+    }
+    result.current.measureRef.current = containerA;
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(result.current.totalPages).toBe(1);
+
+    // 换章：paragraphs 换成新数组，100ms 防抖 + rAF 的重算窗还没走——
+    // 旧章的页界此刻切片新章段落就是"按上一章的刀法切这一章"，必须当场按 0 页报
+    rerender({ paragraphs: ["章B一", "章B二", "章B三", "章B四"] });
+    expect(result.current.totalPages, "旧章的页数不许顶在新章头上").toBe(0);
+    expect(result.current.pages).toEqual([]);
+
+    // 章 B 重算完成：四段各高 90 → 两页（第 3 段起换页）
+    const containerB = document.createElement("div");
+    for (const top of [0, 94, 188, 282]) {
+      const child = document.createElement("div");
+      child.getBoundingClientRect = vi.fn(() => ({
+        top, bottom: top + 90, height: 90, width: 400, left: 0, right: 400, x: 0, y: 0,
+        toJSON: () => ({}),
+      })) as unknown as () => DOMRect;
+      containerB.appendChild(child);
+    }
+    result.current.measureRef.current = containerB;
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(result.current.totalPages).toBe(2);
+    expect(result.current.pages[0]).toEqual({ startIndex: 0, endIndex: 1 });
+    expect(result.current.pages[1]).toEqual({ startIndex: 2, endIndex: 3 });
+  });
+
   it("从 enabled=false 切换到 enabled=true 时开始计算", () => {
     const { result, rerender } = renderHook(
       (props: { enabled: boolean }) =>
         usePagination({
-          paragraphs: ["段落1"],
+          paragraphs: PARAS_SINGLE,
           fontSize: 16,
           lineHeight: 1.5,
           fontWeight: 400,

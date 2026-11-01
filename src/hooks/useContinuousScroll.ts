@@ -16,6 +16,11 @@ interface UseContinuousScrollOptions {
   enabled: boolean; // 仅在滚动模式下启用
   initialChapterId?: string | null; // 初始章节 ID（用于恢复位置）
   initialChapterOffset?: number; // 恢复时的章节内偏移量（像素）
+  /**
+   * 翻页→滚动那一刻的章内偏移搬运值（分页侧捕获的近似值，第八轮 P2）。
+   * 返回 null＝没有新鲜值，回章顶（旧口径）。只在 modeChanged 那一趟被问。
+   */
+  modeSwitchOffset?: () => number | null;
   /** 当前选中的章（store 里那一把）。**只用来挑"渲染哪一段连续窗口"**，见 `contiguousRun` */
   currentChapterId?: string | null;
 }
@@ -104,6 +109,7 @@ export function useContinuousScroll({
   enabled,
   initialChapterId,
   initialChapterOffset,
+  modeSwitchOffset,
   currentChapterId,
 }: UseContinuousScrollOptions): UseContinuousScrollReturn {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -454,11 +460,16 @@ export function useContinuousScroll({
   // 用 ref 锁定恢复目标，防止 IO 改变 selectedChapterId 后 effect 重新计算目标
   const restoreTargetRef = useRef<{ chapterId: string; offset?: number } | null>(null);
   // 从翻页切回滚动（modeChanged）时像素偏移已失效：翻页模式不产生/不更新
-  // chapterOffset，此时残留的是打开小说时的旧值，恢复到当前章顶部才符合直觉
+  // chapterOffset，此时残留的是打开小说时的旧值——旧口径恢复到当前章顶部；
+  // 分页侧若留了"当时读到哪一段"的搬运值（modeSwitchOffset，第八轮 P2）就用它，
+  // 没有新鲜值才回章顶
   const invalidateOffsetRef = useRef(false);
   // 用 ref 存储 scrollToChapter，避免 effect 依赖它（否则 addChapters 会重建它导致 effect 重运行清除定时器）
   const scrollToChapterRef = useRef(scrollToChapter);
   useEffect(() => { scrollToChapterRef.current = scrollToChapter; }, [scrollToChapter]);
+  // modeSwitchOffset 是 getter，同样走 ref（不进恢复 effect 的依赖）
+  const modeSwitchOffsetRef = useRef(modeSwitchOffset);
+  useEffect(() => { modeSwitchOffsetRef.current = modeSwitchOffset; }, [modeSwitchOffset]);
 
   useEffect(() => {
     if (!enabled || !novelId) {
@@ -500,7 +511,7 @@ export function useContinuousScroll({
       if (!targetChapterId) return;
       restoreTargetRef.current = {
         chapterId: targetChapterId,
-        offset: invalidateOffsetRef.current ? 0 : initialChapterOffset,
+        offset: invalidateOffsetRef.current ? (modeSwitchOffsetRef.current?.() ?? 0) : initialChapterOffset,
       };
       invalidateOffsetRef.current = false;
     }

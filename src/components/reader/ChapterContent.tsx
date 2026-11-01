@@ -5,6 +5,7 @@ import { useRAGStore } from "@/stores/rag-store";
 import { useTTSStore } from "@/stores/tts-store";
 import { useKeyboardShortcuts, type ShortcutBinding } from "@/hooks/useKeyboardShortcuts";
 import { usePagination, type PageRange } from "@/hooks/usePagination";
+import { pageStartOffset, pageAtOffset } from "./pagination-position";
 import { useContinuousScroll, SUPPRESS_RELEASE_MS } from "@/hooks/useContinuousScroll";
 import { useAutoRead } from "@/hooks/useAutoRead";
 import { useScreenWakeLock } from "@/hooks/useScreenWakeLock";
@@ -183,6 +184,17 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
     return pos?.chapterOffset;
   }, [currentNovel?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ── 模式互换的章内位置搬运（第八轮 P2）──────────────────────
+  // 翻页侧持续记"当前页首段的章内偏移"（下面的捕获 effect 更新）：切回滚动那一刻靠它
+  // 恢复，旧口径回章顶＝翻两页再切模式就丢位置。近似值（测量容器与正文同版式，段落
+  // top≈章内偏移）；getter 里的章 id 守卫保证跨章的旧值按无效处理。
+  const paginatedPosRef = useRef<{ chapterId: string; offset: number } | null>(null);
+  const getPaginatedCarryOffset = useCallback((): number | null => {
+    const cap = paginatedPosRef.current;
+    if (cap && cap.chapterId === selectedChapterRef.current) return cap.offset;
+    return null;
+  }, []);
+
   const {
     containerRef: scrollContainerRef,
     topSentinelRef,
@@ -198,6 +210,7 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
     enabled: !isPaginated,
     initialChapterId: selectedChapterId,
     initialChapterOffset: savedChapterOffset,
+    modeSwitchOffset: getPaginatedCarryOffset,
     currentChapterId: selectedChapterId,
   });
 
@@ -227,10 +240,30 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
   useEffect(() => { suppressIORef.current = suppressIO; }, [suppressIO]);
   const visibilityTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
+  // 跳章/翻章的「静默窗后放行」定时器（AudioPlayer 上/下章＋底栏上/下章共四发）：收进数组
+  // 随卸载清理——裸 setTimeout 会在组件死后把 release 打进已卸载组件的 hook refs（第八轮 P2）。
+  // visibilitychange 那一发有自己的 visibilityTimeoutRef 管，不入列。
+  const releaseTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const scheduleRelease = useCallback((release: () => void) => {
+    const id = setTimeout(() => {
+      releaseTimersRef.current = releaseTimersRef.current.filter((t) => t !== id);
+      release();
+    }, SUPPRESS_RELEASE_MS);
+    releaseTimersRef.current.push(id);
+  }, []);
+  useEffect(() => () => {
+    for (const t of releaseTimersRef.current) clearTimeout(t);
+    releaseTimersRef.current = [];
+  }, []);
+
   // 缓存当前章节元素，避免每次滚动都遍历所有章节
   const cachedChapterElRef = useRef<HTMLElement | null>(null);
   // 最后一次测量到的位置，连同"它是哪本书的"（切书时给上一本收尾用，见 R-77）
   const capturedPosRef = useRef<{ novelId: string; scrollTop: number; chapterOffset: number; chapterId?: string; chapterIndex?: number } | null>(null);
+  // 最新位置样本（每次滚动事件都刷新，第八轮 P2）：模式互换的章内搬运读它——节流窗内
+  // "攒着不落盘"的那几秒里也要有新鲜值。它与 capturedPosRef 各管各的：capturedPosRef
+  // 只在真落盘时更新，切书收尾的"上次量自旧书"语义踩在它身上，不许混用。
+  const scrollSampleRef = useRef<{ novelId: string; scrollTop: number; chapterOffset: number; chapterId?: string; chapterIndex?: number } | null>(null);
   const novelIdRef = useRef<string | undefined>(currentNovel?.id);
   useEffect(() => { novelIdRef.current = currentNovel?.id; }, [currentNovel?.id]);
 
@@ -330,6 +363,11 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
 
     const handleScroll = () => {
       const now = Date.now();
+      // 位置样本（内存）每次滚动都刷新：模式互换的章内搬运读它，节流窗内"攒着不落盘"
+      // 的那几秒里也要有新鲜值（第八轮 P2）。store 落盘仍按 3 秒节流；capturedPosRef
+      // 仍只在真落盘时更新（切书收尾语义），两份测量各管各的。
+      const pos = calcChapterOffset();
+      if (pos && novelIdRef.current) scrollSampleRef.current = { novelId: novelIdRef.current, ...pos };
       if (now - lastSaveTimeRef.current >= 3000) {
         lastSaveTimeRef.current = now;
         savePositionNow();
@@ -522,6 +560,51 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
     // 这里 setState 的对象是"外部测量结果"（ResizeObserver→防抖重算），不是从 props 推出来的值
     if (target !== safePage) setCurrentPage(target);
   }, [pages, safePage, isPaginated, selectedChapterId, pendingMeasure, isDouble]);
+
+  // ── 模式互换的章内位置搬运（第八轮 P2，两个方向的接线）────────
+  // ① 翻页侧捕获：页码/章一变就记当前页首段的章内偏移（切回滚动时经
+  //    getPaginatedCarryOffset 被 useContinuousScroll 的恢复腿取走）。失效窗（pages 空）跳过，
+  //    保留上一次的有效值——getter 的章 id 守卫兜跨章的旧值。
+  useEffect(() => {
+    if (!isPaginated) return;
+    const page = isDouble ? pages[spreadIndex * 2] : pages[safePage];
+    const measure = measureRef.current;
+    if (!page || !measure) return;
+    const offset = pageStartOffset(page, measure);
+    if (offset !== null) paginatedPosRef.current = { chapterId: selectedChapterId, offset };
+  }, [isPaginated, pages, spreadIndex, safePage, isDouble, selectedChapterId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ② 滚动→翻页：切过去的瞬间把滚动侧最后一次测到的章内偏移带走（scrollSampleRef
+  //    每次滚动都刷新，capturedPosRef 只在真落盘时更新——作回退），等分页量完映射回
+  //    "该偏移所在的页"。旧口径落在切换前残留的旧页码上，跟刚读的位置无关。
+  const pendingPageCarryRef = useRef<{ chapterId: string; offset: number } | null>(null);
+  const prevIsPaginatedRef = useRef(isPaginated);
+  useEffect(() => {
+    const was = prevIsPaginatedRef.current;
+    prevIsPaginatedRef.current = isPaginated;
+    if (!was && isPaginated) {
+      const cap = scrollSampleRef.current ?? capturedPosRef.current;
+      if (cap && cap.chapterId === selectedChapterRef.current && cap.chapterOffset > 0) {
+        pendingPageCarryRef.current = { chapterId: cap.chapterId, offset: cap.chapterOffset };
+      }
+    }
+  }, [isPaginated]);
+
+  // ③ 滚动→翻页的应用腿：分页量完（pages 就绪、当前章对上）映射一次，随即销账
+  useEffect(() => {
+    const carry = pendingPageCarryRef.current;
+    if (!carry) return;
+    if (carry.chapterId !== selectedChapterId) {
+      pendingPageCarryRef.current = null;
+      return;
+    }
+    if (!isPaginated || pendingMeasure || pages.length === 0) return;
+    const measure = measureRef.current;
+    if (!measure) return;
+    const target = pageAtOffset(pages, carry.offset, measure, isDouble);
+    pendingPageCarryRef.current = null;
+    if (target !== null && target !== safePage) setCurrentPage(target);
+  }, [isPaginated, pendingMeasure, pages, selectedChapterId, isDouble, safePage]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const goNextPage = useCallback(() => {
     if (pendingMeasure) return;
@@ -770,7 +853,7 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
           const release = suppressIO(prevId);
           setSelectedChapter(prevId);
           scrollToChapter(prevId);
-          setTimeout(release, SUPPRESS_RELEASE_MS);
+          scheduleRelease(release);
         }
       } : undefined}
       onNextChapter={currentIndex < chapters.length - 1 ? () => {
@@ -780,7 +863,7 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
           const release = suppressIO(nextId);
           setSelectedChapter(nextId);
           scrollToChapter(nextId);
-          setTimeout(release, SUPPRESS_RELEASE_MS);
+          scheduleRelease(release);
         }
       } : undefined}
     />
@@ -1042,7 +1125,7 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
               const release = suppressIO(prevChapter.id);
               setSelectedChapter(prevChapter.id);
               scrollToChapter(prevChapter.id);
-              setTimeout(release, SUPPRESS_RELEASE_MS);
+              scheduleRelease(release);
             }
           }}
           onNext={() => {
@@ -1050,7 +1133,7 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
               const release = suppressIO(nextChapter.id);
               setSelectedChapter(nextChapter.id);
               scrollToChapter(nextChapter.id);
-              setTimeout(release, SUPPRESS_RELEASE_MS);
+              scheduleRelease(release);
             }
           }}
           prevDisabled={!prevChapter}

@@ -21,6 +21,10 @@ interface UsePaginationOptions {
  * 分页算法 Hook：通过隐藏测量容器计算段落高度，将内容分页。
  * 每页尽量多放段落，但确保最后一个段落底部不超出页面边界。
  */
+
+/** 失效窗内对外报的空页（模块级常量：引用稳定，不搅动下游 effect 的依赖） */
+const EMPTY_PAGES: PageRange[] = [];
+
 export function usePagination(options: UsePaginationOptions) {
   const {
     paragraphs, fontSize, lineHeight, fontWeight, fontFamily,
@@ -28,18 +32,26 @@ export function usePagination(options: UsePaginationOptions) {
   } = options;
 
   const measureRef = useRef<HTMLDivElement>(null);
-  const [pages, setPages] = useState<PageRange[]>([]);
+  // 「这几页是对哪一份 paragraphs 量的」与 pages 存进同一个 state，render 期一比即知失效。
+  // 换章（paragraphs 换新数组）后、重算完成前（100ms 防抖 + rAF），旧页界切片新章段落就是
+  // 按上一章的刀法切这一章；失效窗内 totalPages 按 0 报，落进组件的 pendingMeasure 护栏
+  // （整章兜底成一页、跨章导航锁住），与"刚打开一章"同一形状（第八轮 P2）。
+  // 改字号/窗宽只重排不换章：来源不变，防抖窗内沿用旧页界（重排映射由组件的 pageRemap 管）。
+  const [computed, setComputed] = useState<{ source: string[] | null; pages: PageRange[] }>({
+    source: null,
+    pages: [],
+  });
 
-  // 实际的分页计算逻辑
-  const doCalculate = useCallback(() => {
+  // 实际的分页计算逻辑（source：计算所反映的那一份 paragraphs，见上）
+  const doCalculate = useCallback((source: string[]) => {
     if (!measureRef.current || !contentWidth || !contentHeight) {
-      setPages([]);
+      setComputed({ source, pages: [] });
       return;
     }
 
     const children = Array.from(measureRef.current.children) as HTMLElement[];
     if (children.length === 0) {
-      setPages([]);
+      setComputed({ source, pages: [] });
       return;
     }
 
@@ -84,7 +96,7 @@ export function usePagination(options: UsePaginationOptions) {
       result.push({ startIndex: pageStartIdx, endIndex: positions.length - 1 });
     }
 
-    setPages(result);
+    setComputed({ source, pages: result });
   }, [contentWidth, contentHeight]);
 
   // 延迟触发重新计算，避免频繁调整字体时每帧都测量所有段落
@@ -92,13 +104,13 @@ export function usePagination(options: UsePaginationOptions) {
   const rafRef = useRef<number | null>(null);
   useEffect(() => {
     if (!enabled || !contentWidth || !contentHeight) {
-      const raf = requestAnimationFrame(() => setPages([]));
+      const raf = requestAnimationFrame(() => setComputed({ source: null, pages: [] }));
       return () => cancelAnimationFrame(raf);
     }
     if (timerRef.current) clearTimeout(timerRef.current);
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     timerRef.current = setTimeout(() => {
-      rafRef.current = requestAnimationFrame(doCalculate);
+      rafRef.current = requestAnimationFrame(() => doCalculate(paragraphs));
     }, 100);
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
@@ -106,5 +118,7 @@ export function usePagination(options: UsePaginationOptions) {
     };
   }, [doCalculate, enabled, paragraphs, fontSize, lineHeight, fontWeight, fontFamily, paragraphSpacing, contentWidth, contentHeight]);
 
-  return { pages, totalPages: pages.length, measureRef };
+  const stale = computed.source !== paragraphs;
+  const pages = stale ? EMPTY_PAGES : computed.pages;
+  return { pages, totalPages: stale ? 0 : computed.pages.length, measureRef };
 }
