@@ -58,7 +58,7 @@ async function runCase(name, arg) {
         const res = await mod.restoreBackup(arg);
         console.log("RESTORE_MSG=" + res.message);
         console.log("BEFORE_RESTORE=" + before.join(","));
-        return 0;                    // 函数自己会 500ms 后 exit(0)
+        return 0;                    // 函数自己会在 500ms 后 exit(75)（第九轮 P1-2 恢复专用码）
       }
       if (mode === "verify") {
         console.log("AFTER_RESTORE=" + titles().join(","));
@@ -117,7 +117,7 @@ try {
   const old = Date.now() - AGE_MS;
   fs.utimesSync(agedPath, new Date(old), new Date(old));
   const restore = await runCase("restore", backupFile);
-  check("恢复超期备份不再被清理逻辑删掉（退出码 0）", restore.code === 0, `exit=${restore.code}`);
+  check("恢复超期备份不再被清理逻辑删掉（恢复专用退出码 75）", restore.code === 75, `exit=${restore.code}`);
   check("恢复成功返回提示", (field(restore.out, "RESTORE_MSG") || "").includes("备份已恢复"), String(field(restore.out, "RESTORE_MSG")));
   check("恢复时源备份文件仍在（未被 cleanOldBackups 删除）", fs.existsSync(agedPath));
   const snapshots = fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith(".db") && f !== backupFile);

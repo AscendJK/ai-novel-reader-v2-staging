@@ -48,8 +48,18 @@ function write(m: Marks): void {
 export async function collectCachedNovelIds(): Promise<string[]> {
   const ids = new Set<string>();
   for (const key of useRAGStore.getState().cachedKeys) {
-    const at = key.lastIndexOf("-");
-    if (at > 0) ids.add(key.slice(0, at));
+    // 键形 `${novelId}-${engine}`，而 novelId 是 UUID（含 4 个 -）、默认引擎
+    // `Xenova/bge-small-zh-v1.5` 也含 3 个 -——lastIndexOf("-") 抓的是 v1.5 前那只，
+    // 剥出的是截断串。按引擎后缀逐前缀比对才是真的 novelId（第九轮 P3-1）。
+    const engine = useRAGStore.getState().engine;
+    const suffix = typeof engine === "string" && engine ? `-${engine}` : "";
+    if (suffix && key.endsWith(suffix)) {
+      ids.add(key.slice(0, -suffix.length));
+    } else {
+      // 引擎不认识（多引擎缓存/旧数据）时退到最后一个 -：至少不比现状差
+      const at = key.lastIndexOf("-");
+      if (at > 0) ids.add(key.slice(0, at));
+    }
   }
   try {
     const { sharedDB } = await import("@/db/database");

@@ -44,18 +44,19 @@ describe("backupConfig", () => {
     expect(kept.intervalHours).toBe(596);
   });
 
-  // 第八轮 P1#12：恢复成功＝进程 exit(0)，四个启动脚本都是单发 node 没有守护循环——
-  // 「即将重启/自动重启」是假话，用户照着等永远等不到。文案锚防止改回去。
-  describe("恢复文案说「手动重启」", () => {
-    it("database.js 的恢复回执不再承诺「即将重启」", () => {
+  // 第九轮 P1-2：恢复成功＝进程 exit(75)，四只启动脚本只认这枚专用码自动拉起；
+  // 文案改成「脚本启动的自动重启，手动 node 的自行重启」。断言防改回旧说法。
+  describe("恢复文案与退出码契约一致", () => {
+    it("database.js 恢复回执说清脚本自动重启、手动 node 自行重启", () => {
       const src = fs.readFileSync(path.resolve(process.cwd(), "server/database.js"), "utf8");
-      expect(src).not.toMatch(/服务器即将重启/);
-      expect(src).toMatch(/手动重启/);
+      expect(src).toMatch(/自动重启/);
+      expect(src).toMatch(/自行重启/);
+      expect(src, "专用退出码必须在场").toMatch(/RESTART_EXIT_CODE\s*=\s*75/);
     });
-    it("admin.html 不再把退出说成自动/正在重启", () => {
+    it("admin.html 不再把退出说成要手动重启（脚本启动的会自动回来）", () => {
       const html = fs.readFileSync(path.resolve(process.cwd(), "server/admin.html"), "utf8");
-      expect(html).not.toMatch(/服务器将自动重启|服务器正在重启/);
-      expect(html).toMatch(/手动重启/);
+      expect(html).not.toMatch(/请手动重启/);
+      expect(html).toMatch(/自动重启/);
     });
   });
 
@@ -134,6 +135,21 @@ describe("cleanOldBackups（超龄＋超量双规则）", () => {
   it("目录不存在 ⇒ 什么都不做", () => {
     expect(() => db.cleanOldBackups()).not.toThrow();
   });
+
+  it("第九轮 P3-5：强杀留下的超龄 .tmp 被回收，新的 .tmp 留着（写一半那趟还没放弃）", () => {
+    db.setBackupConfig({ maxCount: 50, retainDays: 7, intervalHours: 24 });
+    const dir = path.join(TMP, "backups");
+    fs.mkdirSync(dir, { recursive: true });
+    const old = path.join(dir, "novels-old.db.tmp");
+    const fresh = path.join(dir, "novels-fresh.db.tmp");
+    fs.writeFileSync(old, "half");
+    fs.writeFileSync(fresh, "half");
+    const now = Date.now();
+    fs.utimesSync(old, (now - 8 * 86_400_000) / 1000, (now - 8 * 86_400_000) / 1000);
+    db.cleanOldBackups();
+    expect(fs.existsSync(old), "超龄孤儿 .tmp 不许永久占盘").toBe(false);
+    expect(fs.existsSync(fresh), "刚写一半的 .tmp 还在写，不能收").toBe(true);
+  });
 });
 
 describe("cleanupDeletedRecords（30 天窗）", () => {
@@ -211,10 +227,33 @@ describe("createBackup 的同步抛与半截备份（第八轮 P2）", () => {
     await expect(db.restoreBackup("half.db")).rejects.toThrow("备份文件无法读取");
   });
 
-  it("静态锚：tmp→integrity→rename 链在位（写一半崩溃那形的行为造不出来，机制用锚钉）", () => {
+  it("第九轮 P2-3：同毫秒同随机后缀撞名 ⇒ 后到那发显式失败，不许静默覆盖已回执的正式备份", async () => {
+    const realRandom = Math.random;
+    const realDate = Date;
+    const fixedDate = new realDate("2026-11-29T09:00:00.000Z");
+    // @ts-expect-error - 测试期固定时钟与随机源，退出时恢复
+    globalThis.Date = class extends realDate {
+      constructor(value?: string | number) { super(value ?? fixedDate.getTime()); }
+      static now() { return fixedDate.getTime(); }
+    };
+    Math.random = () => 0.5; // 4 位后缀恒定 ⇒ 两次 createBackup 算出同一个 backupPath
+    try {
+      const first = await (db.createBackup() as Promise<string>);
+      await expect(db.createBackup() as Promise<string>, "撞名必须显式失败，不许 renameSync 静默覆盖").rejects.toThrow(/已存在|exists/);
+      expect(fs.existsSync(first), "先完成那发回执的正式备份必须还在").toBe(true);
+      const dir = path.join(TMP, "backups");
+      expect(fs.readdirSync(dir).filter((f) => f.endsWith(".db"))).toHaveLength(1);
+    } finally {
+      Math.random = realRandom;
+      globalThis.Date = realDate;
+    }
+  }, 30_000);
+
+  it("静态锚：tmp→integrity→存在性闸→rename 链在位（写一半崩溃那形的行为造不出来，机制用锚钉）", () => {
     const src = fs.readFileSync(path.resolve(process.cwd(), "server/database.js"), "utf8");
-    expect(src).toMatch(/backupPath \+ "\.tmp"/);
+    expect(src).toMatch(/tmpPath = `\$\{backupPath\}\..*\.tmp`/); // 独立后缀，不与正式名撞车
     expect(src).toMatch(/integrity_check/);
+    expect(src).toMatch(/existsSync\(backupPath\)/); // 撞名显式失败
     expect(src).toMatch(/renameSync\(tmpPath, backupPath\)/);
   });
 });

@@ -49,6 +49,15 @@ describe("rag-no-auto-download", () => {
     expect(isNoAutoDownload("n1"), "切回甲记名还在").toBe(true);
   });
 
+  it("P3-1：真实 UUID + 含连字符的引擎名 ⇒ 剥出完整 novelId（旧 lastIndexOf 截成半截）", async () => {
+    const UUID = "123e4567-e89b-12d3-a456-426614174000";
+    const ENGINE = "Xenova/bge-small-zh-v1.5";
+    vi.mocked((await import("@/db/database")).sharedDB.ragCache.toArray).mockResolvedValueOnce([]);
+    useRAGStore.setState({ cachedKeys: new Set([`${UUID}-${ENGINE}`]), engine: ENGINE });
+
+    expect(await collectCachedNovelIds()).toEqual([UUID]);
+  });
+
   it("collectCachedNovelIds：内存键集 ∪ IDB 行，键尾引擎段剥掉、坏键剔除", async () => {
     const ids = await collectCachedNovelIds();
     expect(ids.sort()).toEqual(["n-idb", "n-mem"]);

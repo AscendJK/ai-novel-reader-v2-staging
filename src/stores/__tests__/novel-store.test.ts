@@ -3,7 +3,7 @@
  * Zustand store，直接测试状态和方法
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { useNovelStore, shallow, pickFlushPosition } from "../novel-store";
 import { userKey } from "@/lib/user-utils";
 import type { Novel } from "@/parsers/types";
@@ -180,6 +180,22 @@ describe("setSelectedChapter", () => {
     useNovelStore.getState().setSelectedChapter("novel-1-ch-0", undefined, false);
     expect(useNovelStore.getState().selectedChapterId).toBe("novel-1-ch-1");
     expect(useNovelStore.getState().readingPositions["novel-1"].chapterId).toBe("novel-1-ch-1");
+  });
+
+  it("短书：显式跳章后滚动位置没动，3 秒外 IO 检测报旧章也不许覆盖（R-B3）", () => {
+    // 3 章同屏的短书：点目录跳到 ch-1，物理 scrollTop 始终 0；3 秒窗过后
+    // IO 检测仍按视口把"当前章"判成 ch-0——这不是用户意图，是检测假象。
+    vi.useFakeTimers();
+    try {
+      useNovelStore.setState({ currentNovel: novel1, novels: [novel1], selectedChapterId: null, readingPositions: {}, explicitSelection: null });
+      useNovelStore.getState().setSelectedChapter("novel-1-ch-1", 0, true);
+      vi.setSystemTime(Date.now() + 5000); // 越过 3 秒窗
+      useNovelStore.getState().setSelectedChapter("novel-1-ch-0", 0, false); // 同一 scrollTop 的检测假象
+      expect(useNovelStore.getState().selectedChapterId, "滚动位置没动，显式选择仍算数").toBe("novel-1-ch-1");
+      expect(useNovelStore.getState().readingPositions["novel-1"].chapterId).toBe("novel-1-ch-1");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("无 currentNovel 时只更新 selectedChapterId", () => {

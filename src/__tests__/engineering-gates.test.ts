@@ -120,25 +120,64 @@ describe("发版 .bat 的 install 守卫（P2）", () => {
   }
 });
 
-// 第八轮 P2（制作人拍板③）：备份恢复成功＝进程 exit(0)，四个启动脚本原本单发 node
-// 没人拉起——管理页只能让你手动重启。脚本加重启腿（干净退出才拉起，ANR_NO_AUTO_RESTART=1
-// 逃生闸给守护进程用户）；静态锚防「改回去没人知道」。
-describe("启动脚本的恢复自愈腿（第八轮 P2）", () => {
+// 启动脚本的恢复自愈腿（第八轮 P2 立；第九轮 P1-2 改为只认专用码 75）
+// 第九轮 P1-2：恢复退出必须用专用码 75，四个信号退出保持 0，脚本只对 75 重启——
+// 否则「Press Ctrl+C to stop」按下去 3 秒后又活，恢复文案说「手动重启」却自动回来。
+describe("启动脚本的恢复自愈腿：只认专用退出码 75（第九轮 P1-2）", () => {
+  it("database.js 恢复成功走 process.exit(75)，且信号 handler 仍是干净的 0", () => {
+    const src = read("server/database.js");
+    expect(src, "恢复退出必须是专用码，不能与 Ctrl+C 的 0 撞车").toMatch(/process\.exit\(RESTART_EXIT_CODE\)/);
+    expect(src, "专用码必须是 75（POSIX EX_TEMPFAIL；不是保留码 0/1/2）").toMatch(/RESTART_EXIT_CODE\s*=\s*75\b/);
+    const index = read("server/index.js");
+    for (const sig of ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"]) {
+      const from = index.indexOf(`process.on("${sig}"`);
+      expect(from, `${sig} handler 必须在场`).toBeGreaterThan(-1);
+      const block = index.slice(from, from + 180);
+      expect(block, `${sig}（用户按 Ctrl+C / 关终端）必须是干净的 0，不许被脚本重启`).toMatch(/process\.exit\(0\)/);
+    }
+  });
+
   for (const f of ["start.bat", "start-backend.bat", "start-full-backend.bat"]) {
-    it(`${f} 干净退出后重启，且带 ANR_NO_AUTO_RESTART 逃生闸`, () => {
+    it(`${f} 只在恢复专用码 75 时重启，Ctrl+C 的 0 不再拉起`, () => {
       const src = read(f);
-      expect(src, `${f} 缺恢复自愈腿（干净退出应自动拉起）`).toMatch(/equ 0 if not defined ANR_NO_AUTO_RESTART/);
+      expect(src, `${f} 重启条件必须是 exit code 75，不是 equ 0`).toMatch(/equ 75 if not defined ANR_NO_AUTO_RESTART/);
+      expect(src, `${f} 不许再保留 equ 0 的重启腿`).not.toMatch(/equ 0 if not defined ANR_NO_AUTO_RESTART/);
       expect(src, `${f} 的重启腿要提示逃生闸`).toMatch(/ANR_NO_AUTO_RESTART/);
     });
   }
   for (const f of ["start.sh", "start-backend.sh", "start-full-backend.sh"]) {
-    it(`${f} 干净退出后重启，且带 ANR_NO_AUTO_RESTART 逃生闸`, () => {
+    it(`${f} 只在恢复专用码 75 时重启，Ctrl+C 的 0 不再拉起`, () => {
       const src = read(f);
-      expect(src, `${f} 缺恢复自愈腿（干净退出应自动拉起）`).toMatch(/-z "\$ANR_NO_AUTO_RESTART"/);
-      // 第八轮 P2：起法改成绝对路径（cleanup 的 pgrep -f 才认得到）——锚跟着重钉
+      expect(src, `${f} 重启条件必须是 exit code 75，不是 -eq 0`).toMatch(/-eq 75 \] && \[ -z "\$ANR_NO_AUTO_RESTART"/);
+      expect(src, `${f} 不许再保留 -eq 0 的重启腿`).not.toMatch(/-eq 0 \] && \[ -z "\$ANR_NO_AUTO_RESTART"/);
+      expect(src, `${f} 的重启腿要提示逃生闸`).toMatch(/-z "\$ANR_NO_AUTO_RESTART"/);
       expect(src).toMatch(/node "\$SCRIPT_DIR\/server\/index\.js"/);
     });
   }
+
+  it("恢复回执与 admin 页文案说实话：按脚本启动会自动拉起，逃生闸可关", () => {
+    expect(read("server/database.js")).toMatch(/自动重启/);
+    expect(read("server/admin.html")).toMatch(/自动重启/);
+    expect(read("server/admin.html"), "不许再骗用户手动重启").not.toMatch(/请手动重启/);
+  });
+});
+
+// 第九轮 P3-7：后端包的 Node 版本口径必须与 package.json engines 一致——
+// 旧 README-BACKEND.txt 写「18-22 LTS」而 engines 是 >=22.13，18/20 用户装了才发现跑不起来。
+describe("后端包 Node 版本口径", () => {
+  it("README-BACKEND.txt 与 package.json engines 对齐（22.13+）", () => {
+    const pkg = JSON.parse(read("package.json")) as { engines: { node: string } };
+    expect(pkg.engines.node).toBe(">=22.13");
+    const readme = read("README-BACKEND.txt");
+    expect(readme).toMatch(/22\.13\+/);
+    expect(readme, "不许再写 18/20 也支持").not.toMatch(/18-22|18~22/);
+  });
+});
+
+describe("P3 修复面（第九轮）", () => {
+  it("RAG 清缓存记名：重传/重导解禁那一行必须在 useFileParser 里（删了没人测＝a7ae838 同族）", () => {
+    expect(read("src/hooks/useFileParser.ts")).toMatch(/clearNoAutoDownload\(novel\.id\)/);
+  });
 });
 
 describe("启动脚本绝对路径起法与证书安装闸（第八轮 P2）", () => {

@@ -13,6 +13,7 @@ const m = vi.hoisted(() => ({
   put: vi.fn(),
   addCachedKey: vi.fn(),
   enforceQuota: vi.fn(),
+  noAutoDownload: vi.fn(() => false),
 }));
 
 vi.mock("@/lib/api-client", () => ({ apiFetch: m.apiFetch }));
@@ -27,6 +28,7 @@ vi.mock("@/lib/quota-guard", () => ({
 vi.mock("@/stores/rag-store", () => ({
   useRAGStore: { getState: () => ({ addCachedKey: m.addCachedKey }) },
 }));
+vi.mock("@/rag/rag-no-auto-download", () => ({ isNoAutoDownload: m.noAutoDownload }));
 
 import { downloadAndCacheIndex, checkAndDownloadIfReady } from "../build-index";
 
@@ -77,6 +79,7 @@ function respond(buffer: ArrayBuffer, ok = true, status = 200) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  m.noAutoDownload.mockReturnValue(false); // 默认是未记名；记名臂自己改成 true
   m.put.mockResolvedValue(undefined);
   m.enforceQuota.mockResolvedValue(undefined);
   respond(indexBinary());
@@ -165,6 +168,31 @@ describe("downloadAndCacheIndex 的成功那一格", () => {
 });
 
 describe("checkAndDownloadIfReady（只检查、不触发构建）", () => {
+  it("第九轮 P2-1：清缓存记名后，搜索/总结的回退腿也不许把索引偷下回来", async () => {
+    m.noAutoDownload.mockReturnValue(true);
+    m.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes("/status")) return { ok: true, status: 200, json: async () => ({ status: "ready" }) };
+      return { ok: true, status: 200, arrayBuffer: async () => indexBinary() };
+    });
+
+    await expect(checkAndDownloadIfReady(NOVEL, ENGINE)).resolves.toBeNull();
+    expect(m.noAutoDownload, "门必须在状态查询之前就拦下").toHaveBeenCalledWith(NOVEL);
+    expect(m.apiFetch, "记名的书连状态都不该问，更别说下载").not.toHaveBeenCalled();
+    expect(m.put).not.toHaveBeenCalled();
+  });
+
+  it("未记名 ⇒ 照旧 ready 就下载（门不许变成什么都不下）", async () => {
+    m.noAutoDownload.mockReturnValue(false);
+    m.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes("/status")) return { ok: true, status: 200, json: async () => ({ status: "ready" }) };
+      return { ok: true, status: 200, arrayBuffer: async () => indexBinary() };
+    });
+
+    const out = await checkAndDownloadIfReady(NOVEL, ENGINE);
+    expect(out?.chunkCount).toBe(2);
+    expect(m.put).toHaveBeenCalledTimes(1);
+  });
+
   it("状态 ready ⇒ 下载并回下载结果", async () => {
     m.apiFetch.mockImplementation(async (path: string) => {
       if (path.includes("/status")) {

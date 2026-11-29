@@ -56,9 +56,9 @@ echo Open in browser: http://localhost:5173/ai-novel-reader-v2/
 echo Press Ctrl+C to stop the server.
 echo.
 node "%~dp0server\index.js" --full
-if !errorlevel! equ 0 if not defined ANR_NO_AUTO_RESTART (
+if !errorlevel! equ 75 if not defined ANR_NO_AUTO_RESTART (
     echo.
-    echo [INFO] Server exited cleanly (likely after a backup restore). Restarting in 3 seconds...
+    echo [INFO] Server exited after a backup restore (code 75). Restarting in 3 seconds...
     echo (set ANR_NO_AUTO_RESTART=1 to disable auto-restart)
     timeout /t 3 /nobreak >nul
     node "%~dp0server\index.js" --full

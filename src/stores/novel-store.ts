@@ -25,7 +25,7 @@ interface NovelState {
   selectedChapterId: string | null;
   readingPositions: Record<string, ReadPosition>;
   /** 用户刚点过目录/翻页跳章：短时间内进度优先记这一章，别被还在旧位置的测量覆盖 */
-  explicitSelection: { chapterId: string; at: number } | null;
+  explicitSelection: { chapterId: string; at: number; scrollTop?: number } | null;
   lastOpenedVersion: number; // 每次打开小说时递增，用于书架排序响应
   setCurrentNovel: (novel: Novel | null) => void;
   setSelectedChapter: (chapterId: string | null, scrollTop?: number, explicit?: boolean) => void;
@@ -85,6 +85,28 @@ export interface CapturedPosition {
  * 只认标记相同的测量值：effect 跑起来时容器已经是新书的 DOM（甚至已脱离文档，
  * scrollTop 读回 0），拿那种数字写旧书就是把进度覆盖坏（round 3 R-77）。
  */
+/**
+ * 显式跳章的选择什么时候还算数（第九轮 R-B3）。
+ *
+ * 旧口径：只看 `at` 起 3 秒的时间窗。短书（3 章同屏、261 字）点目录跳第 3 章时
+ * 物理 scrollTop 根本不动，3 秒一过 IO 检测按视口把"当前章"判回第 2 章，进度
+ * 被悄悄改回（真后端 R-B3 量到 t=3500ms 从 idx=2 变 idx=1，updatedAt 没变）。
+ * 时间不是"用户改主意"的证据——**滚动才是**：只要 scrollTop 还在跳章那一刻
+ * 附近（用户没真的滚走），显式选择就继续算数；真滚走了才交还给 IO 检测。
+ * 30 秒硬顶兜底：极端场景下（目标章之外的大段内容塌缩）不能永久冻结检测。
+ */
+export const EXPLICIT_SELECTION_MAX_MS = 30_000;
+const EXPLICIT_SCROLL_EPSILON_PX = 4;
+export function explicitStillAuthoritative(
+  explicit: { chapterId: string; at: number; scrollTop?: number } | null,
+  measuredScrollTop: number | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!explicit || nowMs - explicit.at >= EXPLICIT_SELECTION_MAX_MS) return false;
+  if (measuredScrollTop === undefined || explicit.scrollTop === undefined) return true; // 量不到滚动就退回时间窗（30s）
+  return Math.abs(measuredScrollTop - explicit.scrollTop) <= EXPLICIT_SCROLL_EPSILON_PX;
+}
+
 export function pickFlushPosition(
   prevId: string,
   captured: CapturedPosition | null,
@@ -162,9 +184,9 @@ export const useNovelStore = create<NovelState>((set, get) => ({
     const { currentNovel } = get();
     if (currentNovel && chapterId) {
       const prevExplicit = get().explicitSelection;
-      // 用户刚点过目录：跳章落点还在纠正时，IO 检测会先报旧章。3 秒内不许检测把目标覆盖回去
-      //（显式跳章本身可以随时改目标）。窗过之后检测恢复接管。
-      if (!explicit && prevExplicit && Date.now() - prevExplicit.at < 3000 && prevExplicit.chapterId !== chapterId) return;
+      // 用户刚点过目录：IO 检测报来另一章时，只有"用户真的滚走了"才算改主意。
+      // 短书点第 3 章物理 scrollTop 不动，3 秒窗过后检测仍在旧位置——那不是意图（R-B3）。
+      if (!explicit && explicitStillAuthoritative(prevExplicit, scrollTop)) return;
       const idx = currentNovel.chapters.findIndex((c) => c.id === chapterId);
       const existingPos = get().readingPositions[currentNovel.id];
       const positions = {
@@ -181,9 +203,9 @@ export const useNovelStore = create<NovelState>((set, get) => ({
         },
       };
       savePositions(positions);
-      // 用户显式跳章 ⇒ 记下目标；检测（非显式）报来另一章 ⇒ 说明读者已经滚过去了，清掉旧目标
+      // 用户显式跳章 ⇒ 记下目标 + 当时 scrollTop；检测（非显式）报来另一章 ⇒ 说明读者已经滚过去了，清掉旧目标
       const nextExplicit = explicit
-        ? { chapterId, at: Date.now() }
+        ? { chapterId, at: Date.now(), scrollTop }
         : prevExplicit?.chapterId === chapterId ? prevExplicit : null;
       set({ selectedChapterId: chapterId, readingPositions: positions, explicitSelection: nextExplicit });
       // 不在这里调用 pushNow()，位置数据由 saveScrollTop 每 3 秒自动同步

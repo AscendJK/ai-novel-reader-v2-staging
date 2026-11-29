@@ -6,7 +6,7 @@ AI Novel Reader - 后端包部署说明
 
 一、环境要求
 -----------
-- Node.js 18-22 LTS（必须；23+ 有破坏性变更，better-sqlite3 无预编译二进制）
+- Node.js 22.13+（必须；与 package.json 的 engines 一致，vite/eslint/better-sqlite3 均要求 20.19+/22.12+，本项目钉 22.13）
 - Python 3.9+（可选，仅"服务端推理"朗读引擎需要）
   - 安装后运行: pip install sherpa-onnx
   - 不安装也不影响其他功能（浏览器推理 / Web Speech 朗读正常）
@@ -50,5 +50,5 @@ admin.bat / admin.sh 在依赖还没装时走同一条逻辑。启动成功后:
 五、常见问题
 -----------
 - 端口被占用: 5173 被其他程序占用时启动失败，关闭占用程序后重试。
-- 装依赖失败: 确认 Node 为 18-22 LTS；网络受限可换国内 npm 镜像（npm ci 失败会自动回退 npm install）。
+- 装依赖失败: 确认 Node 为 22.13+ 且与 package.json engines 一致；网络受限可换国内 npm 镜像（npm ci 失败会自动回退 npm install）。
 - 服务端推理不可用: 确认已安装 Python 并 pip install sherpa-onnx。

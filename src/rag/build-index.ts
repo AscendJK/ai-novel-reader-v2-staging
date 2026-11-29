@@ -9,6 +9,7 @@ import { normalizeChunks } from "./chunk-utils";
 import { enforceIndexedDBQuota } from "./rag-cache-utils";
 import { withQuotaRetry } from "@/lib/quota-guard";
 import { ragLog } from "@/lib/logger";
+import { isNoAutoDownload } from "./rag-no-auto-download";
 
 /** API 错误响应格式 */
 interface ApiErrorResponse {
@@ -493,6 +494,10 @@ export async function checkAndDownloadIfReady(
   novelId: string,
   engine: string
 ): Promise<DownloadResult | null> {
+  // 第九轮 P2-1：清过缓存的书，搜索/总结的回退腿也不许把它偷下回来——
+  // 解禁只有「书架点构建 / 重传重导」两条显式用户动作（rag-no-auto-download.ts 自陈），
+  // 这两个入口自己会 clearNoAutoDownload。这里先于状态查询拦下，连请求都不发。
+  if (isNoAutoDownload(novelId)) return null;
   try {
     const status = await fetchBuildStatus(novelId, engine);
     if (status.status === "ready") {

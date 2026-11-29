@@ -117,6 +117,20 @@ function ownerStillHere(owner: string | null): boolean {
   return false;
 }
 
+/**
+ * 第九轮 P3-6：删书与在飞 AI 任务的交点——`cancelNovelTasks` 只 abort，agent 捕获后
+ * 可能按 `success:true` 带着部分结果返回，`runAgentTask` 在 `result.success` 时不看
+ * signal 就调 onSuccess；书已被 `deleteNovel` 从书架摘掉，落库就成了孤儿行（重导同
+ * 文件随书复活）。`ownerStillHere` 只防换用户、不防删书，这里补一次书架核对。
+ * 走 store 而非异步 DB 读：删书是同步改 store 的动作，与触发 abort 同一刻可见。
+ */
+function novelStillHere(novelId: string): boolean {
+  const s = useNovelStore.getState();
+  if (s.novels.some((n) => n.id === novelId)) return true;
+  console.warn(`[ai] 任务发起的书 ${novelId} 已经不在书架上：结果不落库（避免删书后留下孤儿总结）`);
+  return false;
+}
+
 export function useSummarizer() {
   const currentNovel = useNovelStore((s) => s.currentNovel);
   const novelId = currentNovel?.id ?? "";
@@ -334,9 +348,10 @@ export function useSummarizer() {
         agent: options.agent,
         context: await options.makeContext(ctx),
         errorMessage: options.errorMessage,
-        // 自落库这一下是唯一会写库的地方：包一层身份核对，换过人就不写
+        // 自落库这一下是唯一会写库的地方：包一层身份 + 书还在书架的核对，
+        // 换过人或书被删了都不写（第九轮 P3-6）
         onSuccess: options.onSuccess
-          ? async (result) => { if (ownerStillHere(owner)) await options.onSuccess!(result); }
+          ? async (result) => { if (ownerStillHere(owner) && novelStillHere(novelId)) await options.onSuccess!(result); }
           : undefined,
         returnData: options.returnData,
       })
@@ -454,7 +469,10 @@ export function useSummarizer() {
         // 取消不是失败：不写错误条
         if (!signal.aborted) handleError(err);
       } finally {
-        void syncClient.pushNow();
+        // 第九轮 P2-2：批量路径是直发 runAiTask（不走 taskHooks.onPush），这里原先裸调
+        // pushNow 必被 sync-client 的 isAiRunning 闸吞掉——任务出册在 body resolve 之后。
+        // 与单任务 onPush 同一口径：挂到 AI 排空那一刻再补推。
+        runWhenAiIdle(() => { void syncClient.pushNow(); });
       }
     });
   }, [novelId, currentNovel, checkProvider, saveChapterSummary, handleError]);

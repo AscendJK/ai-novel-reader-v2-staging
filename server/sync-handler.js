@@ -228,21 +228,32 @@ function toNum(v) {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
 }
-function normalizeSummary(s) {
+// 第九轮 P1-1：收包侧 fromFarFuture 拒 >24h 的戳，但上行 LWW（database.js 的
+// WHERE @updatedAt >= updated_at）旧形状照收任意未来戳——钟快 >24h 的设备把
+// NOW+2d 灌进服务端后，正常钟设备的编辑上行被 WHERE 静默拒、下行又被
+// fromFarFuture 拒，两端永久分叉。制作人拍「钳位到到达时刻」：不丢数据，
+// 把跑在未来的戳压到服务器当下；24h 以内的仍算新（A10 口径不动）。
+// createdAt 只作展示、不进 LWW，但同样钳住免得界面显示荒唐年份。
+const ABSURD_FUTURE_MS = 24 * 60 * 60 * 1000;
+function clampTimestamp(v, nowMs) {
+  const n = toNum(v);
+  return n > nowMs + ABSURD_FUTURE_MS ? nowMs : n;
+}
+function normalizeSummary(s, nowMs = Date.now()) {
   return {
     ...s,
     chapterId: s.chapterId ?? null,
     chapterTitle: s.chapterTitle ?? "",
     content: s.content ?? "",
     tokensUsed: toNum(s.tokensUsed),
-    createdAt: toNum(s.createdAt),
+    createdAt: clampTimestamp(s.createdAt, nowMs),
     // updatedAt 必须是数字：LWW 的 WHERE @updatedAt >= updated_at 混入字符串
     // 会退化成类型序比较，破坏"最后写入胜出"
-    updatedAt: toNum(s.updatedAt),
+    updatedAt: clampTimestamp(s.updatedAt, nowMs),
     type: s.type ?? "chapter",
   };
 }
-function normalizeNote(n) {
+function normalizeNote(n, nowMs = Date.now()) {
   return {
     ...n,
     chapterId: n.chapterId ?? null,
@@ -250,15 +261,15 @@ function normalizeNote(n) {
     content: n.content ?? "",
     source: n.source ?? "user",
     sourceLabel: n.sourceLabel ?? "",
-    createdAt: toNum(n.createdAt),
-    updatedAt: toNum(n.updatedAt),
+    createdAt: clampTimestamp(n.createdAt, nowMs),
+    updatedAt: clampTimestamp(n.updatedAt, nowMs),
   };
 }
-function normalizeTimestamped(t) {
+function normalizeTimestamped(t, nowMs = Date.now()) {
   return {
     ...t,
-    createdAt: toNum(t.createdAt),
-    updatedAt: toNum(t.updatedAt),
+    createdAt: clampTimestamp(t.createdAt, nowMs),
+    updatedAt: clampTimestamp(t.updatedAt, nowMs),
   };
 }
 

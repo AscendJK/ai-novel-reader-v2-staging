@@ -39,8 +39,9 @@ function runArm(arm: string): { stdout: string; status: number | null; out: Reco
   let firstCrash: number | null = null;
   for (let i = 0; i < 3; i++) {
     const r = attempt();
-    // 正常退出码（0/1）直接收：1=臂内断言前的产品拒绝路径，也是"子进程没崩"
-    if (r.status === 0 || r.status === 1) return r;
+    // 正常退出码：0/1 = 臂内断言前的产品拒绝路径；75 = 第九轮 P1-2 的恢复成功专用码
+    // （启动脚本只认它重启）。其余才是 native 模块偶发崩溃，需要重试。
+    if (r.status === 0 || r.status === 1 || r.status === 75) return r;
     firstCrash ??= r.status ?? null;
     console.warn(`[restore-bench] 子进程异常退出 ${r.status}（第 ${i + 1} 次尝试，native 模块偶发崩溃），${i < 2 ? "重试" : "放弃"}`);
   }
@@ -60,8 +61,8 @@ describe("restoreBackup 主流程（子进程台架）", () => {
   it("main 臂：恢复后主库文件＝备份那份（字节级语义：书回来、坏行没回来、章节正文对上）", () => {
     const { status, out } = runArm("main");
     expect(out.error).toBeUndefined();
-    // 产品代码在恢复成功后自己安排 process.exit —— 退出码 0 表示"恢复成功走完了收尾"
-    expect(status, `子进程退出码（恢复成功后应正常退）：stdout=${out.restoreResult ? "有读数" : "无读数"}`).toBe(0);
+    // 第九轮 P1-2：恢复成功走专用退出码 75（启动脚本只认它重启；Ctrl+C 的 0 不再复活服务）
+    expect(status, `子进程退出码（恢复成功应为 75）：stdout=${out.restoreResult ? "有读数" : "无读数"}`).toBe(75);
     expect(out.beforeRestore).toEqual({ hasKeep: false, hasBad: true }); // 主库确实被改坏过
     expect(out.restoreResult).toMatchObject({ ok: true });
     // 恢复后：备份里的那本回来了、恢复前塞的坏本没回来
@@ -113,10 +114,21 @@ describe("restoreBackup 主流程（子进程台架）", () => {
     expect(out.backupExists).toBe(true);
   }, 45_000);
 
+  it("snaphalf 臂：快照写一半失败 ⇒ 不留半截 .db 进可恢复名单，主库没被碰", () => {
+    const { status, out } = runArm("snaphalf");
+    expect(out.error).toBeUndefined();
+    expect(status).toBe(0); // 快照失败在 close 之前，进程不退出
+    expect(out.rejected).toContain("恢复前快照失败");
+    expect(out.halfResidue, "半截快照不许留在盘上冒充可恢复备份").toBe(false);
+    expect(out.halfListed, "半截快照不许被 listBackups 列进可恢复名单").toBe(false);
+    expect(out.liveStillThere).toBe(true);
+    expect(out.isRestoring).toBe(false);
+  }, 45_000);
+
   it("snapwindow 臂：恢复旗在快照进行中就已挂上，收尾后落回（503 覆盖整段恢复窗）", () => {
     const { status, out } = runArm("snapwindow");
     expect(out.error).toBeUndefined();
-    expect(status).toBe(0);
+    expect(status).toBe(75); // 第九轮 P1-2：恢复成功＝专用码 75
     expect(out.duringSnapshot, "db.backup 还在跑的时候旗子就必须是 true").toBe(true);
     expect(out.flagDuring).toBe(true);
     expect(out.flagAfter, "恢复完成后旗子要落回").toBe(false);
@@ -126,7 +138,7 @@ describe("restoreBackup 主流程（子进程台架）", () => {
   it("race 臂：并发两发 restore 只跑一发；恢复期间 createBackup 被拒", () => {
     const { status, out } = runArm("race");
     expect(out.error).toBeUndefined();
-    expect(status).toBe(0);
+    expect(status).toBe(75); // 第九轮 P1-2：恢复成功＝专用码 75
     const race = out.race as {
       restore1: { ok: boolean; error?: string };
       restore2: { ok: boolean; error?: string };

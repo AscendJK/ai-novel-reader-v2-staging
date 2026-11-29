@@ -136,14 +136,48 @@ if (arm === "nosnap") {
   process.exit(0);
 }
 
+if (arm === "snaphalf") {
+  // 第九轮 P2-4：快照 db.backup 写到一半才失败（落下半截 *.db 再 reject）——
+  // 旧形状 catch 只翻旗不清理，listBackups 会把半截快照列进可恢复名单。
+  db.insertNovel({ id: "live-1", title: "快照半截失败也要活着", author: null, fileName: "e.txt", fileFormat: "txt", totalChars: 1, chapterCount: 1, createdAt: now, updatedAt: now });
+  const backupPath = await db.createBackup();
+  const realBackupFn = db.db.backup.bind(db.db);
+  let halfPath = null;
+  db.db.backup = async (dest) => {
+    halfPath = dest;
+    fs.writeFileSync(dest, Buffer.from("SQLite format 3\0" + "half".repeat(16))); // 半截库：头对、内容断
+    throw new Error("模拟快照写一半时 I/O 失败");
+  };
+  try {
+    await db.restoreBackup(path.basename(backupPath));
+    out.unexpected = "restore 没因快照失败中止";
+  } catch (e) {
+    out.rejected = String(e?.message ?? e);
+  }
+  db.db.backup = realBackupFn;
+  out.halfPath = halfPath;
+  out.halfResidue = halfPath ? fs.existsSync(halfPath) : false;
+  // 只看这一趟的半截快照是否进了 listBackups 的名单（同目录里别的臂留下的完整快照不算）
+  out.halfListed = halfPath ? fs.readdirSync(path.dirname(backupPath)).includes(path.basename(halfPath)) : false;
+  out.liveStillThere = !!db.getNovel("live-1");
+  out.isRestoring = db.isRestoringBackup();
+  fs.writeFileSync(OUT, JSON.stringify(out, null, 2));
+  process.exit(0);
+}
+
 if (arm === "swapfail") {
   db.insertNovel({ id: "keep-1", title: "换库失败前的书", author: null, fileName: "g.txt", fileFormat: "txt", totalChars: 1, chapterCount: 1, createdAt: now, updatedAt: now });
   const backupPath = await db.createBackup();
   db.insertNovel({ id: "after-backup", title: "备份后新增的书", author: null, fileName: "h.txt", fileFormat: "txt", totalChars: 1, chapterCount: 1, createdAt: now, updatedAt: now });
-  // 只打坏 swap 那一步：close 成功、rename 失败 ⇒ 产品应保留主库文件、清 staging、挂 503 旗
+  // 只打坏 swap 那一步（dest 是主库路径）：快照的 tmp→.db 改名必须照常成功，
+  // 否则这臂量的是"快照失败"而不是"换库失败"（第九轮 P2-4 快照也走 rename 了）。
   const fsDefault = (await import("node:fs")).default;
   const realRename = fsDefault.renameSync;
-  fsDefault.renameSync = () => { throw new Error("simulated rename failure"); };
+  const swapTarget = path.resolve(process.env.BENCH_DB_PATH);
+  fsDefault.renameSync = (src, dest) => {
+    if (path.resolve(String(dest)) === swapTarget) throw new Error("simulated rename failure");
+    return realRename(src, dest);
+  };
   try {
     await db.restoreBackup(path.basename(backupPath));
     out.unexpected = "restore 没因换库失败中止";

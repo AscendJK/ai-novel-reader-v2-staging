@@ -64,6 +64,10 @@ beforeEach(async () => {
   await getUserDB().chapters.clear();
   await seedNovel();
   useNovelStore.setState({
+    novels: [{
+      id: "n1", title: "测试书", author: "", fileName: "t.txt", fileFormat: "txt",
+      totalChars: 30, chapterCount: 1, createdAt: 1, updatedAt: 1, chapters: [],
+    }] as never,
     currentNovel: {
       id: "n1", title: "测试书", author: "", fileName: "t.txt", fileFormat: "txt",
       totalChars: 30, chapterCount: 1, createdAt: 1, updatedAt: 1,

@@ -20,7 +20,9 @@ vi.mock("@/lib/quota-guard", () => ({ isQuotaError: vi.fn(() => false) }));
 vi.mock("@/lib/api-client", () => ({ apiFetch: vi.fn() }));
 vi.mock("@/lib/toast-store", () => ({ showToast: vi.fn() }));
 vi.mock("@/lib/broadcast", () => ({ broadcast: { send: vi.fn(), on: vi.fn(), close: vi.fn() } }));
+const mClearNoAutoDownload = vi.hoisted(() => vi.fn());
 vi.mock("@/rag/index", () => ({ clearCache: vi.fn() }));
+vi.mock("@/rag/rag-no-auto-download", () => ({ clearNoAutoDownload: mClearNoAutoDownload }));
 
 const cloud = vi.hoisted(() => ({
   loadCloudConfig: vi.fn(),
@@ -539,6 +541,10 @@ describe("同指纹已经在书架上就跳过，不许覆盖（乙）", () => {
     expect(findShelfNovelByHash).toHaveBeenCalledTimes(1);
     expect(saveNovel).toHaveBeenCalledTimes(1);
     expect(clearCache).toHaveBeenCalledTimes(1);
+    // 第九轮 P3-2：重传/重导是显式解禁——清过缓存记名的那本书，交一遍新文件后
+    // 自动下载腿必须重新工作（删掉 useFileParser.ts 那行 clearNoAutoDownload 就会红）
+    expect(mClearNoAutoDownload, "重传/重导必须摘掉「清过别自动下」的记名").toHaveBeenCalledTimes(1);
+    expect(mClearNoAutoDownload).toHaveBeenCalledWith(vi.mocked(saveNovel).mock.calls[0][0].id);
     expect(apiFetch).toHaveBeenCalled();
     expect(addNovel).toHaveBeenCalledTimes(1);
     expect(broadcast.send).toHaveBeenCalledTimes(1);

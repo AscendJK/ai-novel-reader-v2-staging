@@ -43,6 +43,7 @@ const m = vi.hoisted(() => ({
   signal: new AbortController().signal,
   buildIndex: vi.fn(),
   retrieve: vi.fn(),
+  runWhenAiIdle: vi.fn((fn: () => void) => fn()), // 立即执行：对既有用例行为透明；新用例据此断言批量路径接了闸
 }));
 
 vi.mock("@/lib/ai-task-queue", async (importOriginal) => {
@@ -84,6 +85,7 @@ vi.mock("@/hooks/useCloudCellSync", () => ({
   scheduleStackPushGated: m.scheduleStack,
 }));
 vi.mock("@/sync/sync-client", () => ({ syncClient: { pushNow: m.pushNow } }));
+vi.mock("@/lib/ai-state", () => ({ runWhenAiIdle: m.runWhenAiIdle }));
 vi.mock("@/lib/toast-store", () => ({ showToast: m.showToast }));
 vi.mock("@/rag/index", () => ({
   buildIndex: m.buildIndex,
@@ -135,7 +137,7 @@ beforeEach(() => {
   m.statusCalls.length = 0;
   m.signal = new AbortController().signal;
 
-  useNovelStore.setState({ currentNovel: NOVEL_OBJ as never, selectedChapterId: "c1" });
+  useNovelStore.setState({ novels: [NOVEL_OBJ as never], currentNovel: NOVEL_OBJ as never, selectedChapterId: "c1" });
   useAPIStore.setState({
     providers: [{
       id: "p1", format: "openai", name: "测试", apiKey: "k",
@@ -183,6 +185,27 @@ function setup() {
   return renderHook(() => useSummarizer());
 }
 
+describe("单章总结的删书交点（第九轮 P3-6）", () => {
+  it("书已从书架删掉却在飞 agent 带回 success ⇒ 不落孤儿总结", async () => {
+    const hook = setup();
+    m.summarizerRun.mockImplementation(async () => {
+      useNovelStore.setState({ novels: [] }); // 删书：与 abort 同一刻，agent 仍带回部分结果
+      return chapterResult("c1");
+    });
+
+    await act(async () => { await hook.result.current.summarizeChapter("c1"); });
+
+    expect(m.saveSummaryDeduped, "书已经不在书架，落库就是删不掉的孤儿行").not.toHaveBeenCalled();
+  });
+
+  it("对照：书还在书架 ⇒ 照常落库", async () => {
+    const hook = setup();
+    await act(async () => { await hook.result.current.summarizeChapter("c1"); });
+
+    expect(m.saveSummaryDeduped).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("批量总结所有章节", () => {
   it("跳过已有总结的章，只跑缺的那几章；单章失败不拖垮整批，最后报失败章数", async () => {
     m.summaryToArray.mockResolvedValue([{ chapterId: "c1" }]);
@@ -206,6 +229,16 @@ describe("批量总结所有章节", () => {
     });
     expect(useAiTaskStore.getState().errorByNovel[NOVEL]).toBe("批量总结完成，1 章失败");
     expect(m.pushNow, "批量跑完要补一次同步").toHaveBeenCalled();
+  });
+
+  it("第九轮 P2-2：批量跑完的补推必须过 AI 排空闸（裸 pushNow 在任务仍在册时被同步侧吞掉）", async () => {
+    m.summaryToArray.mockResolvedValue([]); // 三章都要跑，确保进入 try/finally
+
+    const hook = setup();
+    await act(async () => { await hook.result.current.summarizeAllChapters(); });
+
+    expect(m.runWhenAiIdle, "批量 finally 必须挂 runWhenAiIdle，不能直发 pushNow").toHaveBeenCalledTimes(1);
+    expect(m.pushNow).toHaveBeenCalledTimes(1);
   });
 
   it("所有章节都已有总结 ⇒ 一章都不跑、一个字不写，并把原因写进任务状态", async () => {

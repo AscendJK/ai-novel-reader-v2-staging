@@ -836,7 +836,10 @@ export function createBackup() {
     // 第八轮 P2：半截备份不许被列出/恢复——先落 .tmp，integrity_check 过了才原子改名
     // 成正式名。写一半的进程崩溃/断电留在盘上的只有 .tmp（listBackups 只认 .db 后缀、
     // restoreBackup 的文件名闸同样只放 .db），半截文件进不了正式名单。
-    const tmpPath = backupPath + ".tmp";
+    // 第九轮 P2-3：tmp 用**独立随机后缀**，不再绑 backupPath 那把毫秒+4位随机——
+    // 两次 createBackup 同毫秒且随机撞车时，旧形状 tmp 同名，后到的 renameSync 会
+    // 静默覆盖先完成的正式备份（回执已发出去，内容却悄悄换了）。撞名时还要显式失败。
+    const tmpPath = `${backupPath}.${Math.random().toString(36).slice(2, 10)}.tmp`;
     return db.backup(tmpPath)
       .then(() => {
         const probe = new Database(tmpPath, { readonly: true, fileMustExist: true });
@@ -846,6 +849,8 @@ export function createBackup() {
         } finally {
           probe.close();
         }
+        // 第九轮 P2-3：正式名已被先到那发占住时显式失败，绝不 rename 覆盖别人的回执
+        if (fs.existsSync(backupPath)) throw new Error(`备份目标已存在: ${path.basename(backupPath)}`);
         fs.renameSync(tmpPath, backupPath);
         console.log("[backup] created: " + backupPath);
         cleanOldBackups();
@@ -907,15 +912,29 @@ async function restoreBackupInner(filename) {
   //    等于"号称有快照可回退但文件根本不存在"
   const snapshotPath = newBackupPath("snapshot");
   if (snapshotPath === backupPath) throw new Error("快照文件名与待恢复备份同名，已中止恢复");
+  // 第九轮 P2-4：快照也走 .tmp→integrity_check→rename（与 createBackup 同口径）。
+  // 旧形状直接 db.backup(snapshotPath)，写到一半失败会留下 snapshot-*.db；
+  // listBackups 只按 .db 列出，半截库就混进可恢复名单（预检只看 sqlite_master，
+  // schema 页完整时照样过关，日后恢复在缺表/列上 500 甚至丢数据）。
+  const snapshotTmp = `${snapshotPath}.${Math.random().toString(36).slice(2, 10)}.tmp`;
   // 恢复期 503 必须覆盖“快照”这一段：快照要复制整个库，期间照常接写请求，
   // 那些写入会被随后换上的备份覆盖掉——客户端却拿到了成功。旗子从这里挂起；
   // 快照/暂存失败（数据库未被触碰）时落回，换库失败则保持到进程退出。
   isRestoring = true;
   try {
-    await db.backup(snapshotPath);
+    await db.backup(snapshotTmp);
+    const probe = new Database(snapshotTmp, { readonly: true, fileMustExist: true });
+    try {
+      const verdict = probe.pragma("integrity_check", { simple: true });
+      if (verdict !== "ok") throw new Error("恢复前快照完整性校验失败: " + verdict);
+    } finally {
+      probe.close();
+    }
+    fs.renameSync(snapshotTmp, snapshotPath);
     console.log(`[backup] pre-restore snapshot: ${snapshotPath}`);
   } catch (e) {
     isRestoring = false;
+    try { if (fs.existsSync(snapshotTmp)) fs.unlinkSync(snapshotTmp); } catch { /* ignore */ }
     // 快照失败：数据库未被触碰，直接中止（比覆盖后无快照可回退安全得多）
     throw new Error(`恢复前快照失败，已中止恢复: ${e?.message ?? e}`, { cause: e });
   }
@@ -958,13 +977,16 @@ async function restoreBackupInner(filename) {
   //（PM2 等守护进程重启策略）全站永久 503。失败路径不落回——那 500ms 里 503 是对的。
   isRestoring = false;
   // Schedule graceful shutdown so the response can be sent first
+  // 第九轮 P1-2：恢复成功用专用退出码 75（POSIX EX_TEMPFAIL），四只启动脚本只认它
+  // 重启。信号退出（Ctrl+C 等）仍是 0——旧形状两者同为 0，脚本分不出，用户按
+  // 脚本里写的 Ctrl+C 停服会被 3 秒后自动拉起。
+  const RESTART_EXIT_CODE = 75;
   setTimeout(() => {
     console.log("[backup] shutting down for restore...");
-    process.exit(0);
+    process.exit(RESTART_EXIT_CODE);
   }, 500);
-  // 第八轮 P1#12：四个启动脚本都是单发 node、没有守护循环——「即将重启」是假话，
-  // 用户照着等永远等不到。如实说：进程退出，要人来拉起。
-  return { ok: true, message: "备份已恢复，服务器进程即将退出；请手动重启服务（start.bat / start.sh）后再刷新页面。" };
+  // 按四只启动脚本（start*.bat/sh）会自动拉起；守护进程/手动 node 用户需自己重启。
+  return { ok: true, message: "备份已恢复，服务器进程即将退出；按 start.bat / start.sh 启动的会自动重启（设 ANR_NO_AUTO_RESTART=1 可关），手动 node 启动的请自行重启后再刷新页面。" };
 }
 
 export function deleteBackup(filename) {
@@ -982,6 +1004,16 @@ export function cleanOldBackups() {
   if (!fs.existsSync(BACKUP_DIR)) return;
   const config = getBackupConfig();
   const cutoff = Date.now() - config.retainDays * 24 * 60 * 60 * 1000;
+  // 第九轮 P3-5：强杀（stop.bat 的 Stop-Process -Force）时正写着的 .tmp 没人收——
+  // listBackups 只认 .db，管理页看不见，cleanOldBackups 旧形状也只 filter .db，
+  // 于是孤儿 .tmp 无上限占盘。按 mtime 超过保留期就收（与正式备份同一把尺）。
+  for (const f of fs.readdirSync(BACKUP_DIR)) {
+    if (!f.endsWith(".tmp")) continue;
+    const p = path.join(BACKUP_DIR, f);
+    try {
+      if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+    } catch { /* 读不到/已被别人收走，忽略 */ }
+  }
   const files = fs.readdirSync(BACKUP_DIR)
     .filter((f) => f.endsWith(".db"))
     .map((f) => {

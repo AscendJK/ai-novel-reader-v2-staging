@@ -1,5 +1,5 @@
 import React, { useEffect, useCallback, useRef, useMemo, useState, startTransition } from "react";
-import { useNovelStore, pickFlushPosition } from "@/stores/novel-store";
+import { useNovelStore, pickFlushPosition, explicitStillAuthoritative } from "@/stores/novel-store";
 import { useUIStore } from "@/stores/ui-store";
 import { useRAGStore } from "@/stores/rag-store";
 import { useTTSStore } from "@/stores/tts-store";
@@ -280,7 +280,9 @@ export function ChapterContent({ summaryOpen, hasSummary, immersive, onToggleImm
     // 不能拿此刻还在旧位置的 scrollTop 测出来的“当前章”把目标覆盖回去。
     // 检测（非显式）一旦报来另一章，store 会清掉这枚标记，后续就按实测章走。
     const explicit = useNovelStore.getState().explicitSelection;
-    const explicitFresh = !!explicit && Date.now() - explicit.at < 3000;
+    // 时间窗不够：短书点第 3 章物理 scrollTop 不动，3 秒后检测又报第 2 章（R-B3）。
+    // 同一把尺：滚动位置没离开跳章那一刻就算显式选择仍有效；真滚走了才认实测。
+    const explicitFresh = explicitStillAuthoritative(explicit, scrollTop);
     const settle = (measuredId: string | undefined, measuredOffset: number) => {
       if (explicitFresh && explicit && explicit.chapterId !== measuredId) {
         return { scrollTop, chapterOffset: 0, chapterId: explicit.chapterId, chapterIndex: chapterIndexOf(explicit.chapterId) };
