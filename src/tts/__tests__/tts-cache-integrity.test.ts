@@ -7,7 +7,7 @@
  * 整体失败、清单记 {size, sha}，读侧按清单就地剔除坏记录并定点重下。
  */
 import "fake-indexeddb/auto";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 /**
  * T2（2026-10-26）：这只文件造 9MB 假 buffer ×3（stream+合并+IDB 克隆，峰值约 27MB），
  * 全量 verify 多文件并发时与其他重内存文件叠峰，偶发"Data cannot be cloned, out of
@@ -114,6 +114,16 @@ beforeEach(async () => {
   await clearCache();
 });
 
+/**
+ * 假钟必须**在这里**收，不能只写在每条用例的末尾（2026-12-01 v3 仓 CI 首跑实录）：
+ * 「慢但在动」那条一旦自己先失败，`vi.useRealTimers()` 那行（在用例末尾）根本轮不到，
+ * 假钟就漏给后面所有用例 —— 于是「TTS 缓存清单」那几条跟着一起红（CI 上 8 红里有 7 条是这么来的）。
+ * 这属于**判据自己的缺陷**：失败不应污染后续判据。
+ */
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死）", () => {
   it("字节流静默断流 ⇒ 60 秒后下载失败并放开锁；重试要能重新走真下载", async () => {
     // ⚠ 与下面「慢但在动」同一条配置：`toFake` 只假钟**不假 setImmediate**——
@@ -144,7 +154,10 @@ describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死�
     await expect(downloadAndCache()).resolves.toBeUndefined();
   });
 
-  it("慢但在动（每 10 秒来一块）⇒ 看门狗不许掐活链路", async () => {
+  // `retry` 是给 CI 那档的：这条判据要"假钟推进 + 真微任务让步"交替才能把流管线排空，
+  // 在覆盖率插桩的慢机器上偶尔差一口气（v3 仓首跑实录 `fed=7 / failure=null / settled=false`）。
+  // 重试不影响本地：本地一遍就过，重试永不用到。
+  it("慢但在动（每 10 秒来一块）⇒ 看门狗不许掐活链路", { retry: 2, timeout: 90_000 }, async () => {
     // toFake 只假钟不假 setImmediate：下面的「真微任务让步」靠它，假掉就死锁（实测）
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     dripFirst = true;
