@@ -153,6 +153,7 @@ describe("E9｜同步那一发拿到 401 ⇒ 自动重注册、拿新 token 补�
     expect(await client.syncOnce({ force: true })).toBe(false);
 
     expect(onKicked).toHaveBeenCalledTimes(1);
+    expect(onKicked, "被踢这一路的原因必须是 kicked（界面照此说「已在另一设备登录」）").toHaveBeenCalledWith(expect.any(String), "kicked");
     expect(wire.registerCalls(), "被别的设备踢掉了还去重注册＝把那台踢了又抢回来").toBe(0);
     expect(wire.pushBodies).toHaveLength(1);
     client.stop();
@@ -216,6 +217,8 @@ describe("第八轮 P1｜自愈注册 join 404（账号已被删）⇒ 登出，
 
     expect(registerBodies.map((b) => b.mode), "join 404 后不许再发 create 重建账号").toEqual(["join"]);
     expect(onKicked, "账号已被删＝这台的会话已死，必须登出").toHaveBeenCalledTimes(1);
+    expect(onKicked, "join 404 的原因必须是 join_404——界面不许说成「已在另一设备登录」（2026-11-30 UX 缺口）")
+      .toHaveBeenCalledWith(expect.any(String), "join_404");
     expect(localStorage.getItem("sync-username"), "本机会话必须清掉").toBeNull();
     client.stop();
   });

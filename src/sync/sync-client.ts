@@ -54,7 +54,7 @@ export class SyncClient {
   private gatherChanges: ((lastSyncTime: number, excludeVersions?: ReadonlyMap<string, number>) => Promise<GatherResult>) | null = null;
   private applyData: ChangeCallback | null = null;
   private isAiRunning: () => boolean = () => false;
-  private onKicked: ((username: string) => void) | null = null;
+  private onKicked: ((username: string, reason: "kicked" | "join_404") => void) | null = null;
   private onOrphaned: ((novelIds: string[]) => void) | null = null;
   private reRegistering = false;
   private reRegisterPromise: Promise<boolean> | null = null;
@@ -206,7 +206,7 @@ export class SyncClient {
     gatherChanges: (lastSyncTime: number, excludeVersions?: ReadonlyMap<string, number>) => Promise<GatherResult>;
     applyData: ChangeCallback;
     isAiRunning: () => boolean;
-    onKicked: (username: string) => void;
+    onKicked: (username: string, reason: "kicked" | "join_404") => void;
     onOrphaned?: (novelIds: string[]) => void;
   }) {
     // 防止重复创建定时器
@@ -674,7 +674,9 @@ export class SyncClient {
       });
       if (resp.status === 404) {
         console.warn("[sync] join 404：账号在服务器上不存在（可能已被删除）——清会话登出，不重建");
-        this.handleKicked();
+        // 原因要传下去：界面那句「已在另一设备登录」对"离线时建的本机账号"是假话
+        // （2026-11-30 真浏览器场景测出来的 UX 缺口）。行为不变，只让提示说实话。
+        this.handleKicked("join_404");
         return false;
       }
       if (resp.ok) {
@@ -836,7 +838,7 @@ export class SyncClient {
     return await this.syncOnce({ silent });
   }
 
-  private async handleKicked() {
+  private async handleKicked(reason: "kicked" | "join_404" = "kicked") {
     const kickedUser = this.username;
     this.stop();
     const syncTimeKey = this.syncTimeKey; // 先保存 key，再清 username
@@ -858,7 +860,7 @@ export class SyncClient {
     try {
       broadcast.send('logout');
     } catch { /* ignore */ }
-    if (this.onKicked && kickedUser) this.onKicked(kickedUser);
+    if (this.onKicked && kickedUser) this.onKicked(kickedUser, reason);
   }
 }
 

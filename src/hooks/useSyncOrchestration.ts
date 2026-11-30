@@ -10,6 +10,7 @@ import { loadAllNovels, loadSummaries, cleanupDeletedRecords, deleteUserData, lo
 import { getUserDB, setCurrentUser, deleteUserDB } from "@/db/database";
 import { shouldDownloadNovel, shouldDeleteLocalNovel, rekeyNovelOwnedRows } from "@/sync/novel-reconciliation";
 import { syncClient } from "@/sync/sync-client";
+import { logoutNoticeText } from "@/sync/logout-notice";
 import { flushPendingLeaves, getPendingCloudHalves, markCloudDelivered } from "@/sync/pending-leave";
 import { isRetired, markRetired, pruneRetired } from "@/sync/retired-books";
 import { markSeen, pruneSeen, wasSeen } from "@/sync/seen-on-server";
@@ -83,10 +84,15 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
   /** 删本地用户时"被另一个标签页挡着"的那个用户名；null＝没被挡（见 handleDeleteUser 里的 1.5 秒） */
   const [deleteBlocked, setDeleteBlocked] = useState<string | null>(null);
 
-  const handleKicked = useCallback(async (kickedUser: string) => {
+  const handleKicked = useCallback(async (kickedUser: string, reason: "kicked" | "join_404" = "kicked") => {
     if (kickedRef.current) return;
     kickedRef.current = true;
-    alert("该账号已在另一设备登录，当前会话已下线。\n\n您的本地数据已保留，重新登录后可继续使用。");
+    // 两种"下线"要说两句实话（2026-11-30 真浏览器场景测试发现）：
+    // ① kicked＝真的被另一台设备顶掉；
+    // ② join_404＝服务器上根本没有这个用户名（离线时建的本机账号 / 管理端删号）。
+    //    旧形状一律说「已在另一设备登录」——对 ② 是假话，用户会去另一台设备找原因。
+    // 行为一律不变（清会话 + 重载），只把话说明白；自愈仍然只 join、绝不 create（P1#3）。
+    alert(logoutNoticeText(reason));
     // 注意：不清除 sync-clientId —— 保留设备标识，重新登录时会被识别为
     // 已知设备（与 sync-client.ts handleKicked 的意图一致），避免服务器
     // knownDevices 残留旧记录、重登变成"新设备"。

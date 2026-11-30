@@ -104,7 +104,7 @@ describe("被顶下线（kicked:true）⇒ handleKicked 清账", () => {
     const onKicked = vi.fn();
     const client = newClient({ onKicked });
     await client.syncOnce({ force: true });
-    expect(onKicked).toHaveBeenCalledWith(USER);
+    expect(onKicked, "push 被踢要带上原因=kicked").toHaveBeenCalledWith(USER, "kicked");
     expect(localStorage.getItem("sync-username")).toBeNull();
     expect(localStorage.getItem("sync-token")).toBeNull();
     expect(localStorage.getItem(SYNC_TIME_KEY)).toBeNull();

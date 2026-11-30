@@ -203,7 +203,7 @@ describe("心跳的三条恢复路", () => {
     startClient(client, onKicked);
     await timers()[0]();
 
-    expect(onKicked).toHaveBeenCalledWith(USER);
+    expect(onKicked, "心跳被踢要带上原因=kicked").toHaveBeenCalledWith(USER, "kicked");
     expect(localStorage.getItem("sync-username")).toBeNull();
     expect(localStorage.getItem("sync-clientId"), "已知设备标识要留着，重登别变成新设备").toBe("device-1");
     expect(mockFetch.mock.calls.some(([p]) => String(p).includes("/register")), "被踢不是过期，不许自动重注册").toBe(false);
