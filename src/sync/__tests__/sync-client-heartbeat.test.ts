@@ -305,4 +305,74 @@ describe("R6A-4：登录门控期内的心跳必须静默", () => {
     expect(mockFetch.mock.calls.some(([p]) => String(p).includes("/heartbeat")), "闸开了心跳要照常出门").toBe(true);
     client.stop();
   });
+
+  /**
+   * 离线登录后"永远哑"那一格（2026-11-30 staging 真浏览器复现）：
+   * 登录这一趟网络失败时 login() 不会把身份落到实例上，doHeartbeat 第一行 `!this.username`
+   * 就早退 ⇒ 后端恢复后既不重注册、也不补同步，只能刷新页面。adoptIdentity 让心跳跑起来。
+   */
+  describe("离线登录：采用本机身份后心跳必须能自愈", () => {
+    it("对照臂（旧病）：登录只写 localStorage、实例没身份 ⇒ 心跳整趟早退，一发请求都不打", async () => {
+      // 真实时序：单例在应用启动（未登录）时创建 ⇒ 构造时 username=null；
+      // 离线登录只把 sync-username 写进 localStorage，实例没跟着采用。
+      localStorage.removeItem("sync-username");
+      localStorage.removeItem("sync-clientId");
+      mockFetch.mockRejectedValue(new Error("server down"));
+      const timers = captureTimers();
+      const client = new SyncClient();
+      localStorage.setItem("sync-username", USER);
+
+      client.start({ gatherChanges: async () => ({ data: {}, hasMore: false, maxUpdatedAt: 0 }), applyData: async () => {}, isAiRunning: () => false, onKicked: () => {} });
+      await timers()[0]();
+      expect(mockFetch, "没有身份时心跳既不发心跳也不去 join——这就是旧病").not.toHaveBeenCalled();
+      client.stop();
+    });
+
+    it("采用身份后：心跳去 join；账号在服务器上（200）⇒ 恢复并清离线", async () => {
+      // 真实时序：实例先创建（此时未登录，username=null），之后 handleLogin 才写 localStorage
+      localStorage.removeItem("sync-username");
+      localStorage.removeItem("sync-clientId");
+      localStorage.setItem("sync-auto-offline", "true");
+      useUIStore.setState({ offlineMode: true });
+      const timers = captureTimers();
+      const client = new SyncClient();
+      localStorage.setItem("sync-username", USER);
+      mockFetch.mockImplementation(async (path: string) => {
+        if (String(path).includes("/register")) {
+          return { ok: true, status: 200, json: async () => ({ clientId: "device-new", token: "tok-new", activeCount: 1 }) } as unknown as Response;
+        }
+        return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+      });
+      const onKicked = vi.fn();
+      client.start({ gatherChanges: async () => ({ data: {}, hasMore: false, maxUpdatedAt: 0 }), applyData: async () => {}, isAiRunning: () => false, onKicked });
+      client.adoptIdentity(USER);
+
+      await timers()[0]();
+      expect(onKicked, "join 成功不该下线").not.toHaveBeenCalled();
+      expect(useUIStore.getState().offlineMode, "join 成功＝自愈，离线要退出").toBe(false);
+      expect(localStorage.getItem("sync-auto-offline"), "记号也要摘").toBeNull();
+      client.stop();
+    });
+
+    it("采用身份后：join 404（离线建号/被删号）⇒ 按 join_404 下线，不再是静默哑着", async () => {
+      localStorage.removeItem("sync-username");
+      localStorage.removeItem("sync-clientId");
+      const timers = captureTimers();
+      const client = new SyncClient();
+      localStorage.setItem("sync-username", USER);
+      mockFetch.mockImplementation(async (path: string) => {
+        if (String(path).includes("/register")) {
+          return { ok: false, status: 404, json: async () => ({}), text: async () => "" } as unknown as Response;
+        }
+        return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+      });
+      const onKicked = vi.fn();
+      client.start({ gatherChanges: async () => ({ data: {}, hasMore: false, maxUpdatedAt: 0 }), applyData: async () => {}, isAiRunning: () => false, onKicked });
+      client.adoptIdentity(USER);
+
+      await timers()[0]();
+      expect(onKicked, "服务器上没有这个账号 ⇒ 要下线并给 join_404 原因").toHaveBeenCalledWith(USER, "join_404");
+      client.stop();
+    });
+  });
 });

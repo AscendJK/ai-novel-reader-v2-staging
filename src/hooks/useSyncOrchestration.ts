@@ -879,6 +879,11 @@ const applySyncData = useCallback(async (data: SyncData) => {
       // 登录与冲突决策均已完成（或明确失败），现在才启动周期同步（含心跳）
       startSync();
 
+      // 离线登录（网络错误，loginResult.success=false 且无 error）：login() 没把身份落到
+      // syncClient 上 ⇒ 心跳第一行就早退，后端恢复后永远不自愈（2026-11-30 staging 复现）。
+      // 采用本机身份让心跳跑起来：join 得到即自愈，404 按 join_404 下线并说清原因。
+      if (!loginResult.success) syncClient.adoptIdentity(username);
+
       if (!serverSynced) {
         const novels = await loadAllNovels();
         novels.forEach((n) => addNovel(n));

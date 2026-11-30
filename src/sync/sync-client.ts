@@ -240,9 +240,26 @@ export class SyncClient {
     return await this.doSync({ explicit: true, silent: opts?.silent === true });
   }
 
+  /**
+   * 离线登录：本机已经有身份（`sync-username`），只是这一趟没能跟服务器登记上。
+   *
+   * 为什么必须补这一步：登录失败时 `login()` 不会把 username 落到实例上，而
+   * `doHeartbeat()` 第一行就是 `if (!this.username) return;` ⇒ 心跳与周期同步**整趟哑掉**，
+   * 后端恢复后也不会自愈，用户只能刷新页面（2026-11-30 staging 真浏览器复现：
+   * 恢复 150 秒零心跳请求，`offline/auto=true`、`clientId` 无）。
+   *
+   * 采用身份后心跳会走 `!clientId` 那条分支 → `tryReRegister()`：
+   * - 账号在服务器上有 ⇒ join 成功、退出离线、补同步（自愈）；
+   * - 服务器上没有（离线建号/被管理端删号）⇒ join 404 ⇒ 按 `join_404` 下线并说清原因。
+   * 仍然**只 join、不 create**（P1#3 不变）。不发任何请求。
+   */
+  adoptIdentity(username: string) {
+    if (!username) return;
+    this.username = username;
+  }
+
   /** Reset auto-offline detection (call when user manually toggles offline mode) */
-  resetAutoOffline() {
-    this.autoOffline = false;
+  resetAutoOffline() {    this.autoOffline = false;
     this.heartbeatFailCount = 0;
     localStorage.removeItem("sync-auto-offline");
   }

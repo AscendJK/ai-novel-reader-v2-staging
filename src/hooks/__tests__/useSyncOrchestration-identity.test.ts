@@ -31,6 +31,8 @@ const syncClient = vi.hoisted(() => ({
   checkUserOnline: vi.fn(async () => null),
   resetAutoOffline: vi.fn(),
   markServerUnreachable: vi.fn(),
+  // 离线登录后让心跳跑起来（2026-11-30）：handleLogin 在这条路上会调它
+  adoptIdentity: vi.fn(),
   setUsername: vi.fn(),
 }));
 vi.mock("@/sync/sync-client", () => ({ syncClient }));
@@ -526,6 +528,9 @@ describe("登录失败的两种待遇", () => {
     expect(setCurrentUser).toHaveBeenLastCalledWith(USER_NEW);
     expect(alerts).toHaveLength(0);
     expect(result.current.loginError, "离线登录按设计是成功的，红字写出来就是假失败").toBeNull();
+    // 2026-11-30：离线登录后必须把身份交给 syncClient，否则心跳第一行就早退，
+    // 后端恢复后永远不自愈（staging 真浏览器实测：恢复 150s 零心跳请求）
+    expect(syncClient.adoptIdentity, "离线登录要让心跳拿到身份").toHaveBeenCalledWith(USER_NEW);
   });
 
   it("不管走哪条退出路径，登录门控都要解除（残留=定时器永久停摆）", async () => {
