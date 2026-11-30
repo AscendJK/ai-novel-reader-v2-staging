@@ -50,7 +50,7 @@ export function AppLayout() {
 
   const onSyncReady = useCallback(() => setSyncReady(true), []);
 
-  const { handleLogin, handleDeleteUser, startSync, loginError, deleteBlocked } = useSyncOrchestration({
+  const { handleLogin, handleDeleteUser, startSync, prepareSync, loginError, deleteBlocked } = useSyncOrchestration({
     onSyncReady,
     setLocalUsers,
   });
@@ -171,7 +171,16 @@ export function AppLayout() {
   // ── Sync integration (auto-login from stored session) ──
   useEffect(() => {
     const hasStoredSession = !!localStorage.getItem("sync-username");
-    if (offlineMode || !hasStoredSession) return;
+    if (!hasStoredSession) return;
+    // 离线（尤其"自动离线"）时**也要把定时器起起来**：心跳是唯一的恢复出口，
+    // 而定时器只在 start()/prepareSync() 里装。旧形状这里 `if (offlineMode) return;`
+    // ⇒ 自动离线后开机永不起心跳，后端回来也不知道，只能手动刷新（2026-11-30 staging 复现）。
+    // 只装定时器、不触发立即同步：doSync 自己在离线时跳过推送，不会白打请求。
+    if (offlineMode) {
+      prepareSync();
+      syncClient.setTimerSyncGate(false);
+      return;
+    }
     startSync();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 

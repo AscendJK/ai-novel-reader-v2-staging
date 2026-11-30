@@ -960,6 +960,12 @@ const applySyncData = useCallback(async (data: SyncData) => {
     handleDeleteUser,
     handleKicked,
     startSync,
+    /**
+     * 只装 handler 与定时器、不触发立即同步（离线开机时用）：
+     * 自动离线后**心跳是唯一的恢复出口**，而定时器只在 start() 里装——
+     * 不起它，后端回来了也永远不知道（2026-11-30 staging 复现）。
+     */
+    prepareSync,
     syncJoinedNovels,
     loginError,
     deleteBlocked,

@@ -27,6 +27,8 @@ const m = vi.hoisted(() => ({
   header: [] as HeaderProps[],
   login: [] as LoginProps[],
   loginError: null as string | null,
+  startSync: vi.fn(),
+  prepareSync: vi.fn(),
   deleteBlocked: null as string | null,
   registered: [] as Binding[],
   helpLists: [] as Binding[],
@@ -42,6 +44,9 @@ const m = vi.hoisted(() => ({
   header: HeaderProps[];
   login: LoginProps[];
   loginError: string | null;
+  /** 离线开机那一格的判据要盯这两个（起没起定时器 / 有没有做立即同步） */
+  startSync: ReturnType<typeof vi.fn>;
+  prepareSync: ReturnType<typeof vi.fn>;
   deleteBlocked: string | null;
   registered: Binding[];
   helpLists: Binding[];
@@ -132,7 +137,7 @@ vi.mock("@/hooks/useSyncOrchestration", () => ({
   useSyncOrchestration: (o: { onSyncReady: () => void }) => {
     m.syncReadyCbs.push(o.onSyncReady);
     // loginError 每次渲染现取：外壳如果把它记在第一次，第二次就看不见"收回去"
-    return { handleLogin: vi.fn(), handleDeleteUser: vi.fn(), startSync: vi.fn(), loginError: m.loginError, deleteBlocked: m.deleteBlocked };
+    return { handleLogin: vi.fn(), handleDeleteUser: vi.fn(), startSync: m.startSync, prepareSync: m.prepareSync, loginError: m.loginError, deleteBlocked: m.deleteBlocked };
   },
 }));
 vi.mock("@/rag/model-loader", () => ({
@@ -153,7 +158,7 @@ vi.mock("@/lib/broadcast", () => ({
     on: () => () => {},
   },
 }));
-vi.mock("@/sync/sync-client", () => ({ syncClient: { isLoggedIn: false, user: "甲", pushNow: vi.fn(async () => {}) } }));
+vi.mock("@/sync/sync-client", () => ({ syncClient: { isLoggedIn: false, user: "甲", pushNow: vi.fn(async () => {}), setTimerSyncGate: vi.fn() } }));
 vi.mock("@/lib/api-client", () => ({ getServerUrl: () => "https://backend.invalid" }));
 vi.mock("@/lib/check-version", () => ({ checkVersion: vi.fn() }));
 vi.mock("@/db/repositories", () => ({
@@ -544,5 +549,36 @@ describe("跨标签页三条接线", () => {
     expect(m.syncHandlers.length + m.userHandlers.length + m.logoutHandlers.length).toBe(3);
     unmount();
     expect(m.syncHandlers.length + m.userHandlers.length + m.logoutHandlers.length).toBe(0);
+  });
+});
+
+/**
+ * 离线开机也要把同步定时器起起来（2026-11-30 staging 复现的那一格）：
+ * 自动离线后心跳是唯一的恢复出口，而定时器只在 start()/prepareSync() 里装。
+ * 旧形状 `if (offlineMode) return;` ⇒ 开机永不起心跳，后端回来也不知道，只能手动刷新。
+ */
+describe("离线开机：定时器必须起（心跳是自动离线唯一的恢复出口）", () => {
+  it("离线 + 有存档身份 ⇒ 调 prepareSync + 解门控，且不做立即同步", () => {
+    m.startSync.mockClear();
+    m.prepareSync.mockClear();
+    localStorage.setItem("sync-username", "甲");
+    useUIStore.setState({ offlineMode: true });
+    const { unmount } = render(<AppLayout />);
+    expect(m.prepareSync, "离线开机也要装定时器，否则后端回来永远不知道").toHaveBeenCalled();
+    expect(m.startSync, "离线时不做立即同步（doSync 自己会跳过推送）").not.toHaveBeenCalled();
+    unmount();
+    localStorage.removeItem("sync-username");
+    useUIStore.setState({ offlineMode: false });
+  });
+
+  it("对照臂：没存档身份 ⇒ 两个都不调（没登录就不起同步）", () => {
+    m.startSync.mockClear();
+    m.prepareSync.mockClear();
+    localStorage.removeItem("sync-username");
+    useUIStore.setState({ offlineMode: false });
+    const { unmount } = render(<AppLayout />);
+    expect(m.prepareSync).not.toHaveBeenCalled();
+    expect(m.startSync).not.toHaveBeenCalled();
+    unmount();
   });
 });
