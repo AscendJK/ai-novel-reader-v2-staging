@@ -16,7 +16,11 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    # 系统版本**钉死**，不用 `ubuntu-latest`（2026-12-01）：`latest` 已经飘到 ubuntu-26.04，
+    # 而锁定的 Playwright 1.58.2 还不支持它 —— 装浏览器那一步直接报
+    # `Playwright does not support chromium on ubuntu26.04-x64`，整条 Pages 部署随之失败。
+    # 钉版本后升级 Playwright 才是主动动作；飘着的 `latest` 会让"某天突然红"变成常态。
+    runs-on: ubuntu-24.04
     # 加了浏览器套之后 15 分钟不够：install chromium + dev/build/admin 三档 e2e
     timeout-minutes: 30
     environment:

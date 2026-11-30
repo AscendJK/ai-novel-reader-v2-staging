@@ -14,7 +14,9 @@ concurrency:
 
 jobs:
   pack:
-    runs-on: ubuntu-latest
+    # 与 pages.yml 同一条口径：钉死系统版本，别用会飘的 `ubuntu-latest`
+    # （2026-12-01 起 latest 解析成 ubuntu-26.04，锁定的 Playwright 1.58.2 不支持）
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
