@@ -116,7 +116,9 @@ beforeEach(async () => {
 
 describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死）", () => {
   it("字节流静默断流 ⇒ 60 秒后下载失败并放开锁；重试要能重新走真下载", async () => {
-    vi.useFakeTimers();
+    // ⚠ 与下面「慢但在动」同一条配置：`toFake` 只假钟**不假 setImmediate**——
+    // 循环里那记"真微任务让步"就靠它，假掉会让让步永不回来（实测：整文件 78 秒后 8 条全红）。
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     hangBig = true;
     let settled = false;
     let failure: unknown = null;
@@ -124,8 +126,13 @@ describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死�
     attempt.then(() => { settled = true; }, (e) => { settled = true; failure = e; });
     // 第八轮 P2 小改实录：插桩下合并桥每文件多两拍真实异步（Blob 拼合＋arrayBuffer 回取），
     // 10 圈假钟不够流水线走完——上限放宽（settled 即早退，快跑不付代价）
-    for (let i = 0; i < 40 && !settled; i++) {
+    // 2026-12-01：v3 仓首跑严格覆盖率闸时，CI 上这条稳定红在 settled=false（40 圈假钟跑完，
+    // 流管线一步都没往前走）。根因与下面那条「慢但在动」注释里写的是同一件事——
+    // `advanceTimersByTimeAsync` 排不空**流式 body 的微任务链**：假钟推进不等于真事件循环转起来。
+    // 所以每轮补一次真微任务让步（本地不付代价：settled 即早退）。
+    for (let i = 0; i < 80 && !settled; i++) {
       await vi.advanceTimersByTimeAsync(30_000);
+      await new Promise<void>((r) => setImmediate(r));
     }
     expect(settled, "断流的下载永不落定＝锁被挂死，重试拿到的还是同一只 promise").toBe(true);
     await expect(attempt).rejects.toThrow(/秒没有收到数据/);
