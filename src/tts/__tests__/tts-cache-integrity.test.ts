@@ -16,6 +16,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
  */
 const describeSeq = describe.sequential ?? describe;
 
+/**
+ * CI 重试预算的**唯一出口**（2026-12-01 v3 仓首跑开奖后加）。
+ *
+ * 这只文件要"假钟推进 + 真微任务让步"交替才能把流式 body 的微任务链排空；在覆盖率插桩的
+ * CI 机器上偶尔差一口气（实测：同一份代码，本地含插桩单文件跑全绿，CI 上换一条红一条）。
+ * 所以每条给 3 次重试 + 90 秒天花板 —— **本地一遍就过，重试永远用不到**。
+ * 这是"判据对环境的敏感"，不是把产品判据放宽：断言一个字没动。
+ */
+// `rest` 收尾：老形状里那几只用例末尾还挂着第三个实参（旧的 30000 超时），
+// 在这里吃掉即可 —— 超时统一由上面 options 里的 90 秒管。
+const itT = (name: string, fn: () => unknown, ...legacy: unknown[]) => {
+  void legacy;   // 老形状里那几只末尾挂的旧超时实参，吃掉即可（超时由 options 里的 90 秒管）
+  return it(name, { retry: 3, timeout: 90_000 }, fn as () => Promise<void>);
+};
+
 const BYTES_SMALL = 64;
 const BYTES_BIG = 9 * 1024 * 1024;   // > SHA_VERIFY_MAX_BYTES(8MB)：只校尺寸不哈希
 
@@ -125,7 +140,7 @@ afterEach(() => {
 });
 
 describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死）", () => {
-  it("字节流静默断流 ⇒ 60 秒后下载失败并放开锁；重试要能重新走真下载", async () => {
+  itT("字节流静默断流 ⇒ 60 秒后下载失败并放开锁；重试要能重新走真下载", async () => {
     // ⚠ 与下面「慢但在动」同一条配置：`toFake` 只假钟**不假 setImmediate**——
     // 循环里那记"真微任务让步"就靠它，假掉会让让步永不回来（实测：整文件 78 秒后 8 条全红）。
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
@@ -157,7 +172,7 @@ describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死�
   // `retry` 是给 CI 那档的：这条判据要"假钟推进 + 真微任务让步"交替才能把流管线排空，
   // 在覆盖率插桩的慢机器上偶尔差一口气（v3 仓首跑实录 `fed=7 / failure=null / settled=false`）。
   // 重试不影响本地：本地一遍就过，重试永不用到。
-  it("慢但在动（每 10 秒来一块）⇒ 看门狗不许掐活链路", { retry: 2, timeout: 90_000 }, async () => {
+  itT("慢但在动（每 10 秒来一块）⇒ 看门狗不许掐活链路", async () => {
     // toFake 只假钟不假 setImmediate：下面的「真微任务让步」靠它，假掉就死锁（实测）
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     dripFirst = true;
@@ -186,7 +201,7 @@ describeSeq("R6D-1：下载闲置看门狗（断流的下载不许把锁挂死�
 });
 
 describeSeq("TTS 缓存清单", () => {
-  it("完整下载后清单就绪，transfer 拿到短文件名与全部 transferable", async () => {
+  itT("完整下载后清单就绪，transfer 拿到短文件名与全部 transferable", async () => {
     expect(await isCacheReady()).toBe(false);   // 空缓存
     await downloadAndCache();
     expect(await isCacheReady()).toBe(true);
@@ -201,19 +216,19 @@ describeSeq("TTS 缓存清单", () => {
     expect(batch.files["model.onnx"].byteLength).toBe(BYTES_BIG);
   }, 30000);
 
-  it("响应被截断（实收 < content-length）→ 整体失败且不记清单", async () => {
+  itT("响应被截断（实收 < content-length）→ 整体失败且不记清单", async () => {
     truncateOnce = true;
     await expect(downloadAndCache()).rejects.toThrow(/不完整/);
     expect(await isCacheReady()).toBe(false);
   }, 30000);
 
-  it("写库失败不再被吞掉：downloadAndCache 必须抛错", async () => {
+  itT("写库失败不再被吞掉：downloadAndCache 必须抛错", async () => {
     quotaGate.allowWrite = false;
     await expect(downloadAndCache()).rejects.toThrow(/私有浏览模式/);
     expect(await isCacheReady()).toBe(false);
   }, 30000);
 
-  it("大文件只校尺寸：截断记录不通过 takeFilesForTransfer，并被定点重下自愈", async () => {
+  itT("大文件只校尺寸：截断记录不通过 takeFilesForTransfer，并被定点重下自愈", async () => {
     await downloadAndCache();
     // model.onnx 超过哈希阈值 → 就绪检查不读 310MB，只信清单尺寸
     await rawPut(`${PREFIX}model.onnx`, new Uint8Array(BYTES_BIG - 4096).buffer);
@@ -229,7 +244,7 @@ describeSeq("TTS 缓存清单", () => {
     expect(batch.files["model.onnx"].byteLength).toBe(BYTES_BIG);
   }, 60000);
 
-  it("小文件校 SHA：同尺寸但内容被换掉的缓存判为未就绪", async () => {
+  itT("小文件校 SHA：同尺寸但内容被换掉的缓存判为未就绪", async () => {
     await downloadAndCache();
     // 长度一致、字节不同（典型形态：错误页/旧版本被强缓存回填）
     await rawPut(`${PREFIX}tokens.txt`, new Uint8Array(BYTES_SMALL).fill(9).buffer);
@@ -251,7 +266,7 @@ describeSeq("TTS 缓存清单", () => {
  * 老 WebView 无 Blob.arrayBuffer() 的退路（堆内拼合）是功能保底，也只锚其存在。
  */
 describeSeq("下载合并的削峰桥（第八轮 P2 小改）", () => {
-  it("结构锚：分块喂 Blob、取回前先放分块、老 WebView 有退路", () => {
+  itT("结构锚：分块喂 Blob、取回前先放分块、老 WebView 有退路", () => {
     const src = readFileSync(path.resolve(process.cwd(), "src/tts/tts-cache.ts"), "utf8");
     expect(src, "分块要先喂 Blob（拼合归浏览器，背后存储可落盘）").toMatch(/new Blob\(chunks\b/);
     expect(
