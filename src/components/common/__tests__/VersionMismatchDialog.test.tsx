@@ -108,7 +108,7 @@ describe("那条外链", () => {
 
   it("指向本仓的 releases 页，文字就是 GitHub Releases", () => {
     renderDialog();
-    expect(link().getAttribute("href")).toBe("https://github.com/AscendJK/ai-novel-reader-v2/releases");
+    expect(link().getAttribute("href")).toBe("https://github.com/AscendJK/ai-novel-reader-v3/releases");
     expect(link().textContent).toBe("GitHub Releases");
   });
 

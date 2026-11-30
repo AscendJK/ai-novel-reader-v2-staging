@@ -23,7 +23,7 @@ const repoRoot = path.resolve(here, "..");
  */
 const REAL_ORIGIN = process.env.ANR_REAL_ORIGIN ?? "http://127.0.0.1:5399";
 /** base 路径必须带（`vite.config.ts:9` 的 `base`），不带会 404 到根重定向。 */
-export const REAL_BASE_URL = process.env.ANR_REAL_BASE ?? `${REAL_ORIGIN}/ai-novel-reader-v2/`;
+export const REAL_BASE_URL = process.env.ANR_REAL_BASE ?? `${REAL_ORIGIN}/ai-novel-reader-v3/`;
 
 // 第八轮 P1（制作人拍板 2026-10-29）：有 key 的档**默认不落产物**——失败 trace 原样记
 // 请求头，厂商 key 会进 test-results/real/。默认 off；`ANR_REAL_ARTIFACTS=on` 显式打开

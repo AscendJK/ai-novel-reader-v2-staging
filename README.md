@@ -12,7 +12,7 @@
 
 前端已部署在 GitHub Pages，**无需安装**，直接访问：
 
-**https://ascendjk.github.io/ai-novel-reader-v2/**
+**https://ascendjk.github.io/ai-novel-reader-v3/**
 
 不配置服务器也能使用（离线模式），配置后可同步数据。
 
@@ -29,7 +29,7 @@
 
 **方式一：下载后端包（推荐）**
 
-从 [Releases](https://github.com/AscendJK/ai-novel-reader-v2/releases) 下载（二选一）：
+从 [Releases](https://github.com/AscendJK/ai-novel-reader-v3/releases) 下载（二选一）：
 
 | 包 | 体积 | 适用 |
 |---|---|---|
@@ -82,8 +82,8 @@ GitHub Actions（`.github/workflows/release-backend.yml`）会自动构建前端
 **方式二：Clone 整个仓库**
 
 ```bash
-git clone https://github.com/AscendJK/ai-novel-reader-v2.git
-cd ai-novel-reader-v2
+git clone https://github.com/AscendJK/ai-novel-reader-v3.git
+cd ai-novel-reader-v3
 ```
 
 - **Windows**：双击 `start.bat`
@@ -93,7 +93,7 @@ cd ai-novel-reader-v2
 
 启动后终端会显示地址：
 ```
-[static] serving ...dist at /ai-novel-reader-v2/ (full mode)
+[static] serving ...dist at /ai-novel-reader-v3/ (full mode)
 [sync] https://0.0.0.0:8443 (full)   <- 已安装 mkcert 时
 [sync] http://0.0.0.0:5173 (full)
 ```
@@ -113,7 +113,7 @@ cd ai-novel-reader-v2
 
 - **方式①**：桌面浏览器完全可用（控制台有黄色警告，不影响功能）；仅 iOS 不可用。
 - **方式②**：功能最完整——Pages 页面壳常驻公网（关掉电脑也能打开应用），服务器开着时全功能同步。
-- **方式③④**：直接访问 `http://IP:5173/ai-novel-reader-v2/`（或 https 8443），页面与 API 同源，**无需配置服务器地址**，自动连接本机后端。
+- **方式③④**：直接访问 `http://IP:5173/ai-novel-reader-v3/`（或 https 8443），页面与 API 同源，**无需配置服务器地址**，自动连接本机后端。
 
 **配置前端连接**（方式①②）：
 
@@ -158,7 +158,7 @@ iOS 上**所有浏览器**（含 Chrome/Firefox 等第三方，均基于 WebKit 
 服务器以完整模式运行后，iPhone Safari 直接访问：
 
 ```
-http://<电脑IP>:5173/ai-novel-reader-v2/
+http://<电脑IP>:5173/ai-novel-reader-v3/
 ```
 
 - ✅ 零证书、零安装，打开即用，登录后自动连接本机后端
@@ -242,11 +242,11 @@ mkcert -CAROOT                           # 先查路径，再手动删除整个�
 3. **阶段②：开启完全信任**。设置 → 通用 → 关于本机 → **证书信任设置** → 把 mkcert 相关项的开关打开。
    ⚠️ **关键步骤，漏掉等于白装**：这是 iOS 设计的独立步骤，藏在「关于本机」深处，安装流程不会引导你来。不开这个开关，Safari 直接访问后端地址会弹证书警告，而应用内（登录页配置服务器地址）的请求则**不弹任何提示、直接静默失败**——正是"装了证书还是连不上"的元凶。
 
-**验证**：Safari 访问 GitHub Pages 前端 → 配置服务器地址 `https://<电脑IP>:8443` → 显示"连接成功"且无证书警告；或直接访问 `https://<电脑IP>:8443/ai-novel-reader-v2/`（同源 HTTPS）。
+**验证**：Safari 访问 GitHub Pages 前端 → 配置服务器地址 `https://<电脑IP>:8443` → 显示"连接成功"且无证书警告；或直接访问 `https://<电脑IP>:8443/ai-novel-reader-v3/`（同源 HTTPS）。
 
 ### 数据线连接（无 Wi-Fi 场景的备用方案）
 
-iPhone 用数据线连电脑后，开启 **个人热点**（设置 → 个人热点 → 允许其他人加入），Windows 会识别出 USB 网络共享，手机与电脑处于 `172.20.10.x` 网段——手机 Safari 访问 `http://172.20.10.2:5173/ai-novel-reader-v2/` 即走数据线（不经路由器、不耗蜂窝流量）。
+iPhone 用数据线连电脑后，开启 **个人热点**（设置 → 个人热点 → 允许其他人加入），Windows 会识别出 USB 网络共享，手机与电脑处于 `172.20.10.x` 网段——手机 Safari 访问 `http://172.20.10.2:5173/ai-novel-reader-v3/` 即走数据线（不经路由器、不耗蜂窝流量）。
 
 注意事项：
 - Windows 防火墙可能将 USB 网卡识别为"公用网络"，需放行 Node.js 的公用网络入站
@@ -591,7 +591,7 @@ admin.bat        # Windows 双击
 前端：GitHub Pages（React 19 + TypeScript + Vite + Tailwind CSS + Zustand）
 后端：本地服务器（Express + better-sqlite3），HTTP :5173 / HTTPS :8443（mkcert）双端口并存
 ├─ 前后端分离：前端通过用户配置的服务器地址连接后端；同源部署时自动回退当前源
-├─ 同源模式：--full 且存在 dist 时后端伺服前端（/ 302 → /ai-novel-reader-v2/），
+├─ 同源模式：--full 且存在 dist 时后端伺服前端（/ 302 → /ai-novel-reader-v3/），
 │  子路径结构与 GitHub Pages 完全一致（SW 作用域 / COI / manifest 依赖它）
 ├─ 多 Agent 引擎：总结 / 人物 / 时间线 / 图谱 / 地图（实时状态反馈）
 ├─ 多引擎语义检索：BGE / E5 / MiniLM / GTE 等 ONNX 模型（Worker Thread 编码）

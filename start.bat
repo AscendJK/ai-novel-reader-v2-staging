@@ -88,7 +88,7 @@ if exist "server\data\cert.pem" (
 
 echo.
 echo Starting server...
-echo Prod running: http://localhost:5173/ai-novel-reader-v2/ (same-origin, works on iOS)
+echo Prod running: http://localhost:5173/ai-novel-reader-v3/ (same-origin, works on iOS)
 echo Press Ctrl+C to stop the server.
 echo.
 node "%~dp0server\index.js" --full

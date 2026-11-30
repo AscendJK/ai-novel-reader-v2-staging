@@ -21,7 +21,7 @@ macOS/Linux: sh start.sh    （赋予执行权限: chmod +x start.sh）
 admin.bat / admin.sh 在依赖还没装时走同一条逻辑。启动成功后:
 - 后端地址: http://localhost:5173
 - 管理后台: http://localhost:5173/admin
-- 前端页面: https://ascendjk.github.io/ai-novel-reader-v2/
+- 前端页面: https://ascendjk.github.io/ai-novel-reader-v3/
 
 停止:  Windows: 双击 stop.bat
       macOS/Linux: sh stop.sh

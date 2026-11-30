@@ -131,7 +131,7 @@ test("H1 构建产物首屏：SW 注册并接管，跨源隔离靠 SW 注入，�
 
   const scope = await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.scope ?? "");
   expect(new URL(scope).pathname, "SW 的 scope 应当盖住部署 base，注册错了就管不到整站").toBe(
-    "/ai-novel-reader-v2/",
+    "/ai-novel-reader-v3/",
   );
 
   // 自刷次数直接读产品自己那个计数器：>3 就是「刷到上限还是没隔离」，
@@ -229,7 +229,7 @@ test("H4 TTS worker 不进 precache：产物里的 sherpa-tts 走网络，别的
   ).toEqual([]);
   // 反向判据：枚举不是空的——assets 那批必须进 precache，否则这条等于什么都没测
   expect(
-    urls.filter((u) => u.startsWith("/ai-novel-reader-v2/assets/")).length,
+    urls.filter((u) => u.startsWith("/ai-novel-reader-v3/assets/")).length,
     `precache 里没有 assets：globPatterns 或构建坏了（实际 ${urls.length} 条）`,
   ).toBeGreaterThan(0);
 

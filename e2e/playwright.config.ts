@@ -11,11 +11,11 @@ const repoRoot = path.resolve(here, "..");
  */
 const PORT = Number(process.env.E2E_PORT ?? 5274);
 /** base 路径必须带（vite.config.ts:9），不带会 404 到 vite 的根重定向。 */
-const BASE_URL = `http://127.0.0.1:${PORT}/ai-novel-reader-v2/`;
+const BASE_URL = `http://127.0.0.1:${PORT}/ai-novel-reader-v3/`;
 
 /** 构建产物那一套（H 组）另占一个端口，见 e2e/serve-dist.mjs 顶部"为什么不用 vite preview"。 */
 const BUILD_PORT = Number(process.env.E2E_BUILD_PORT ?? 5275);
-const BUILD_BASE_URL = `http://127.0.0.1:${BUILD_PORT}/ai-novel-reader-v2/`;
+const BUILD_BASE_URL = `http://127.0.0.1:${BUILD_PORT}/ai-novel-reader-v3/`;
 
 /** 管理页那一档再占一个端口（`e2e/serve-admin.mjs`），三个 origin 互不串台。 */
 const ADMIN_PORT = Number(process.env.E2E_ADMIN_PORT ?? 5276);

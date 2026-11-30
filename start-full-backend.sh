@@ -31,7 +31,7 @@ if [ ! -d node_modules ]; then
 fi
 
 echo "Starting server (full mode, frontend included)..."
-echo "Open in browser: http://localhost:5173/ai-novel-reader-v2/"
+echo "Open in browser: http://localhost:5173/ai-novel-reader-v3/"
 node "$SCRIPT_DIR/server/index.js" --full
 if [ $? -eq 75 ] && [ -z "$ANR_NO_AUTO_RESTART" ]; then
   echo ""

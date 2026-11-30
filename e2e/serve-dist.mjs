@@ -28,7 +28,7 @@ const distDir = path.join(repoRoot, "dist");
 
 const PORT = Number(process.env.E2E_BUILD_PORT ?? 5275);
 /** 与 `vite.config.ts:16` 的 BASE_PATH 一致；base 不带就是 404。 */
-const BASE = "/ai-novel-reader-v2/";
+const BASE = "/ai-novel-reader-v3/";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",

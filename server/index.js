@@ -90,7 +90,7 @@ app.get("/admin", (_req, res) => {
 if (isFullMode) {
   const distPath = path.join(__dirname, "..", "dist");
   if (fs.existsSync(distPath)) {
-    const BASE = "/ai-novel-reader-v2";
+    const BASE = "/ai-novel-reader-v3";
     const baseRe = new RegExp("^" + BASE + "/.*$");
     app.get("/", (_req, res) => res.redirect(BASE + "/"));
     app.use(BASE, express.static(distPath));

@@ -167,10 +167,10 @@ export default async function preflight(): Promise<() => void> {
       fail(`${ORIGIN} 报的版本是 "${version}"，仓库是 "${want}"：这不是本次代码的包，别跑`);
     }
 
-    const page = await fetch(`${ORIGIN}/ai-novel-reader-v2/`, { signal: AbortSignal.timeout(8000) });
+    const page = await fetch(`${ORIGIN}/ai-novel-reader-v3/`, { signal: AbortSignal.timeout(8000) });
     const html = await page.text();
     if (!html.includes("<div id=\"root\">")) fail("`--full` 的前端伺服没起来（拿到的 HTML 里没有 #root）");
-    if (!/\/ai-novel-reader-v2\/.*\.js/.test(html)) fail("index.html 里的资源路径没带 base 前缀：包内 dist 与 base 配置不一致");
+    if (!/\/ai-novel-reader-v3\/.*\.js/.test(html)) fail("index.html 里的资源路径没带 base 前缀：包内 dist 与 base 配置不一致");
 
     // 第七轮 P2：把 spawn 之前打好的 baseline 写进一次性目录（不往仓库根扔文件），
     // 交给 R-B5 收尾比对——boot 相写入（迁移/证书）从此也被红线覆盖

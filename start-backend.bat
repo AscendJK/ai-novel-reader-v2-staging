@@ -84,7 +84,7 @@ echo Starting server...
 echo Backend running at: http://localhost:5173
 echo Admin panel: http://localhost:5173/admin
 echo.
-echo Open https://ascendjk.github.io/ai-novel-reader-v2/ and enter your backend address.
+echo Open https://ascendjk.github.io/ai-novel-reader-v3/ and enter your backend address.
 echo Press Ctrl+C to stop the server.
 echo.
 node "%~dp0server\index.js"

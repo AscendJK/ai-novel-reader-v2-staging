@@ -12,7 +12,7 @@ The project uses a **front-end/back-end separated architecture**: the frontend i
 
 The frontend is deployed on GitHub Pages. **No installation required** — just visit:
 
-**https://ascendjk.github.io/ai-novel-reader-v2/**
+**https://ascendjk.github.io/ai-novel-reader-v3/**
 
 You can use it without configuring a server (offline mode). Configure a server to enable sync.
 
@@ -30,7 +30,7 @@ The backend provides RAG building, data sync, book library management, and other
 
 **Option 1: Download a backend package (Recommended)**
 
-Download from [Releases](https://github.com/AscendJK/ai-novel-reader-v2/releases) (pick one):
+Download from [Releases](https://github.com/AscendJK/ai-novel-reader-v3/releases) (pick one):
 
 | Package | Size | For |
 |---|---|---|
@@ -80,8 +80,8 @@ GitHub Actions (`.github/workflows/release-backend.yml`) then builds the fronten
 **Option 2: Clone the entire repo**
 
 ```bash
-git clone https://github.com/AscendJK/ai-novel-reader-v2.git
-cd ai-novel-reader-v2
+git clone https://github.com/AscendJK/ai-novel-reader-v3.git
+cd ai-novel-reader-v3
 ```
 
 - **Windows**: Double-click `start.bat`
@@ -91,7 +91,7 @@ The script will auto-install dependencies, build the frontend, and start the ser
 
 The terminal will display:
 ```
-[static] serving ...dist at /ai-novel-reader-v2/ (full mode)
+[static] serving ...dist at /ai-novel-reader-v3/ (full mode)
 [sync] https://0.0.0.0:8443 (full)   <- when mkcert is installed
 [sync] http://0.0.0.0:5173 (full)
 ```
@@ -126,7 +126,7 @@ One backend instance supports all of the modes below at the same time — pick b
 
 - **Mode ①**: fully usable on desktop browsers (a yellow console warning, nothing is blocked); only unusable on iOS.
 - **Mode ②**: the most complete — the Pages shell stays on the public internet (the app still opens with your computer off), and full sync works while the server is running.
-- **Modes ③④**: open `http://IP:5173/ai-novel-reader-v2/` (or https on 8443) directly. Page and API share one origin, so **there is no server address to configure** — it connects to the local backend automatically.
+- **Modes ③④**: open `http://IP:5173/ai-novel-reader-v3/` (or https on 8443) directly. Page and API share one origin, so **there is no server address to configure** — it connects to the local backend automatically.
 
 **Configure the frontend** (modes ①②):
 
@@ -171,7 +171,7 @@ So iOS users have two working paths, depending on whether you are willing to ins
 Run the server in full mode, then open this in iPhone Safari:
 
 ```
-http://<computer-IP>:5173/ai-novel-reader-v2/
+http://<computer-IP>:5173/ai-novel-reader-v3/
 ```
 
 - ✅ No certificate, no installation; opens straight away, and after login it connects to the local backend automatically
@@ -262,11 +262,11 @@ mkcert -CAROOT                           # print the path first, then delete tha
 3. **Stage ②: enable full trust.** Settings → General → About → **Certificate Trust Settings** → switch the mkcert entry on.
    ⚠️ **This is the step that matters; skip it and the installation was pointless**: iOS keeps it as a separate switch, buried under "About", and the install flow never points you to it. Without it, opening the backend address in Safari shows a certificate warning, while requests from inside the app (the server address on the login screen) **produce no prompt at all and just fail silently** — exactly the "I installed the certificate and it still won't connect" case.
 
-**Verify**: open the GitHub Pages frontend in Safari → set the server address to `https://<computer-IP>:8443` → you should see "Connected" with no certificate warning; or open `https://<computer-IP>:8443/ai-novel-reader-v2/` directly (same-origin HTTPS).
+**Verify**: open the GitHub Pages frontend in Safari → set the server address to `https://<computer-IP>:8443` → you should see "Connected" with no certificate warning; or open `https://<computer-IP>:8443/ai-novel-reader-v3/` directly (same-origin HTTPS).
 
 ### Connecting over a USB cable (fallback when there is no Wi-Fi)
 
-Plug the iPhone into the computer with a cable and turn on **Personal Hotspot** (Settings → Personal Hotspot → Allow Others to Join). Windows recognises USB tethering as a network adapter, putting phone and computer on the `172.20.10.x` segment — the phone's Safari can then open `http://172.20.10.2:5173/ai-novel-reader-v2/` over the cable (no router involved, no cellular data used).
+Plug the iPhone into the computer with a cable and turn on **Personal Hotspot** (Settings → Personal Hotspot → Allow Others to Join). Windows recognises USB tethering as a network adapter, putting phone and computer on the `172.20.10.x` segment — the phone's Safari can then open `http://172.20.10.2:5173/ai-novel-reader-v3/` over the cable (no router involved, no cellular data used).
 
 Notes:
 - Windows may classify the USB adapter as a "Public network", so Node.js needs inbound permission on public networks too
@@ -587,7 +587,7 @@ Auto-starts server and opens admin page:
 Frontend: GitHub Pages (React 19 + TypeScript + Vite + Tailwind CSS + Zustand)
 Backend: Local server (Express + better-sqlite3), HTTP :5173 / HTTPS :8443 (mkcert) listened on at the same time
 ├─ Front-back separation: frontend connects to backend via user-configured server address; in same-origin deployment it falls back to the current origin
-├─ Same-origin mode: with --full and a dist/ present the backend serves the frontend (/ 302 → /ai-novel-reader-v2/);
+├─ Same-origin mode: with --full and a dist/ present the backend serves the frontend (/ 302 → /ai-novel-reader-v3/);
 │  the sub-path layout matches GitHub Pages exactly (SW scope / COI / manifest depend on it)
 ├─ Multi-agent engine: summary / characters / timeline / graph / map (live status feedback)
 ├─ Multi-engine semantic retrieval: BGE / E5 / MiniLM / GTE ONNX models (Worker Thread encoding)

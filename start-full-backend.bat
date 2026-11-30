@@ -52,7 +52,7 @@ if not exist "node_modules\" (
 )
 
 echo Starting server (full mode, frontend included)...
-echo Open in browser: http://localhost:5173/ai-novel-reader-v2/
+echo Open in browser: http://localhost:5173/ai-novel-reader-v3/
 echo Press Ctrl+C to stop the server.
 echo.
 node "%~dp0server\index.js" --full

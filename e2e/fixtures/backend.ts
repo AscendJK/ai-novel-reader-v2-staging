@@ -73,7 +73,7 @@ export async function stubBackend(page: Page, table: StubTable): Promise<Backend
   const unmatched = new Set<string>();
 
   // 只按 pathname 前缀判定，**不能用 "**/api/**"**：dev 下 Vite 用
-  // `/ai-novel-reader-v2/src/api/...` 伺服源码模块，那条 glob 会把应用自己的 JS
+  // `/ai-novel-reader-v3/src/api/...` 伺服源码模块，那条 glob 会把应用自己的 JS
   // 也桩成 500，症状是整页空白（实测踩过）。
   await page.route((url) => url.pathname.startsWith("/api/"), async (route) => {
     const req = route.request();

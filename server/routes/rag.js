@@ -559,7 +559,7 @@ const WASM_ARCHIVE_NAME = "sherpa-onnx-wasm-simd-1.13.6-kokoro-slim";
 const MODEL_ARCHIVE_NAME = "kokoro-multi-lang-v1_0";
 
 // Gitee（优先国内源；WASM 引擎 + fp32 模型分卷均放这里）
-const GITEE_BASE = `https://gitee.com/kunji777/ai-novel-reader-v2/releases/download/${TTS_RELEASE_TAG}`;
+const GITEE_BASE = `https://gitee.com/kunji777/ai-novel-reader-v3/releases/download/${TTS_RELEASE_TAG}`;
 const GITEE_WASM_PARTS = [`${WASM_ARCHIVE_NAME}.7z`];
 // 模型：GitHub 官方 tts-models release（fp32 v1.0，349MB）
 const GITHUB_MODEL_URL =

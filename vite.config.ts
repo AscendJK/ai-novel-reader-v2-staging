@@ -6,7 +6,7 @@ import fs from "fs";
 import { execSync } from "child_process";
 
 // GitHub Pages 部署路径（根据仓库名调整）
-const BASE_PATH = "/ai-novel-reader-v2/";
+const BASE_PATH = "/ai-novel-reader-v3/";
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf-8"));
 
 // 构建时注入当前 git commit hash（用于线上版本排查；非 git 环境时回退）
@@ -27,7 +27,7 @@ export default defineConfig({
       name: "sherpa-mime",
       configureServer(server) {
         server.middlewares.use((req, res, next) => {
-          // dev 下页面挂在 base 子路径上，请求是 /ai-novel-reader-v2/sherpa-tts/...
+          // dev 下页面挂在 base 子路径上，请求是 /ai-novel-reader-v3/sherpa-tts/...
           // 旧实现只匹配 "/sherpa-tts/" → 浏览器推理的 wasm 拿不到
           // application/wasm 与 CORP 头（dev 里加载失败，build 后才正常，极易误判）
           const raw = req.url?.split("?")[0] ?? "";

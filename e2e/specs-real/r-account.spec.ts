@@ -160,12 +160,12 @@ test.describe.serial("真后端：起得来、进得去、数据真是它的", (
       const r = await navigator.serviceWorker.getRegistration();
       return r?.active?.scriptURL ?? r?.installing?.scriptURL ?? r?.waiting?.scriptURL ?? "";
     });
-    expect(sw, "SW 没注册：这一档的离线与隔离前提全部落空").toContain("/ai-novel-reader-v2/");
+    expect(sw, "SW 没注册：这一档的离线与隔离前提全部落空").toContain("/ai-novel-reader-v3/");
     expect(sw).toMatch(/sw\.js$/);
   });
 
   test("R-A3 隔离头是 sw.js 注入的，不是后端白送的（服务器自己不发 COOP/COEP）", async ({ page, baseURL }) => {
-    const raw = await page.request.get(`${ORIGIN}/ai-novel-reader-v2/`);
+    const raw = await page.request.get(`${ORIGIN}/ai-novel-reader-v3/`);
     // 缺项时 Playwright 给的是 undefined（不是 null），判"没发这个头"只能判假值
     expect(raw.headers()["cross-origin-opener-policy"], "后端自己发了 COOP：这条判据就被台架白送了").toBeFalsy();
     expect(raw.headers()["cross-origin-embedder-policy"], "同上（COEP）").toBeFalsy();

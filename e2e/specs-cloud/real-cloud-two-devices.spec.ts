@@ -55,7 +55,7 @@ function loadCfg(): Cfg | null {
 
 const CFG = loadCfg();
 const PORT = Number(process.env.E2E_CLOUD_PORT ?? 5277);
-const BASE = `http://127.0.0.1:${PORT}/ai-novel-reader-v2/`;
+const BASE = `http://127.0.0.1:${PORT}/ai-novel-reader-v3/`;
 
 const json = async (r: Response) => {
   const text = await r.text();
