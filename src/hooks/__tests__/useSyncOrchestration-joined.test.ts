@@ -42,6 +42,7 @@ import { useNovelStore } from "@/stores/novel-store";
 import { markRetired, isRetired } from "@/sync/retired-books";
 import { markSeen } from "@/sync/seen-on-server";
 import { loadMissingOnServer } from "@/sync/server-missing";
+import { syncClient } from "@/sync/sync-client";
 
 const USER = "orch-joined-user";
 const CHAPTER = (id: string, index: number, extra: Record<string, unknown> = {}) => ({
@@ -577,5 +578,69 @@ describe("这台退过它 ⇒ 也不许替它恢复 join（R4-5 的另一半）"
     await run();
 
     expect(joinPosts(), "没退过的那本不许不恢复（那会把 join 这条自愈腿打死）").toEqual(["/api/novels/srv-41/join"]);
+  });
+});
+
+/**
+ * H7 的**第四格**：问与推的**先后**（2026-12-01 真浏览器实测补的判据）。
+ *
+ * 上面那一组 H7 都是**直接**调 `syncJoinedNovels({ bootTrip: true })`——所以"取消不补"一直绿着，
+ * 而真浏览器上仍然是「问完书又回去了」。根因不在那一组里：真机上"问"是通过
+ * `startSync → syncOnce({force}) → 趟内 apply → applySyncData → syncJoinedNovels()` 到的，
+ * 而旧代码在 apply 里恒**不带** `bootTrip`（不问、直接补传），整趟结束之后才由 `.then` 去问
+ * ⇒ 读数 `POST@513ms → 问@515ms → join@520ms`，用户点【取消】时那一发早已上路。
+ *
+ * 这两条判据钉的正是"链子有没有接上"：
+ *  ⑥ `startSync` 必须把 `bootTrip: true` 交给 `syncOnce`（不然 apply 里那一发又是不问的）；
+ *  ⑦ 趟内 apply 收到 `bootTrip: true` ⇒ **先问、取消后一发不推**；收到空 meta（定时器那一趟）
+ *     ⇒ 照旧不问、直接补传（那条口径不许被这次收窄掉）。
+ */
+describe("H7｜开机趟的『问』必须发生在补传之前", () => {
+  const HASH = "b".repeat(64);
+  const localOnly = async (id: string, title: string) => {
+    const db = getUserDB();
+    await db.novels.put({ id, title, fileName: "x.txt", fileFormat: "txt", totalChars: 60, chapterCount: 1, createdAt: 1, contentHash: HASH } as never);
+    await db.chapters.bulkPut([CHAPTER(`${id}-ch0`, 0, { novelId: id })] as never);
+  };
+  const posts = () => apiFetch.mock.calls.filter(([u, i]) => u === "/api/novels" && (i as { method?: string })?.method === "POST");
+
+  it("⑥ startSync 把 bootTrip 交给 syncOnce（否则趟内 apply 又是不问的那一发）", async () => {
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    const once = vi.spyOn(syncClient, "syncOnce").mockResolvedValue(true);
+
+    result.current.startSync();
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+
+    // ⚠ 只钉这一条：`startSync` 是 `setTimeout(…, 0)` 里发的，所以等一拍再看。
+    // 趟后那发 `syncJoinedNovels({bootTrip:true})` 是**闭包捕获**的，spy 对象上的那只同名方法
+    // 拦不到它（第一版就这么假红过一次）——它的行为由上面 ⑦ 与 H7 ①②③ 那组管。
+    expect(once, "开机那一趟必须带 bootTrip，否则问永远排在推之后").toHaveBeenCalledWith(expect.objectContaining({ force: true, bootTrip: true }));
+    once.mockRestore();
+  });
+
+  it("⑦ 趟内 apply 带 bootTrip ⇒ 先问、取消后一发不推；空 meta（定时器那一趟）⇒ 不问、照旧补传", async () => {
+    await localOnly("srv-h7-1", "被管理页删过的那本");
+    markSeen(["srv-h7-1"]);
+    const order: string[] = [];
+    const confirmSpy = vi.fn<(msg?: string) => boolean>(() => { order.push("ask"); return false; });
+    vi.stubGlobal("confirm", confirmSpy);
+
+    const { result } = renderHook(() => useSyncOrchestration({ onSyncReady: vi.fn(), setLocalUsers: vi.fn() }));
+    // 抓到 prepareSync 注册进 syncClient 的那只 applyData —— 真机上趟内的 apply 走的就是它
+    const startSpy = vi.spyOn(syncClient, "start");
+    result.current.prepareSync();
+    const applyData = startSpy.mock.calls[0]?.[0]?.applyData as (d: unknown, meta?: { bootTrip?: boolean }) => Promise<void>;
+    expect(applyData, "prepareSync 必须把 applyData 交给 sync-client").toBeTypeOf("function");
+
+    serve([]);
+    await act(async () => { await applyData({}, { bootTrip: true }); });
+    expect(order, "开机趟：问要在推之前，且取消之后不许再推").toEqual(["ask"]);
+    expect(posts(), "点了【取消】还补传＝把用户的决定当耳旁风").toHaveLength(0);
+    expect(isRetired("srv-h7-1")).toBe(true);
+
+    // 反向臂：定时器那一趟（空 meta）不许问，也不许被这次收窄掉补传
+    await act(async () => { await applyData({}); });
+    expect(confirmSpy, "定时器那一趟不该拿同一句话烦人").toHaveBeenCalledTimes(1);
+    startSpy.mockRestore();
   });
 });

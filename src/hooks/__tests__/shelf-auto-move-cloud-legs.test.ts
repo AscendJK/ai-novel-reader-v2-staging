@@ -329,12 +329,17 @@ describe("判据 T3C｜甲：开机那一趟只要云端登录着就拉一次（
     expect(apiFetch, "也不该拿 `username=undefined` 去列后端那份名单").not.toHaveBeenCalled();
   });
 
-  it("挂点名单逐字点名：带甲标记的只有开机／登录那六处，`applySyncData` 那一处必须不带", () => {    const src = readFileSync(path.resolve(__dirname, "../useSyncOrchestration.ts"), "utf8");
+  it("挂点名单逐字点名：带甲标记的只有开机／登录那六处，`applySyncData` 那一处必须**透传**", () => {    const src = readFileSync(path.resolve(__dirname, "../useSyncOrchestration.ts"), "utf8");
     const 带标记 = src.match(/syncJoinedNovels\(\{ bootTrip: true \}\)/g) ?? [];
+    // 2026-12-01 H7 修之后，`applySyncData` 那一处不再恒无参，而是把"这一趟是不是开机趟"透传下去
+    // （真浏览器实测：恒无参 ⇒ 趟内先补传、整趟结束才问，用户点【取消】时那一发早已上路）。
+    // 语义没变、**判据必须跟着形状走**：这里改成钉"恰好一处透传 + 一处都不许退化成无参"。
+    const 透传 = src.match(/syncJoinedNovels\(\{ bootTrip: meta\?\.bootTrip === true \}\)/g) ?? [];
     const 不带 = src.match(/syncJoinedNovels\(\)/g) ?? [];
 
     expect(带标记.length, "开机／登录那一趟＝`startSync` 两处（成功／失败都收尾）＋登录里那四条分支，共六处；少一处＝那条链没接上甲").toBe(6);
-    expect(不带.length, "只剩 `applySyncData` 那一处不带：定时器／推送那一趟拉五发不是甲批的预算（这一处要是也带上，每趟同步都多五发公网）").toBe(1);
+    expect(透传.length, "`applySyncData` 那一处必须透传：写成恒 true ⇒ 定时器每一趟都多五发公网（甲批不是那个预算）；写成无参 ⇒ H7 的『问』又排到『推』后面").toBe(1);
+    expect(不带.length, "不许再出现无参调用：无参＝那一趟永远不问自己是不是开机趟").toBe(0);
   });
 
   it("顺序是硬的：先拉完五格再补推账（反序会把本机旧值推到云上、再盖掉云上新值）", async () => {

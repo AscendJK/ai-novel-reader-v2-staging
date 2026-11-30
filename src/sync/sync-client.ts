@@ -28,7 +28,18 @@ const PUSH_TIMEOUT_MS = 60_000;
  */
 const APPLY_HOLD_ROUNDS = 3;
 
-type ChangeCallback = (data: SyncData) => Promise<void>;
+/**
+ * 应用服务端下发的那一批数据。
+ *
+ * 第二个参数是**这一趟的来头**（2026-12-01 H7 修）：`bootTrip` 以前只活在
+ * `useSyncOrchestration.startSync` 里"趟后"那次显式调用上，于是同一趟的 apply 末尾
+ * 先跑了一遍**不带** `bootTrip` 的补传（看见"本机有、服务器没有"就直接传），
+ * 整趟结束之后才去问用户 ⇒ **"推"永远早于"问"**：用户点【取消】时那一发早已上路
+ * （真浏览器实测 `POST@513ms → 问@515ms → join@520ms`）。
+ * 现在把"这一趟是不是开机趟"如实传进 apply，让问发生在补传之前。
+ */
+export type ApplyMeta = { bootTrip?: boolean };
+type ChangeCallback = (data: SyncData, meta?: ApplyMeta) => Promise<void>;
 
 export class SyncClient {
   private username: string | null = null;
@@ -308,7 +319,7 @@ export class SyncClient {
 
   // ── Full sync round ──
 
-  async syncOnce(opts?: { force?: boolean; silent?: boolean }): Promise<boolean> {
+  async syncOnce(opts?: { force?: boolean; silent?: boolean; bootTrip?: boolean }): Promise<boolean> {
     if (!this.username || !this.clientId || !this.gatherChanges || !this.applyData) {
       console.warn("[sync] syncOnce skipped — not ready");
       return false;
@@ -325,6 +336,8 @@ export class SyncClient {
     }
     this.refreshTokenFromStore();
     this.syncing = true;
+    // 这一趟的来头，整趟不变：只有 `startSync` 的首轮会传 true（H7：问要在补传之前发生）
+    const applyMeta: ApplyMeta = { bootTrip: opts?.bootTrip === true };
     const syncTimeoutMs = 60_000; // 60s overall timeout
     const syncDeadline = Date.now() + syncTimeoutMs;
     const checkTimeout = () => {
@@ -398,7 +411,7 @@ export class SyncClient {
               const pullN = r.data?.notes?.length || 0;
               console.log(`[sync] retry ok, pulled: s=${pullS} n=${pullN}`);
               if (r.data) {
-                await this.applyData(r.data);
+                await this.applyData(r.data, applyMeta);
                 checkTimeout();
                 this.settleAfterPush(changes, batchMaxUpdatedAt, batchHasMore, gatherStartedAt, r.orphanedNovelIds, clockWentBack);
               }
@@ -442,7 +455,7 @@ export class SyncClient {
         }
         if (r.data) {
           try {
-            await this.applyData(r.data);
+            await this.applyData(r.data, applyMeta);
             this.applyFailStreak = 0;
           } catch (e) {
             // #363 审查 R2-2：服务端下发的行没落住（`applyServerData` 现在会把哪几张表失败抛出来）

@@ -497,7 +497,7 @@ export function useSyncOrchestration({ onSyncReady, setLocalUsers }: SyncOrchest
       }
     } catch (e) { console.error("syncJoinedNovels:", e); }
   }, [addNovel]);
-const applySyncData = useCallback(async (data: SyncData) => {
+const applySyncData = useCallback(async (data: SyncData, meta?: { bootTrip?: boolean }) => {
     await applyServerData(data);
     if (data.progress?.readingPositions) {
       useNovelStore.setState((s) => {
@@ -521,7 +521,11 @@ const applySyncData = useCallback(async (data: SyncData) => {
         setSummaries(dedupSummaries(s));
       }
     }
-    syncJoinedNovels();
+    // H7（2026-12-01 真浏览器实测修）：这一趟要是**开机那趟**，问就必须发生在补传之前。
+    // 以前这里恒不带 `bootTrip`，于是同一趟的推完、整趟结束之后才由 `startSync` 的 `.then`
+    // 去问 —— 用户点【取消】时那一发 `POST /api/novels` 已经上路（`POST@513ms → 问@515ms → join@520ms`）。
+    // 传下去之后：`syncJoinedNovels` 会在它自己的补传循环之前先把那个确认框弹出来。
+    syncJoinedNovels({ bootTrip: meta?.bootTrip === true });
   }, [setSummaries, syncJoinedNovels]); // syncJoinedNovels is defined below, stable via useCallback
 
 
@@ -668,7 +672,10 @@ const applySyncData = useCallback(async (data: SyncData) => {
     prepareSync();
     syncClient.setTimerSyncGate(false);
     setTimeout(() => {
-      syncClient.syncOnce({ force: true }).then(() => syncJoinedNovels({ bootTrip: true })).catch(() => {
+      // `bootTrip: true` 让"开机趟"这个身份一直传到 apply 里，问与补传的先后才对（H7）。
+      // 下面 `.then` 那一发**保留**：它是"这一趟没跑成"（`syncOnce` 早退，例如身份还没就绪）
+      // 时的兜底；趟里已经问过时，`askedMissing.current` 会挡住第二次提问。
+      syncClient.syncOnce({ force: true, bootTrip: true }).then(() => syncJoinedNovels({ bootTrip: true })).catch(() => {
         syncJoinedNovels({ bootTrip: true });
       });
       cleanupDeletedRecords().catch(() => {});
