@@ -55,7 +55,7 @@ async function getEncoder(engine: string, serverUrl: string): Promise<FeatureExt
     if (cachedNow) return cachedNow;
 
     const modelPath = toModelPath(engine);
-    const transformers = await import("@xenova/transformers");
+    const transformers = await import("@huggingface/transformers");
     const { env, pipeline } = transformers;
 
     env.allowRemoteModels = true;
@@ -69,7 +69,8 @@ async function getEncoder(engine: string, serverUrl: string): Promise<FeatureExt
     env.remoteHost = `${serverUrl}/api/rag/model-proxy`;
 
     ragLog(`[encode] 加载模型: ${modelPath}${typeof self !== "undefined" && !("document" in self) ? " (worker)" : ""}`);
-    const extractor = await pipeline("feature-extraction", modelPath);
+    // 显式 q8（`model_quantized.onnx`）：v4 里 node/cpu 默认 fp32，浏览器 wasm 默认才是 q8。
+    const extractor = await pipeline("feature-extraction", modelPath, { dtype: "q8" });
     encoderCache.set(engine, extractor);
     touchEncoderCache(engine);
     ragLog(`[encode] 模型就绪: ${modelPath}`);

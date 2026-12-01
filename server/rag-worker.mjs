@@ -1,5 +1,5 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { pipeline, env } from "@xenova/transformers";
+import { pipeline, env } from "@huggingface/transformers";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveMirrorHost, runEmbeddingBatches } from "./lib/rag-worker-core.mjs";
@@ -25,7 +25,8 @@ console.log(`[rag-worker] 使用镜像源: ${env.remoteHost}`);
 async function run() {
   // Report model download phase
   parentPort.postMessage({ type: "downloading", model: modelKey });
-  const pipe = await pipeline("feature-extraction", modelKey);
+  // 显式 q8：v4 里 node 后端默认 fp32（388MB），我们要的是 98MB 的 model_quantized.onnx
+  const pipe = await pipeline("feature-extraction", modelKey, { dtype: "q8" });
   const { vectors, dim } = await runEmbeddingBatches({
     chunks,
     batchSize,

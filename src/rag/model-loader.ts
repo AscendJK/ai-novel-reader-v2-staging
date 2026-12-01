@@ -137,7 +137,7 @@ export async function downloadModel(modelKey: string): Promise<boolean> {
       console.log(`[model-loader] 下载模型 ${modelKey} (${attempt}/${maxRetries})`);
       store.setDownloadProgress(`下载中 (${attempt}/${maxRetries})...`);
 
-      const transformers = await import("@xenova/transformers");
+      const transformers = await import("@huggingface/transformers");
       const { AutoModel, AutoTokenizer, env } = transformers;
 
       env.allowRemoteModels = true;
@@ -182,6 +182,10 @@ export async function downloadModel(modelKey: string): Promise<boolean> {
       // Download model
       store.setDownloadProgress("下载模型...");
       await AutoModel.from_pretrained(modelKey, {
+        // ⚠ 必须显式钉 q8（＝`model_quantized.onnx`）：transformers.js v4 的默认档变了——
+        // v2 默认 quantized，v4 只有 wasm 后端默认 q8，**node/cpu 默认 fp32**，
+        // 不写这一行服务端会去下 388MB 的 fp32（原本 98MB），内存也翻几倍。
+        dtype: "q8",
         progress_callback: (data: { status?: string; file?: string; loaded?: number; total?: number }) => {
           if (data.status === "progress" && data.file) {
             const loaded = data.loaded || 0;
@@ -272,7 +276,7 @@ export function isModelDownloaded(modelKey: string): boolean {
  */
 export async function setupModelLoader(): Promise<void> {
   try {
-    const transformers = await import("@xenova/transformers");
+    const transformers = await import("@huggingface/transformers");
     const { env } = transformers;
     env.allowRemoteModels = true;
     env.useBrowserCache = typeof caches !== 'undefined' && typeof caches.open === 'function';

@@ -2,7 +2,9 @@
   "name": "ai-novel-reader",
   "private": true,
   "version": "3.0.0",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5174",
@@ -60,7 +62,6 @@
     "@radix-ui/react-slot": "^1.2.4",
     "@radix-ui/react-tabs": "^1.1.13",
     "@radix-ui/react-tooltip": "^1.2.8",
-    "@xenova/transformers": "^2.17.2",
     "better-sqlite3": "^12.10.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -72,18 +73,19 @@
     "express": "^5.2.1",
     "jszip": "^3.10.1",
     "lucide-react": "^1.16.0",
-    "onnxruntime-node": "1.14.0",
-    "onnxruntime-web": "1.14.0",
+    "onnxruntime-node": "^1.26.0",
+    "onnxruntime-web": "^1.26.0",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "tailwind-merge": "^3.6.0",
-    "zustand": "^5.0.13"
+    "zustand": "^5.0.13",
+    "@huggingface/transformers": "^4.2.0"
   },
   "overrides": {
     "semver": "^7.7.3",
-    "@xenova/transformers": {
+    "@huggingface/transformers": {
       "onnxruntime-web": "$onnxruntime-web",
       "onnxruntime-node": "$onnxruntime-node"
     }

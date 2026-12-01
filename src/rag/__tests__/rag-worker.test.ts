@@ -2,7 +2,7 @@
  * B3：`server/rag-worker.mjs` 那 39 行接线（地板第 2 档）
  *
  * E-3 把两处纯逻辑挪进 `server/lib/rag-worker-core.mjs` 单独锁了，剩下的这一层当时是
- * 故意留白的——它"能被跑起来的部分要下载模型"。这里不下载模型：把 `@xenova/transformers`
+ * 故意留白的——它"能被跑起来的部分要下载模型"。这里不下载模型：把 `@huggingface/transformers`
  * 和 `node:worker_threads` 两个**边界**桩住，判的是我们究竟把什么交给 transformers、
  * 父进程（`rag-builder.js:253-265`）究竟能收到什么。core 用真的，所以分批与进度那条链
  * 是跟着一起被穿一遍的，不是拿桩自补。
@@ -44,7 +44,7 @@ vi.mock("node:worker_threads", () => {
   return { ...api, default: api };
 });
 
-vi.mock("@xenova/transformers", () => {
+vi.mock("@huggingface/transformers", () => {
   const api = {
     env: h.env,
     pipeline: async (task: string, model: string) => {

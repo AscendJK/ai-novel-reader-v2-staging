@@ -5,7 +5,7 @@
  * **每一个用它的测试文件都把它整只桩掉**（`RAGSettings`、`BookSelect-shelf`、
  * `AppLayout-shell`、`storage-stats` 各一份 `vi.mock`，共 6 处），于是"改坏了会不会有
  * 东西红"这一问从来没被答过。这里用真的 `rag-store`（下载标记与进度都由它持有），
- * 只桩三样外部边界：`@xenova/transformers`、后端地址来源、跨标签页广播。
+ * 只桩三样外部边界：`@huggingface/transformers`、后端地址来源、跨标签页广播。
  *
  * 浏览器层已有的不重复钉：D9/D12/D13 判的是「清理」按钮到 `clearAllModelCache` 那条接线
  * 与清完重算；这里判的是接线背后那些一发按钮点不出来的决定。
@@ -25,7 +25,7 @@ const h = {
   model: vi.fn<(key: string, opts?: { progress_callback?: (d: unknown) => void }) => Promise<void>>(),
 };
 
-vi.mock("@xenova/transformers", () => ({
+vi.mock("@huggingface/transformers", () => ({
   AutoTokenizer: { from_pretrained: (k: string, o: { progress_callback?: (d: unknown) => void }) => h.tok(k, o) },
   AutoModel: { from_pretrained: (k: string, o: { progress_callback?: (d: unknown) => void }) => h.model(k, o) },
   env: h.env,

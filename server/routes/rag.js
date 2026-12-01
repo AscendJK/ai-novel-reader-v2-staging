@@ -49,7 +49,7 @@ async function getEncodePipeline(engine) {
   const loading = _pipeLoading.get(modelKey);
   if (loading) return loading;
   const p = (async () => {
-    const { pipeline, env } = await import("@xenova/transformers");
+    const { pipeline, env } = await import("@huggingface/transformers");
     env.allowRemoteModels = true;
     env.cacheDir = dataPath("models-cache");
     // 依次尝试镜像源：磁盘缓存（cacheDir）未命中时 → 配置/环境变量 → hf-mirror → HuggingFace
@@ -57,7 +57,7 @@ async function getEncodePipeline(engine) {
     for (const host of getMirrorHosts()) {
       env.remoteHost = host;
       try {
-        const pipe = await pipeline("feature-extraction", modelKey);
+        const pipe = await pipeline("feature-extraction", modelKey, { dtype: "q8" });
         _cachedPipes.set(modelKey, pipe);
         // LRU 淘汰：超过上限时移除最久未使用的
         while (_cachedPipes.size > MAX_CACHED_PIPES) {

@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Mock transformers.js
 const mockExtractor = vi.fn();
-vi.mock("@xenova/transformers", () => {
+vi.mock("@huggingface/transformers", () => {
   const MockEnv = {
     allowRemoteModels: true,
     useBrowserCache: false,
@@ -65,7 +65,7 @@ describe("encode-core 模块", () => {
     });
 
     it("重复调用使用缓存的 encoder", async () => {
-      const { pipeline } = await import("@xenova/transformers");
+      const { pipeline } = await import("@huggingface/transformers");
       await encodeQueryCore("文本1", "test-engine", "http://localhost:5173");
       await encodeQueryCore("文本2", "test-engine", "http://localhost:5173");
       // pipeline 只应被调用一次（第二次命中缓存）
@@ -73,7 +73,7 @@ describe("encode-core 模块", () => {
     });
 
     it("不同引擎使用不同的 encoder", async () => {
-      const { pipeline } = await import("@xenova/transformers");
+      const { pipeline } = await import("@huggingface/transformers");
       await encodeQueryCore("文本1", "engine-a", "http://localhost:5173");
       await encodeQueryCore("文本2", "engine-b", "http://localhost:5173");
       expect(pipeline).toHaveBeenCalledTimes(2);
@@ -94,7 +94,7 @@ describe("encode-core 模块", () => {
       // 加入第三个，淘汰 engine-a
       await encodeQueryCore("t3", "engine-c", "http://localhost:5173");
       // 再调用 engine-a 应重新创建
-      const { pipeline } = await import("@xenova/transformers");
+      const { pipeline } = await import("@huggingface/transformers");
       const callCountBefore = (pipeline as ReturnType<typeof vi.fn>).mock.calls.length;
       await encodeQueryCore("t4", "engine-a", "http://localhost:5173");
       expect((pipeline as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callCountBefore + 1);
