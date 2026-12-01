@@ -20,7 +20,7 @@ let mockUrl = "";
 // 判据钉的是 encode-client 对**合同**的行为，mock 脚本本身另有脚本级冒烟（见底部）。
 function startMock(): Promise<string> {
   const DIMS: Record<string, number> = {
-    "Xenova/bge-small-zh-v1.5": 512,
+    "Xenova/bge-base-zh-v1.5": 768,
     "Xenova/gte-small": 384,
     "Xenova/multilingual-e5-small": 384,
     "Xenova/all-MiniLM-L6-v2": 384,
@@ -66,10 +66,10 @@ afterAll(() => {
 });
 
 describe("encodeViaServer（好路径）", () => {
-  it("bge 512 维：形状对、同文同向", async () => {
-    const [v1] = await encodeViaServer(mockUrl, "bge", ["韩立筑基"], { fetchImpl: nodeFetch as unknown as typeof fetch });
-    expect(v1).toHaveLength(CLOUD_VECTOR_ENGINES.bge);
-    const [v2] = await encodeViaServer(mockUrl, "bge", ["韩立筑基"], { fetchImpl: nodeFetch as unknown as typeof fetch });
+  it("bge768 维：形状对、同文同向", async () => {
+    const [v1] = await encodeViaServer(mockUrl, "bge768", ["韩立筑基"], { fetchImpl: nodeFetch as unknown as typeof fetch });
+    expect(v1).toHaveLength(CLOUD_VECTOR_ENGINES.bge768);
+    const [v2] = await encodeViaServer(mockUrl, "bge768", ["韩立筑基"], { fetchImpl: nodeFetch as unknown as typeof fetch });
     expect(v1).toEqual(v2); // 同文同向（确定性）
   });
 
@@ -93,16 +93,16 @@ describe("encodeViaServer（好路径）", () => {
 
 describe("encodeViaServer（故障路径全 throw）", () => {
   it("服务器 500 → throw", async () => {
-    await expect(encodeViaServer(mockUrl, "bge", ["带[FAIL]的正文"], { fetchImpl: nodeFetch as unknown as typeof fetch })).rejects.toThrow(/500/);
+    await expect(encodeViaServer(mockUrl, "bge768", ["带[FAIL]的正文"], { fetchImpl: nodeFetch as unknown as typeof fetch })).rejects.toThrow(/500/);
   });
   it("坏形状（3 维）→ throw（客户端维度校验，不让坏向量进链路）", async () => {
-    await expect(encodeViaServer(mockUrl, "bge", ["带[BADSHAPE]的正文"], { fetchImpl: nodeFetch as unknown as typeof fetch })).rejects.toThrow(/形状不符/);
+    await expect(encodeViaServer(mockUrl, "bge768", ["带[BADSHAPE]的正文"], { fetchImpl: nodeFetch as unknown as typeof fetch })).rejects.toThrow(/形状不符/);
   });
   it("垃圾正文 → throw（非 JSON 不炸成 undefined）", async () => {
-    await expect(encodeViaServer(mockUrl, "bge", ["带[GARBAGE]的正文"], { fetchImpl: nodeFetch as unknown as typeof fetch })).rejects.toThrow(/JSON/);
+    await expect(encodeViaServer(mockUrl, "bge768", ["带[GARBAGE]的正文"], { fetchImpl: nodeFetch as unknown as typeof fetch })).rejects.toThrow(/JSON/);
   });
   it("不可达 → throw（offline 形状）", async () => {
-    await expect(encodeViaServer("http://127.0.0.1:1", "bge", ["随便"], { fetchImpl: nodeFetch as unknown as typeof fetch })).rejects.toThrow(/不可达/);
+    await expect(encodeViaServer("http://127.0.0.1:1", "bge768", ["随便"], { fetchImpl: nodeFetch as unknown as typeof fetch })).rejects.toThrow(/不可达/);
   });
 });
 
@@ -113,10 +113,10 @@ describe("查询向量那半的降级（provider throw ⇒ null）", () => {
   });
 
   it("provider 接到 mock 后正常回向量；故障正文回 null（静默，不发上云）", async () => {
-    setEmbedProvider(async (texts) => encodeViaServer(mockUrl, "bge", texts, { fetchImpl: nodeFetch as unknown as typeof fetch }));
-    setCloudQueryProvider(async (texts) => encodeViaServer(mockUrl, "bge", texts, { fetchImpl: nodeFetch as unknown as typeof fetch }));
+    setEmbedProvider(async (texts) => encodeViaServer(mockUrl, "bge768", texts, { fetchImpl: nodeFetch as unknown as typeof fetch }));
+    setCloudQueryProvider(async (texts) => encodeViaServer(mockUrl, "bge768", texts, { fetchImpl: nodeFetch as unknown as typeof fetch }));
     const v = await getQueryEmbeddingViaProvider("正常问题");
-    expect(v).toHaveLength(512);
+    expect(v).toHaveLength(768);   // bge-base-zh-v1.5（2026-12-01 起默认引擎）
     const bad = await getQueryEmbeddingViaProvider("带[FAIL]的问题");
     expect(bad).toBeNull();
   });

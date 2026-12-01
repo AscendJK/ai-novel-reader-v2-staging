@@ -52,7 +52,7 @@ try {
 const queue = [];
 let running = false;
 
-import { resolveModelKey } from "./lib/engine-config.js";
+import { resolveModelKey, DEFAULT_ENGINE } from "./lib/engine-config.js";
 
 // ── Public API ──
 
@@ -87,7 +87,7 @@ export function chapterFingerprint(novelId) {
 }
 
 /** Add a novel to the build queue */
-export function buildIndex(novelId, engine = "Xenova/bge-small-zh-v1.5") {
+export function buildIndex(novelId, engine = DEFAULT_ENGINE) {
   const key = progressKey(novelId, engine);
 
   // Check DB status
@@ -188,7 +188,7 @@ export function getAllStatuses(novelIds) {
 }
 
 /** Get build statuses for multiple novels */
-export function getStatuses(novelIds, engine = "Xenova/bge-small-zh-v1.5") {
+export function getStatuses(novelIds, engine = DEFAULT_ENGINE) {
   const result = {};
   for (const nid of novelIds) {
     const key = progressKey(nid, engine);
@@ -205,7 +205,7 @@ export function getStatuses(novelIds, engine = "Xenova/bge-small-zh-v1.5") {
 }
 
 /** Get single build progress */
-export function getProgress(novelId, engine = "Xenova/bge-small-zh-v1.5") {
+export function getProgress(novelId, engine = DEFAULT_ENGINE) {
   const key = progressKey(novelId, engine);
   const mem = buildProgress.get(key);
   if (mem) {
@@ -234,7 +234,7 @@ function mapIndexStatus(row, fingerprint) {
   return { ...base, status: "stale", error: "正文已改写，旧索引与现文不再对应，请重新构建" };
 }
 
-export function getIndexData(novelId, engine = "Xenova/bge-small-zh-v1.5") {
+export function getIndexData(novelId, engine = DEFAULT_ENGINE) {
   const row = db.db.prepare(
     "SELECT chunks_json, vectors_blob, dim, chunk_count, source_fingerprint FROM rag_indices WHERE novel_id = ? AND engine = ? AND status = 'ready'"
   ).get(novelId, engine) || null;

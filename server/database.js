@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import path from "node:path";
 import fs from "node:fs";
 import { dataPath, resolveDataDir } from "./lib/data-paths.mjs";
+import { VALID_ENGINES } from "./lib/engine-config.js";
 
 // 支持通过环境变量覆盖 DB 路径（测试时可用 ":memory:" 避免污染生产库）
 const DB_PATH = process.env.NOVEL_READER_DB_PATH || dataPath("novels.db");
@@ -111,7 +112,9 @@ const SCHEMA_SQL = `
 
   CREATE TABLE IF NOT EXISTS rag_indices (
     novel_id TEXT NOT NULL,
-    engine TEXT NOT NULL DEFAULT 'Xenova/bge-small-zh-v1.5',
+    -- 默认值只对"新建库且插入时不带 engine"的行生效；真正的白名单在 lib/engine-config.js。
+    -- 2026-12-01 默认引擎升级到 base（768 维），这里跟着改，免得新建库里躺一个已退役的默认值。
+    engine TEXT NOT NULL DEFAULT 'Xenova/bge-base-zh-v1.5',
     status TEXT NOT NULL DEFAULT 'none',
     chunks_json TEXT NOT NULL DEFAULT '[]',
     vectors_blob BLOB,
@@ -243,6 +246,26 @@ migrateUserScopedKeys();
     } catch (e) {
       console.error("[db] rag_indices 指纹列迁移失败:", e.message);
     }
+  }
+}
+
+// ── 迁移：清掉**不在白名单里**的引擎索引（2026-12-01 默认引擎 512→768 维）────────
+// 默认嵌入引擎从 `Xenova/bge-small-zh-v1.5` 换成 `Xenova/bge-base-zh-v1.5`，维度不同 ⇒
+// 老引擎那批索引**永远用不上了**（拿它检索会和新查询向量维度对不上），但它们在盘上照旧占着
+// BLOB（一本 3000 章的书几十 MB）。这里启动时一次性删掉；那些书下次要用时按新引擎重建。
+// 只删"引擎 id 不在白名单"的行——同引擎的正常索引一行不动。
+{
+  try {
+    const engines = db.prepare("SELECT DISTINCT engine FROM rag_indices").all().map((r) => r.engine);
+    const stale = engines.filter((e) => !VALID_ENGINES.has(e));
+    if (stale.length) {
+      const del = db.prepare("DELETE FROM rag_indices WHERE engine = ?");
+      let removed = 0;
+      db.transaction(() => { for (const e of stale) removed += del.run(e).changes; })();
+      console.log(`[db] 清理 ${removed} 行失效引擎的 RAG 索引（${stale.join(", ")}）——这些书下次用到时会重建`);
+    }
+  } catch (e) {
+    console.error("[db] 清理失效引擎索引失败:", e.message);
   }
 }
 

@@ -40,9 +40,9 @@ const USER = `r组真读者-${RUN}`;
 const OTHER = `r组隔壁-${RUN}`;
 const BOOK = `RAG真书-${RUN}`;
 const LONG = `RAG长书-${RUN}`;
-const ENGINE = "Xenova/bge-small-zh-v1.5";
-/** bge-small-zh-v1.5 的向量维度；服务端与浏览器任一侧换了模型，这个数或检索结果就会不对 */
-const DIM = 512;
+const ENGINE = "Xenova/bge-base-zh-v1.5";
+/** bge-base-zh-v1.5 的向量维度（2026-12-01 从 small/512 升上来）；任一侧换了模型，这个数或检索结果就会不对 */
+const DIM = 768;
 /** 全书只有第二章出现过这个数字，检索结果里有它就等于"回到了那一章" */
 const UNIQUE_FACT = "三百七十二";
 /** 与目标句**没有任何共同词**的问法（台阶≠石阶、维护≠扫），把 TF-IDF 回退排除在外 */
@@ -159,7 +159,7 @@ test.describe.serial("真后端：模型真下载、索引真建、问一句真�
     // 实测这一趟是谁拉的：点「构建」之前客户端先过 `ensureModelReady`，它打
     // `/api/rag/model-proxy/…/model_quantized.onnx`，由**服务端进程**去
     // `https://hf-mirror.com/` 取回并写进 `models-cache`（22.9 MB），再转给浏览器；
-    // 之后 worker 建库时直接命中同一只缓存（`[rag] done: … 3 chunks 512d 4044ms`）。
+    // 之后 worker 建库时直接命中同一只缓存（`[rag] done: … 3 chunks 768d 4044ms`）。
     // 所以这条判据钉的是"权重由服务端落到服务端目录里"，不钉发起方——两个发起方共用一只缓存。
     const before = biggestOnnx();
     rmSync(MODEL_DIR, { recursive: true, force: true });
@@ -172,7 +172,7 @@ test.describe.serial("真后端：模型真下载、索引真建、问一句真�
     await page.getByRole("button", { name: "构建", exact: true }).click();
     // 只钉**持久态**：那颗弹窗标题（「正在构建检索索引」/「索引构建完成」）在这一层是
     // 抢得到的瞬时物——三章书在服务端 375ms 就建完了（实测日志
-    // `[rag] done: … 3 chunks 512d 375ms`），弹窗开合都在一次轮询（3 秒）的间隙里。
+    // `[rag] done: … 3 chunks 768d 375ms`），弹窗开合都在一次轮询（3 秒）的间隙里。
     // 中间态由主套 F1 用假时钟钉（`f-rag-tts.spec.ts:133`），这一条改钉卡片徽章：
     // 它由服务端状态驱动，且建完就一直留着。
     //
@@ -185,7 +185,7 @@ test.describe.serial("真后端：模型真下载、索引真建、问一句真�
 
     const after = biggestOnnx();
     expect(after.bytes, `首建之后服务端缓存里没有 .onnx（跑之前有 ${before.bytes} 字节）`).toBeGreaterThan(20 * 1048576);
-    expect(after.file, "落盘的权重不是用户选的那只引擎").toContain("bge-small-zh-v1.5");
+    expect(after.file, "落盘的权重不是用户选的那只引擎").toContain("bge-base-zh-v1.5");
 
     const row = await bookRow(page, BOOK);
     const p = await progress(page, row.id);

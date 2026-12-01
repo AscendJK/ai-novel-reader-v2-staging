@@ -22,7 +22,7 @@ const PORT = Number(process.env.E2E_ADMIN_PORT ?? 5276);
 
 const seed = () => [
   // nv-01 带指纹、nv-02／nv-03 不带：块 4 那一行只读盘点要有个"有带、有不带"的对照（全带或全不带都判不出分不分）
-  { id: "nv-01", title: "《萧十一郎》", author: "古龙", fileFormat: "txt", chapterCount: 1, totalChars: 703145, joinCount: 2, contentHash: HASH_A, createdAt: Date.parse("2026-03-01"), ragIndices: [{ engine: "Xenova/bge-small-zh-v1.5", status: "ready", chunkCount: 1200, dim: 512, buildTime: 41000 }] },
+  { id: "nv-01", title: "《萧十一郎》", author: "古龙", fileFormat: "txt", chapterCount: 1, totalChars: 703145, joinCount: 2, contentHash: HASH_A, createdAt: Date.parse("2026-03-01"), ragIndices: [{ engine: "Xenova/bge-base-zh-v1.5", status: "ready", chunkCount: 1200, dim: 512, buildTime: 41000 }] },
   { id: "nv-02", title: "测试书乙", author: null, fileFormat: "epub", chapterCount: 12, totalChars: 2097152, joinCount: 0, createdAt: Date.parse("2026-04-02"), ragIndices: [{ engine: "tfidf", status: "building", chunkCount: 0 }] },
   // nv-03 的两格故意不是数字：上传端点不校验形状，管理页必须把它们当字面量显示，不许执行。
   // 判据 AD10 靠这两格；改回数字就等于把那条判据的现场撤了。
@@ -107,7 +107,7 @@ const json = (res, code, obj) => {
 };
 
 const server = http.createServer(async (req, res) => {
-  // 注意：这里**不**先 decodeURIComponent——引擎名是 `Xenova%2Fbge-small-zh-v1.5` 这样的编码形状，
+  // 注意：这里**不**先 decodeURIComponent——引擎名是 `Xenova%2Fbge-base-zh-v1.5` 这样的编码形状，
   // 解码成真斜杠之后正则的 `[^/]+` 就吞不下它（上一版就是这么把删除请求漏给兜底分支的，症状是"点了没记账"）。
   const raw = (req.url || "").split("?")[0];
   const query = (req.url || "").split("?")[1] || "";

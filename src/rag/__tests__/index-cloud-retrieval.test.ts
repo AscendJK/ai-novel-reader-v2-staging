@@ -40,8 +40,8 @@ vi.mock("@/db/repositories", () => ({ loadChapters: vi.fn() }));
 
 import { retrieveRelevantWithDetails } from "../index";
 
-const ENGINE = "Xenova/bge-small-zh-v1.5";
-const DIM = 512;
+const ENGINE = "Xenova/bge-base-zh-v1.5";
+const DIM = 768;
 const CFG = { enabled: true, baseUrl: "https://cloud.example.test", publishableKey: "pk" };
 const SESSION = { accessToken: "token", refreshToken: "r", userSub: "user-1", expiresAt: Date.now() + 3600_000 };
 const HASH = "a".repeat(64);
@@ -165,7 +165,7 @@ describe("searchViaCloud 成功那一格（换算与参数）", () => {
     expect(session).toBe(SESSION);
     expect(qVec).toHaveLength(DIM);
     expect(hash).toBe(HASH);
-    expect(engine).toBe("bge");
+    expect(engine).toBe("bge768");
     expect(topK).toBe(4);
     expect(deps.signal).toBe(ac.signal);
   });

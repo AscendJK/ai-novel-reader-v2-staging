@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const m = vi.hoisted(() => ({
   serverUrl: "https://backend.test" as string,
-  engine: "Xenova/bge-small-zh-v1.5" as string,
+  engine: "Xenova/bge-base-zh-v1.5" as string,
 }));
 
 vi.mock("@/lib/api-client", () => ({ getEffectiveServerUrl: () => m.serverUrl }));
@@ -24,7 +24,7 @@ import { hasEmbedProvider, noEmbedProvider } from "@/cloud/rag-vectors";
 
 beforeEach(() => {
   m.serverUrl = "https://backend.test";
-  m.engine = "Xenova/bge-small-zh-v1.5";
+  m.engine = "Xenova/bge-base-zh-v1.5";
   localStorage.clear();
   // 从「未安装」的等价状态起手（noEmbedProvider 与「没有 provider」在查询链上同一结果）
   setCloudQueryProvider(noEmbedProvider);
@@ -42,7 +42,7 @@ describe("installServerEmbedProvider", () => {
   });
 
   it("配了服务器 ⇒ 两端都装；查询走 /api/rag/encode 并取回向量", async () => {
-    const vector = new Array(512).fill(0.25);
+    const vector = new Array(768).fill(0.25);
     const fetchMock = vi.fn(async () => ({
       ok: true, status: 200,
       text: async () => JSON.stringify({ vectors: [vector] }),
@@ -57,7 +57,7 @@ describe("installServerEmbedProvider", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://backend.test/api/rag/encode");
     expect(JSON.parse(String(init.body))).toEqual({
-      engine: "Xenova/bge-small-zh-v1.5",
+      engine: "Xenova/bge-base-zh-v1.5",
       texts: ["主角是谁"],
     });
   });

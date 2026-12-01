@@ -10,8 +10,8 @@ describe("isEmbeddingEngine", () => {
     expect(isEmbeddingEngine("tfidf")).toBe(false);
   });
 
-  it("应该返回 true（bge-small-zh 是嵌入引擎）", () => {
-    expect(isEmbeddingEngine("Xenova/bge-small-zh-v1.5")).toBe(true);
+  it("应该返回 true（bge-base-zh 是嵌入引擎）", () => {
+    expect(isEmbeddingEngine("Xenova/bge-base-zh-v1.5")).toBe(true);
   });
 
   it("应该返回 true（gte-small 是嵌入引擎）", () => {
@@ -29,7 +29,7 @@ describe("resolveModelKey", () => {
   });
 
   it("应该返回已知引擎的 modelKey", () => {
-    expect(resolveModelKey("Xenova/bge-small-zh-v1.5")).toBe("Xenova/bge-small-zh-v1.5");
+    expect(resolveModelKey("Xenova/bge-base-zh-v1.5")).toBe("Xenova/bge-base-zh-v1.5");
   });
 
   it("应该返回未知引擎的原始 id", () => {
@@ -55,9 +55,9 @@ describe("getEngineInfo", () => {
   });
 
   it("应该返回 BGE 的信息", () => {
-    const info = getEngineInfo("Xenova/bge-small-zh-v1.5");
+    const info = getEngineInfo("Xenova/bge-base-zh-v1.5");
     expect(info).toBeDefined();
-    expect(info?.id).toBe("Xenova/bge-small-zh-v1.5");
+    expect(info?.id).toBe("Xenova/bge-base-zh-v1.5");
     expect(info?.name).toContain("BGE");
   });
 });
@@ -76,7 +76,7 @@ describe("getEngineDisplayName", () => {
   });
 
   it("应该返回 BGE 的显示名称", () => {
-    expect(getEngineDisplayName("Xenova/bge-small-zh-v1.5")).toContain("BGE");
+    expect(getEngineDisplayName("Xenova/bge-base-zh-v1.5")).toContain("BGE");
   });
 });
 
@@ -85,8 +85,8 @@ describe("ENGINES 常量", () => {
     expect(ENGINES.tfidf).toBeDefined();
   });
 
-  it("应该包含 bge 引擎", () => {
-    expect(ENGINES["Xenova/bge-small-zh-v1.5"]).toBeDefined();
+  it("应该包含 bge-base 引擎", () => {
+    expect(ENGINES["Xenova/bge-base-zh-v1.5"]).toBeDefined();
   });
 
   it("应该包含 gte 引擎", () => {

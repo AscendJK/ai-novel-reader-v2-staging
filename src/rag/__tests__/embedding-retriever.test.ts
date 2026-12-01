@@ -29,7 +29,7 @@ import type { EmbeddingProgress } from "../embedding-retriever";
 import type { Chunk } from "../retriever";
 
 const MB = 1024 * 1024;
-const ENGINE = "Xenova/bge-small-zh-v1.5";
+const ENGINE = "Xenova/bge-base-zh-v1.5";
 
 const s = vi.hoisted(() => ({
   dbGet: vi.fn(),

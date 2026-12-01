@@ -25,7 +25,7 @@ const s = vi.hoisted(() => ({
 vi.mock("../encode-core", () => ({ encodeQueryCore: (...a: unknown[]) => s.core(...a) }));
 vi.mock("@/lib/api-client", () => ({ getEffectiveServerUrl: () => s.serverUrl }));
 
-const DEFAULT_ENGINE = "Xenova/bge-small-zh-v1.5";
+const DEFAULT_ENGINE = "Xenova/bge-base-zh-v1.5";
 
 beforeEach(() => {
   s.core.mockReset();

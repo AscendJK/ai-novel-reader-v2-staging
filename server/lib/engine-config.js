@@ -4,14 +4,17 @@
  */
 
 export const ENGINE_MODEL_MAP = {
-  "Xenova/bge-small-zh-v1.5": "Xenova/bge-small-zh-v1.5",
+  "Xenova/bge-base-zh-v1.5": "Xenova/bge-base-zh-v1.5",
   "Xenova/gte-small": "Xenova/gte-small",
   "Xenova/multilingual-e5-small": "Xenova/multilingual-e5-small",
   "Xenova/all-MiniLM-L6-v2": "Xenova/all-MiniLM-L6-v2",
   "Xenova/paraphrase-multilingual-MiniLM-L12-v2": "Xenova/paraphrase-multilingual-MiniLM-L12-v2",
 };
 
-export const DEFAULT_ENGINE = "Xenova/bge-small-zh-v1.5";
+// 2026-12-01：默认引擎从 bge-small-zh-v1.5（512 维）升到 bge-base-zh-v1.5（768 维）。
+// 维度变了 ⇒ 旧索引（本地 ragCache / 服务端 rag_indices / 云端 cloud_rag_vectors_bge）**一律作废**，
+// 每本书要在下次用到时重建；云端新表见 cloud-schema.sql 的 cloud_rag_vectors_bge768。
+export const DEFAULT_ENGINE = "Xenova/bge-base-zh-v1.5";
 
 /** Set of valid engine IDs for whitelist validation */
 export const VALID_ENGINES = new Set(Object.keys(ENGINE_MODEL_MAP));

@@ -28,21 +28,21 @@ export const ENGINES: Record<string, EngineInfo> = {
       "不能理解隐喻、成语和古文",
     ],
   },
-  "Xenova/bge-small-zh-v1.5": {
-    id: "Xenova/bge-small-zh-v1.5",
-    name: "BGE Small 中文专精（推荐）",
-    description: "北京智源出品，专为中文优化的嵌入模型，中文场景最佳",
-    size: "约 26 MB",
-    modelKey: "Xenova/bge-small-zh-v1.5",
+  "Xenova/bge-base-zh-v1.5": {
+    id: "Xenova/bge-base-zh-v1.5",
+    name: "BGE Base 中文专精（推荐）",
+    description: "北京智源出品，专为中文优化；比 small 档检索更准，代价是体积与建库时间",
+    size: "约 98 MB",
+    modelKey: "Xenova/bge-base-zh-v1.5",
     strengths: [
       "中文语义匹配最优，理解成语和古诗文",
       "对中文修辞手法和隐喻识别强",
-      "512维向量，检索精度高于384维模型",
-      "INT8量化仅26MB，体积小巧",
+      "768 维向量，检索精度高于 384/512 维模型",
+      "INT8量化约 98MB，仍是浏览器可承受的量级",
     ],
     weaknesses: [
       "不支持英文文本查询",
-      "加载时间4-6秒，略长于 TF-IDF",
+      "比 small 档慢：首次建库时间约 3–4 倍",
     ],
   },
   "Xenova/multilingual-e5-small": {

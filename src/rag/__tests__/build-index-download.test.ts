@@ -33,7 +33,7 @@ vi.mock("@/rag/rag-no-auto-download", () => ({ isNoAutoDownload: m.noAutoDownloa
 import { downloadAndCacheIndex, checkAndDownloadIfReady } from "../build-index";
 
 const NOVEL = "dl-novel";
-const ENGINE = "Xenova/bge-small-zh-v1.5";
+const ENGINE = "Xenova/bge-base-zh-v1.5";
 const CHUNKS = [
   { id: "c0", content: "第一段", chapterIndex: 0 },
   { id: "c1", content: "第二段", chapterIndex: 1 },

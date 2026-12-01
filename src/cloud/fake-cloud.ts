@@ -230,7 +230,9 @@ function pathnameOf(url: string): string {
 
 /** 乙方案：路径 `/rest/v1/cloud_rag_vectors_<短名>` → 引擎短名（枚举外回 null＝真函数路由不到任何表） */
 function engineOfPath(path: string): string | null {
-  const m = path.match(/cloud_rag_vectors_(bge|gte|e5|minilm|para)/);
+  // ⚠ 长名在前：`bge768` 必须先于 `bge` 匹配，否则 `/cloud_rag_vectors_bge768` 会被截成 "bge"
+  // （2026-12-01 换默认引擎时踩出来的：上传记 bge768、取回认 bge ⇒ 行数为 0）
+  const m = path.match(/cloud_rag_vectors_(bge768|bge|gte|e5|minilm|para)/);
   return m ? m[1] : null;
 }
 

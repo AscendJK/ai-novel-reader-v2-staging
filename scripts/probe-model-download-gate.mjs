@@ -39,10 +39,10 @@ function check(name, ok, detail = "") {
 }
 
 /** 小的是日常第一发，大的用来量"慢而不断"与"整只进内存"那一形 */
-const SMALL = "Xenova/bge-small-zh-v1.5/resolve/main/config.json";
-const BIG = "Xenova/bge-small-zh-v1.5/resolve/main/model.onnx";
+const SMALL = "Xenova/bge-base-zh-v1.5/resolve/main/config.json";
+const BIG = "Xenova/bge-base-zh-v1.5/resolve/main/model.onnx";
 /** 只有假镜像认得的一只（真那两家对它回 404），阶段 B 靠它把"落到 502"变成必然而非侥幸 */
-const DRIP = "Xenova/bge-small-zh-v1.5/resolve/main/probe-drip-only.bin";
+const DRIP = "Xenova/bge-base-zh-v1.5/resolve/main/probe-drip-only.bin";
 const SMALL_BYTES = Buffer.from(JSON.stringify({ probe: "模型闸探针的小文件", pad: "甲".repeat(2000) }), "utf8");
 const BIG_LEN = 32 * 1024 * 1024;
 const DRIP_PIECE = 64 * 1024;

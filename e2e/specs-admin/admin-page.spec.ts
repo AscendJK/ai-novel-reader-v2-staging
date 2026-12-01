@@ -99,7 +99,7 @@ test("AD5 「删索引」只给有 ready 索引的那一行；确认框要说清
   page.once("dialog", (d) => { seen = d.message(); void d.accept(); });
   await rows(page).first().getByRole("button", { name: "删索引" }).click();
   await expect.poll(() => seen).toMatch(/小说本身不会被删除/);
-  await expect.poll(async () => (await state()).deletes).toEqual(["rag:nv-01:Xenova/bge-small-zh-v1.5"]);
+  await expect.poll(async () => (await state()).deletes).toEqual(["rag:nv-01:Xenova/bge-base-zh-v1.5"]);
   await expect(rows(page)).toHaveCount(3);
 });
 

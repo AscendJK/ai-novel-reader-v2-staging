@@ -3,7 +3,7 @@
  *
  * **合同（`src/rag/encode-client.ts` 那只 HTTP 实现认的就是这个形状）**：
  *   POST /api/rag/encode   请求 `{ engine: <白名单完整 Xenova 引擎 id>, texts: string[] }`（与后端 /api/rag/encode 同形状）
- *                          回 `{ vectors: number[][] }`（维度按引擎：bge=512 其余=384）
+ *                          回 `{ vectors: number[][] }`（维度按引擎：bge-base=768 其余=384）
  *   错误：未知引擎 400；texts 非数组 400；故意故障路径 500。
  *
  * **这只 mock 编向量用确定性伪随机**（seed=文本哈希）——判据只要"形状对、同文同向"，
@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 
 const PORT = Number(process.env.E2E_ENCODE_PORT ?? 5280);
 const DIMS = {
-  "Xenova/bge-small-zh-v1.5": 512,
+  "Xenova/bge-base-zh-v1.5": 768,
   "Xenova/gte-small": 384,
   "Xenova/multilingual-e5-small": 384,
   "Xenova/all-MiniLM-L6-v2": 384,

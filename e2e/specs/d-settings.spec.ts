@@ -420,7 +420,7 @@ test("D12 分类明细里每一枚「清理」都要弹自己那一类的确认�
 
 test("D13 清理「嵌入模型」要真把缓存文件删掉，删完那一行的数要落回 0", async ({ page }) => {
   await seedTransformersCache(page, [
-    { url: "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/config.json", bytes: 4096 },
+    { url: "https://huggingface.co/Xenova/bge-base-zh-v1.5/resolve/main/config.json", bytes: 4096 },
     { url: "https://huggingface.co/Xenova/gte-small/resolve/main/tokenizer.json", bytes: 8192 },
     // 不属于任何已知模型的孤儿条目：逐 key 删的那种实现正是会漏掉它，而这一行的字节数算的是整只桶
     { url: "https://example.invalid/orphan/model/onnx", bytes: 2048 },
@@ -448,7 +448,7 @@ test("D13b 浏览器拒绝删除时：必须说「清理失败」，不许报「
   // 条目还在、占用没少，用户却以为已经释放。这条在真 Cache API 上把删除打坏，
   // 判"屏幕上那句话"与"条目真的还在"两头（只判一句话可以靠文案蒙混）。
   await seedTransformersCache(page, [
-    { url: "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/config.json", bytes: 4096 },
+    { url: "https://huggingface.co/Xenova/bge-base-zh-v1.5/resolve/main/config.json", bytes: 4096 },
   ]);
   expect(await transformersCacheCount(page), "前提：缓存里真有一个条目").toBe(1);
   await page.evaluate(() => {

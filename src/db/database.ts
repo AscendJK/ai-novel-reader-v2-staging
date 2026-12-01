@@ -1,4 +1,5 @@
 import Dexie, { type Table } from "dexie";
+import { ENGINES } from "@/rag/engines";
 
 // ── Record interfaces ──
 
@@ -168,6 +169,28 @@ class SharedDB extends Dexie {
     this.version(2).stores({
       settings: "key",
       ragCache: "id, novelId, engine, createdAt, lastAccessed, accessCount",
+    });
+    /**
+     * v3（2026-12-01）：清掉**不再属于白名单**的 RAG 索引缓存。
+     *
+     * 起因：默认嵌入引擎从 `Xenova/bge-small-zh-v1.5`（512 维）换成 `Xenova/bge-base-zh-v1.5`（768 维）。
+     * 引擎 id 变了 ⇒ 旧缓存行的 `id`（`${novelId}-${engine}`）再也不会被命中，但它们**仍占着
+     * IndexedDB 配额**（一本 3000 章的书能有几十 MB），靠 LRU 淘汰要等到配额吃紧才轮到。
+     * 这里在版本升级时一次性删掉，用户不必开设置页、也不必手动清缓存。
+     *
+     * 为什么放在 Dexie 升级而不是启动时扫一遍：升级**只跑一次、原子**，且不依赖任何界面路径。
+     * 判据：`src/db/__tests__/shared-db-v3-ragcache.test.ts`。
+     */
+    this.version(3).stores({
+      settings: "key",
+      ragCache: "id, novelId, engine, createdAt, lastAccessed, accessCount",
+    }).upgrade(async (tx) => {
+      const valid = new Set(Object.keys(ENGINES));
+      const table = tx.table("ragCache");
+      const stale = await table.filter((r: RAGCacheRecord) => !valid.has(r.engine)).toArray();
+      if (stale.length > 0) {
+        await table.bulkDelete(stale.map((r: RAGCacheRecord) => r.id));
+      }
     });
   }
 }

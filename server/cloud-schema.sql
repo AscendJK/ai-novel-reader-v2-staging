@@ -450,11 +450,15 @@ notify pgrst, 'reload schema';
 --    再批量 upsert 上来；这组表是"存与查"的那一半。
 --
 --    **每引擎一张表（2026-10-18 制作人拍「乙」，实锚：五只白名单引擎逐只真编码量出的维度）**：
---      bge-small-zh-v1.5 = 512，其余四只（gte/e5/MiniLM/para）= 384。
+--      bge-base-zh-v1.5（=bge768）= 768，其余四只（gte/e5/MiniLM/para）= 384。
+--      ⚠ 2026-12-01 默认引擎从 bge-small-zh-v1.5（512 维）升到 bge-base-zh-v1.5（768 维）：
+--        **新表 `cloud_rag_vectors_bge768`**，旧表 `cloud_rag_vectors_bge`（512）原样保留作回滚点，
+--        新代码不再读写它；等新引擎跑稳一两个版本再由维护者手工 drop。
+--        为什么不能就地改：pgvector 的列维度是建表时定死的，`create table if not exists` 不会改。
 --    为什么分表不分列：pgvector 一列只能一个维度定义，混列必然 padding 浪费；
 --    而且四只 384 引擎互相"维度相同"——不按引擎分开就是后端 R-29 撞过的
 --    "同维跨模型混算、相似度静默失真"那一格（云端对等堵法）。
---    表名＝`cloud_rag_vectors_<引擎短名>`（bge / gte / e5 / minilm / para）。
+--    表名＝`cloud_rag_vectors_<引擎短名>`（bge768 / gte / e5 / minilm / para）。
 --    换模型/加引擎＝加一张表＋映射加一行（收尾文档写清）。
 create extension if not exists vector;
 
@@ -462,6 +466,20 @@ create extension if not exists vector;
 -- 真云验收全部清账归零）。改成引擎分表后它没有意义，删掉（幂等）。
 drop table if exists public.cloud_rag_vectors;
 
+create table if not exists public.cloud_rag_vectors_bge768 (
+  novel_hash   text        not null,             -- 那本书的字节指纹（与 cloud_books.content_hash / cloud_data.key 同一套）
+  chunk_index  int         not null,             -- 书内顺序号（与前端分块的全局序号一致）
+  embedding    vector(768) not null,             -- bge-base-zh-v1.5 的维度（旧 bge 表是 512）
+  chunk_text   text        not null,             -- 那一块的原文（检索回来直接能上屏，不用回查正文）
+  chapter_index int,                              -- 0-based，将来做"只看到读到的那章"那类过滤用
+  owner_id     text        not null default (auth.jwt() ->> 'sub'),
+  arrived_at   timestamptz not null default now(),
+  constraint cloud_rag_vectors_bge768_pkey primary key (novel_hash, chunk_index)
+);
+
+-- ⚠ 旧表（512 维）：**故意保留不删**。它是 2026-12-01 换引擎前的数据，回滚时还要用；
+--   新代码（engine 短名 bge768）不再读写它。确认不再需要后手工执行：
+--   -- drop table if exists public.cloud_rag_vectors_bge;
 create table if not exists public.cloud_rag_vectors_bge (
   novel_hash   text        not null,             -- 那本书的字节指纹（与 cloud_books.content_hash / cloud_data.key 同一套）
   chunk_index  int         not null,             -- 书内顺序号（与前端分块的全局序号一致）
@@ -522,7 +540,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['bge','gte','e5','minilm','para'] loop
+  foreach t in array array['bge768','gte','e5','minilm','para'] loop
     execute format('create index if not exists cloud_rag_vectors_%1$s_hnsw on public.cloud_rag_vectors_%1$s using hnsw (embedding vector_cosine_ops)', t);
     execute format('grant select, insert, update, delete on public.cloud_rag_vectors_%1$s to authenticated', t);
     execute format('revoke all on public.cloud_rag_vectors_%1$s from anon', t);
@@ -554,7 +572,7 @@ declare
   t text;
 begin
   t := case engine
-    when 'bge' then 'cloud_rag_vectors_bge'
+    when 'bge768' then 'cloud_rag_vectors_bge768'
     when 'gte' then 'cloud_rag_vectors_gte'
     when 'e5' then 'cloud_rag_vectors_e5'
     when 'minilm' then 'cloud_rag_vectors_minilm'

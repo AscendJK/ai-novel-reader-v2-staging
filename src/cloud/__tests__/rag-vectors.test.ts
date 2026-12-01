@@ -31,7 +31,7 @@ import { getQueryEmbeddingViaProvider, setCloudQueryProvider } from "@/rag/cloud
 const USER = "reader";
 const HASH = "d".repeat(64);
 
-function makeChunk(i: number, engine: CloudVectorEngine = "bge"): CloudVectorChunk {
+function makeChunk(i: number, engine: CloudVectorEngine = "bge768"): CloudVectorChunk {
   const dim = CLOUD_VECTOR_ENGINES[engine];
   return { novelHash: HASH, chunkIndex: i, embedding: Array.from({ length: dim }, (_, j) => (i + j % 7) / 7), chunkText: `第${i}块正文`, chapterIndex: i % 3 };
 }
@@ -68,8 +68,8 @@ describe("占位实现（不配置就不多发）", () => {
 });
 
 describe("引擎映射（乙方案：五只真编码实测维度）", () => {
-  it("五只白名单引擎各映射到自己的短名与维度（实测锚：bge=512 其余=384）", () => {
-    expect(cloudVectorEngineOf("Xenova/bge-small-zh-v1.5")).toEqual({ engine: "bge", dim: 512 });
+  it("五只白名单引擎各映射到自己的短名与维度（实测锚：bge768=768 其余=384）", () => {
+    expect(cloudVectorEngineOf("Xenova/bge-base-zh-v1.5")).toEqual({ engine: "bge768", dim: 768 });
     expect(cloudVectorEngineOf("Xenova/gte-small")).toEqual({ engine: "gte", dim: 384 });
     expect(cloudVectorEngineOf("Xenova/multilingual-e5-small")).toEqual({ engine: "e5", dim: 384 });
     expect(cloudVectorEngineOf("Xenova/all-MiniLM-L6-v2")).toEqual({ engine: "minilm", dim: 384 });
@@ -94,7 +94,7 @@ describe("uploadCloudVectors（批量 upsert 的形状）", () => {
   it("两百块分两批：每发 POST、on_conflict 指对主键、ignore-duplicates 在头里（真云 V2 实锤：merge 撞别人块整批 403）", async () => {
     const { fake, cfg, session } = await setupSignedIn();
     const chunks = Array.from({ length: 250 }, (_, i) => makeChunk(i));
-    const out = await uploadCloudVectors(cfg, session, chunks, "bge", { cloudFetch: fake.fetchImpl, batchSize: 200 });
+    const out = await uploadCloudVectors(cfg, session, chunks, "bge768", { cloudFetch: fake.fetchImpl, batchSize: 200 });
     expect(out.status).toBe("done");
     expect(out.sent).toBe(250);
     const posts = fake.calls.filter((c) => c.method === "POST" && c.path.includes(CLOUD_VECTOR_PATH_BGE));
@@ -106,7 +106,7 @@ describe("uploadCloudVectors（批量 upsert 的形状）", () => {
 
   it("维度不符＝本地报错一发不发（给 gte 表喂 512 维的向量）", async () => {
     const { fake, cfg, session } = await setupSignedIn();
-    const bad = makeChunk(0, "bge"); // 512 维
+    const bad = makeChunk(0, "bge768"); // 768 维
     const callsBefore = fake.calls.length;
     await expect(uploadCloudVectors(cfg, session, [bad], "gte", { cloudFetch: fake.fetchImpl })).rejects.toBeInstanceOf(CloudError);
     expect(fake.calls.length).toBe(callsBefore);
@@ -115,19 +115,19 @@ describe("uploadCloudVectors（批量 upsert 的形状）", () => {
   it("上传后按书数一遍：数量一致；重传同一本不炸（upsert 语义）", async () => {
     const { fake, cfg, session } = await setupSignedIn();
     const chunks = [makeChunk(0), makeChunk(1), makeChunk(2)];
-    await uploadCloudVectors(cfg, session, chunks, "bge", { cloudFetch: fake.fetchImpl });
-    const n1 = await cloudVectorCount(cfg, session, HASH, "bge", { cloudFetch: fake.fetchImpl });
+    await uploadCloudVectors(cfg, session, chunks, "bge768", { cloudFetch: fake.fetchImpl });
+    const n1 = await cloudVectorCount(cfg, session, HASH, "bge768", { cloudFetch: fake.fetchImpl });
     expect(n1).toBe(3);
-    const out2 = await uploadCloudVectors(cfg, session, [makeChunk(0)], "bge", { cloudFetch: fake.fetchImpl });
+    const out2 = await uploadCloudVectors(cfg, session, [makeChunk(0)], "bge768", { cloudFetch: fake.fetchImpl });
     expect(out2.status).toBe("done");
-    const n2 = await cloudVectorCount(cfg, session, HASH, "bge", { cloudFetch: fake.fetchImpl });
+    const n2 = await cloudVectorCount(cfg, session, HASH, "bge768", { cloudFetch: fake.fetchImpl });
     expect(n2).toBe(3); // 重传那块原地不加行（ignore-duplicates：云上已有就用现有的）
   });
   it("同书同块跨引擎并存：bge 与 gte 各传同块，两表各 1 行互不顶掉（桩按真云分表形状演）", async () => {
     const { fake, cfg, session } = await setupSignedIn();
-    await uploadCloudVectors(cfg, session, [makeChunk(0, "bge")], "bge", { cloudFetch: fake.fetchImpl });
+    await uploadCloudVectors(cfg, session, [makeChunk(0, "bge768")], "bge768", { cloudFetch: fake.fetchImpl });
     await uploadCloudVectors(cfg, session, [makeChunk(0, "gte")], "gte", { cloudFetch: fake.fetchImpl });
-    const nBge = await cloudVectorCount(cfg, session, HASH, "bge", { cloudFetch: fake.fetchImpl });
+    const nBge = await cloudVectorCount(cfg, session, HASH, "bge768", { cloudFetch: fake.fetchImpl });
     const nGte = await cloudVectorCount(cfg, session, HASH, "gte", { cloudFetch: fake.fetchImpl });
     expect(nBge).toBe(1);
     expect(nGte).toBe(1);
@@ -135,12 +135,12 @@ describe("uploadCloudVectors（批量 upsert 的形状）", () => {
 
   it("重传同引擎同块不加行（桩按真云 ignore-duplicates 语义演：保留已有的，不覆盖）", async () => {
     const { fake, cfg, session } = await setupSignedIn();
-    await uploadCloudVectors(cfg, session, [makeChunk(0)], "bge", { cloudFetch: fake.fetchImpl });
+    await uploadCloudVectors(cfg, session, [makeChunk(0)], "bge768", { cloudFetch: fake.fetchImpl });
     const different = { ...makeChunk(0), chunkText: "另一份正文 embedding 也不同" };
-    await uploadCloudVectors(cfg, session, [different], "bge", { cloudFetch: fake.fetchImpl });
-    const n = await cloudVectorCount(cfg, session, HASH, "bge", { cloudFetch: fake.fetchImpl });
+    await uploadCloudVectors(cfg, session, [different], "bge768", { cloudFetch: fake.fetchImpl });
+    const n = await cloudVectorCount(cfg, session, HASH, "bge768", { cloudFetch: fake.fetchImpl });
     expect(n).toBe(1); // 撞已有块＝保留云上现有的；行数不涨、正文也没被换
-    const rpc = await searchCloudVectors(cfg, session, makeChunk(0).embedding, HASH, "bge", 8, { cloudFetch: fake.fetchImpl });
+    const rpc = await searchCloudVectors(cfg, session, makeChunk(0).embedding, HASH, "bge768", 8, { cloudFetch: fake.fetchImpl });
     expect(rpc[0]?.chunkText).toBe("第0块正文");
   });
 });
@@ -151,7 +151,7 @@ describe("searchCloudVectors（RPC 形状）", () => {
   it("维度不符＝本地报错，一发请求都不发", async () => {
     const { fake, cfg, session } = await setupSignedIn();
     const callsBefore = fake.calls.length;
-    await expect(searchCloudVectors(cfg, session, [1, 2, 3], HASH, "bge", 8, { cloudFetch: fake.fetchImpl })).rejects.toBeInstanceOf(CloudError);
+    await expect(searchCloudVectors(cfg, session, [1, 2, 3], HASH, "bge768", 8, { cloudFetch: fake.fetchImpl })).rejects.toBeInstanceOf(CloudError);
     expect(fake.calls.length).toBe(callsBefore);
   });
 
@@ -173,7 +173,7 @@ describe("searchCloudVectors（RPC 形状）", () => {
       });
     setTimeout(() => gate.abort(), 10); // 组件卸载那一形：断言等在半路，signal 中途断
     await expect(
-      searchCloudVectors(cfg, session, makeChunk(0).embedding, HASH, "bge", 8, { cloudFetch: stuck, signal: gate.signal }),
+      searchCloudVectors(cfg, session, makeChunk(0).embedding, HASH, "bge768", 8, { cloudFetch: stuck, signal: gate.signal }),
     ).rejects.toMatchObject({ kind: "offline" });
   });
 
@@ -185,7 +185,7 @@ describe("searchCloudVectors（RPC 形状）", () => {
       });
     const t0 = Date.now();
     await expect(
-      searchCloudVectors(cfg, session, makeChunk(0).embedding, HASH, "bge", 8, { cloudFetch: never, timeoutMs: 50, signal: AbortSignal.timeout(60000) }),
+      searchCloudVectors(cfg, session, makeChunk(0).embedding, HASH, "bge768", 8, { cloudFetch: never, timeoutMs: 50, signal: AbortSignal.timeout(60000) }),
     ).rejects.toMatchObject({ kind: "offline" });
     expect(Date.now() - t0).toBeLessThan(5000); // 被内部超时闸断的，不是等外部的 60s
   });

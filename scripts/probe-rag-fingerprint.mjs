@@ -56,7 +56,7 @@ const seed = `
     { id: "n1-ch0", novelId: "n1", index: 0, title: "第一章", content: "甲".repeat(100), startOffset: 0, endOffset: 100 },
     { id: "n1-ch1", novelId: "n1", index: 1, title: "第二章", content: "乙".repeat(100), startOffset: 100, endOffset: 200 },
   ]);
-  const ENGINE = "Xenova/bge-small-zh-v1.5";
+  const ENGINE = "Xenova/bge-base-zh-v1.5";
   // 直接写一行"已就绪"的索引，指纹取当前正文（等价于一次成功构建后的状态）
   const markReady = (dimValue) => {
     sqlite.prepare(\`INSERT OR REPLACE INTO rag_indices

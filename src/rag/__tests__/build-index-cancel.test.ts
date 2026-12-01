@@ -66,7 +66,7 @@ vi.mock("@/stores/rag-store", () => ({
 import { buildAndPollRAGIndex } from "../build-index";
 
 const NOVEL = "novel-1";
-const ENGINE = "Xenova/bge-small-zh-v1.5";
+const ENGINE = "Xenova/bge-base-zh-v1.5";
 const flush = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 beforeEach(() => {

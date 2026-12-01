@@ -25,7 +25,7 @@ vi.mock("@/stores/rag-store", () => ({
 
 import { buildAndPollRAGIndex } from "../build-index";
 
-const ENGINE = "Xenova/bge-small-zh-v1.5";
+const ENGINE = "Xenova/bge-base-zh-v1.5";
 let seq = 0;
 const novelId = () => `poll-n${++seq}`;
 
