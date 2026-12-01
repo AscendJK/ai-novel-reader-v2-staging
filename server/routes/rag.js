@@ -567,6 +567,19 @@ const MODEL_ARCHIVE_NAME = "kokoro-multi-lang-v1_1";
 // Gitee（优先国内源；WASM 引擎 + 模型分卷均放这里）
 const GITEE_BASE = `https://gitee.com/kunji777/ai-novel-reader-v3/releases/download/${TTS_RELEASE_TAG}`;
 const GITEE_WASM_PARTS = [`${WASM_ARCHIVE_NAME}.7z`];
+/**
+ * WASM 的**第二来源**（2026-12-01 制作人拍：「镜像不能保证一直连接成功」）。
+ *
+ * 为什么必须有：WASM 这一格原来**只有 Gitee 一个源**（`githubUrl` 传的是 `null`），
+ * 而 Gitee 当天已经整个仓 404 过一次 —— 那一次就等于"TTS 彻底装不了"。
+ * 模型那一格早就是"Gitee → GitHub+镜像"两条腿，WASM 现在补齐：
+ *   ① Gitee 的 `-kokoro-slim.7z`（8.67MB）
+ *   ② 我们自己在 GitHub 挂的 tar.bz2（10.2MB，内容同一份；tar 里带一层同名目录，
+ *      符合 `lib/tts-assemble.mjs` 的 GitHub tar 解包约定）
+ * 两份都是"只含 espeak-ng-data 的精简包"，不碰官方那个 331MB 大包（那是最后手段，不用）。
+ */
+const GITHUB_WASM_URL =
+  "https://github.com/AscendJK/ai-novel-reader-v3/releases/download/tts-wasm-1.13.8/sherpa-onnx-wasm-simd-1.13.8-kokoro-slim.tar.bz2";
 // 模型：GitHub 官方 tts-models release（fp32 v1.1，348MB 压缩 / 372MB 解开）
 const GITHUB_MODEL_URL =
   "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2";
@@ -844,7 +857,8 @@ function modelCacheComplete() {
 
 const wasmGate = createResourceGate({
   download: (onProgress, options) => downloadAndExtract(
-    GITEE_WASM_PARTS, null, WASM_ARCHIVE_NAME, TTS_WASM_CACHE, WASM_REQUIRED_FILES, onProgress, options
+    // 第二个参数是 GitHub 备选源（原来传 null ⇒ Gitee 一挂就彻底装不了）
+    GITEE_WASM_PARTS, GITHUB_WASM_URL, WASM_ARCHIVE_NAME, TTS_WASM_CACHE, WASM_REQUIRED_FILES, onProgress, options
   ),
   // 齐套校验读的是磁盘，不是本进程的记忆：见 lib/tts-resource-gate.mjs 里那句复核
   isReady: () => cacheComplete(TTS_WASM_CACHE, WASM_REQUIRED_FILES),
