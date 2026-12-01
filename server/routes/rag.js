@@ -431,6 +431,15 @@ router.get("/model-proxy/{*path}", rateLimit(10), async (req, res) => {
     // 而清单至少有 4 只（配置那只／env 那只／hf-mirror／huggingface）⇒ 最坏 4×硬顶，
     // 而 502 那句写的是「一趟最长等 X」。这里先把 deadline 算出来，每只镜像只用**剩余**那点时间。
     const deadline = Date.now() + MODEL_DOWNLOAD_MAX_MS;
+    /**
+     * 客户端中途走了（关页面／换书／掐网）**不是镜像的锅**（2026-12-01 换 bge-base 时量出来的）。
+     *
+     * 老行为：`onClientGone` 只是 `cap.abort()`，于是 `modelDownloader` 抛 AbortError → 落进
+     * 「这一发没成，尝试下一镜像」的 catch → 代理接着去试 `huggingface.co` 直连（慢、证书还常被拦），
+     * 白占带宽、还会把"下一发该先试谁"的现场搅乱。
+     * 现在用这枚标记把两条路分开：客户端走了就**直接收工**，不换源、不算镜像失败。
+     */
+    let clientGone = false;
     for (const mirrorHost of getMirrorHosts()) {
       const remainMs = deadline - Date.now();
       if (remainMs <= 0) {
@@ -457,6 +466,7 @@ router.get("/model-proxy/{*path}", rateLimit(10), async (req, res) => {
       const onClientGone = () => {
         if (res.writableEnded) return;
         console.warn(`[model-proxy] 客户端走了，掐掉这一发: ${targetUrl}`);
+        clientGone = true;
         cap.abort();
       };
       res.on("close", onClientGone);
@@ -474,6 +484,12 @@ router.get("/model-proxy/{*path}", rateLimit(10), async (req, res) => {
           console.warn(`[model-proxy] 缓存落位失败（这一发照样交，下一发可能重下一遍）: ${e?.message ?? e}`);
         }
       } catch (e) {
+        if (clientGone) {
+          // 客户端走了：这一发到此为止。**不试下一个镜像**（换了也送不出去，只是白下载）。
+          try { fs.unlinkSync(tmpPath); } catch { /* 下载器已删或没建出来 */ }
+          console.warn(`[model-proxy] 客户端已走，收工（不换源）: ${mirrorHost}`);
+          return;
+        }
         lastError = `${mirrorHost}: ${e?.message ?? e}`;
         console.warn(`[model-proxy] ${mirrorHost} 这一发没成，尝试下一镜像: ${e?.message ?? e}`);
         try { fs.unlinkSync(tmpPath); } catch { /* 下载器已经删掉了，或压根没建出来 */ }

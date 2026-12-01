@@ -1,14 +1,22 @@
 import { create } from "zustand";
-import type { EngineId } from "@/rag/engines";
+import { ENGINES, type EngineId } from "@/rag/engines";
 // 第七轮 P3 键账本族：口味五枚走 prefs 的按人机制（readPref 自带裸键懒迁）
 import { readPref, writePref } from "@/lib/prefs";
 import { invalidateQaContext } from "@/rag/qa-context-cache";
 
 // Migration: old short engine IDs → new full Xenova paths
+// 2026-12-01：默认引擎从 bge-small（512 维）升到 bge-base（768 维）。老用户存着的
+// `Xenova/bge-small-zh-v1.5` **已退役**（服务端白名单不再收它，发过去会 400），
+// 所以旧值一并迁到新引擎——否则升级后第一次点「构建」直接失败。
 const ENGINE_ID_MIGRATION: Record<string, string> = {
-  "bge-small-zh": "Xenova/bge-small-zh-v1.5",
+  "bge-small-zh": "Xenova/bge-base-zh-v1.5",
+  "Xenova/bge-small-zh-v1.5": "Xenova/bge-base-zh-v1.5",
+  "bge-base-zh": "Xenova/bge-base-zh-v1.5",
   "gte-small": "Xenova/gte-small",
 };
+
+/** 默认引擎：与 `src/rag/engines.ts` / `server/lib/engine-config.js` 同一只 */
+const DEFAULT_RAG_ENGINE: EngineId = "Xenova/bge-base-zh-v1.5";
 
 function loadPref(): EngineId {
   try {
@@ -19,10 +27,12 @@ function loadPref(): EngineId {
       if (migrated !== stored) {
         writePref("novel-reader-rag-engine", migrated);
       }
-      return migrated;
+      // 兜底：落盘的值万一不在当前白名单里（退役引擎、手改过、未来再换引擎），
+      // 一律回落到默认引擎——否则这一发会带着服务端不认的 id 去建库，直接 400。
+      if (migrated in ENGINES) return migrated;
     }
   } catch { /* ignore */ }
-  return "Xenova/bge-small-zh-v1.5";
+  return DEFAULT_RAG_ENGINE;
 }
 
 function loadSavedModels(): { key: string; name: string; size: string }[] {
