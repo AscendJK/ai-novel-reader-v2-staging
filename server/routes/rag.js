@@ -393,7 +393,14 @@ function gateMs(ms) {
 // GET /api/rag/model-proxy/{*path} — proxy model file from mirror
 // 白名单与缓存路径判据在 server/lib/model-paths.mjs（有用例钉着，见那边注释）
 
-router.get("/model-proxy/{*path}", rateLimit(10), async (req, res) => {
+// ⚠ 限流阈值 60/分钟（原 10）：2026-12-01 升 transformers.js v4 后实测——
+//   v4 加载一只模型要探测的文件比 v2 多（config / tokenizer / tokenizer_config /
+//   special_tokens_map / onnx…），R-C2 那一分钟里浏览器发了 14 发到本路由
+//   （bge-base 7 + bge-small 7），旧阈值 10 让第 11 发起全回 429 ⇒
+//   downloadModel() 抛错 ⇒ 模型门打不开 ⇒ 一发 POST /build 都发不出去。
+//   这些请求几乎全是本地 cache hit，且白名单 + 路径越界校验在 model-paths.mjs 钉着，
+//   局域网自用场景下抬阈值风险可控。判据：src/lib/__tests__/model-proxy-rate-limit.test.ts
+router.get("/model-proxy/{*path}", rateLimit(60), async (req, res) => {
   console.log(`[model-proxy] 请求: ${req.originalUrl}`);
   try {
     // Express 5 + path-to-regexp v8: {*path} returns an array of segments
