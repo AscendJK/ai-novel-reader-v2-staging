@@ -575,11 +575,16 @@ const GITHUB_MIRRORS = [
   "https://gh-proxy.com/",
   "https://gh.llkk.cc/",
 ];
-// Gitee 模型分卷（v1.0 时代是 fp32 7z / 4 卷；**v1.1 的分卷还没上传**）
-// ⚠️ 要回到"国内直连也快"得把 v1.1 按同样形状切成 4 卷传上去，然后把下面四行换成
-//    kokoro-multi-lang-v1_1.7z.001 … .004。**在那之前保持空数组**：
-//    空数组 ⇒ 直接走 GitHub + 镜像（实测镜像 ~29MB/s，能用）；填了却没上传 ⇒ 每次先白撞一次 404。
-const GITEE_MODEL_PARTS = [];
+// Gitee 模型分卷（v1.1 fp32 切成 4 卷，2026-12-01 上传；国内直连也快）
+// ⚠️ 内容必须是**v1.1 fp32**：v1.0 int8 在这套 wasm 上生成全 NaN 无声，v1.1 同样不冒这个险。
+// 归档里带一层同名目录 `kokoro-multi-lang-v1_1/`（解包侧会剥掉这层再复制）。
+// 拼卷顺序就是数组顺序；任何一卷缺失/顺序错都会在"验文件头 → 解压"那步炸，不会静默装半套。
+const GITEE_MODEL_PARTS = [
+  "kokoro-multi-lang-v1_1.7z.001",
+  "kokoro-multi-lang-v1_1.7z.002",
+  "kokoro-multi-lang-v1_1.7z.003",
+  "kokoro-multi-lang-v1_1.7z.004",
+];
 
 /** 校验文件名安全（防路径穿越） */
 function sanitizeFilename(filename) {
