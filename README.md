@@ -33,8 +33,8 @@
 
 | 包 | 体积 | 适用 |
 |---|---|---|
-| `ai-novel-reader-v2-backend.zip` | ~115 KB | **后端包**：配合 GitHub Pages 前端使用 |
-| `ai-novel-reader-v2-full.zip` | ~1 MB | **前后端全包**：内含预构建前端，iPhone 同源免证书访问 |
+| `ai-novel-reader-v3-backend.zip` | ~115 KB | **后端包**：配合 GitHub Pages 前端使用 |
+| `ai-novel-reader-v3-full.zip` | ~1 MB | **前后端全包**：内含预构建前端，iPhone 同源免证书访问 |
 
 解压后：
 - **Windows**：双击 `start.bat`
@@ -65,7 +65,7 @@ pwsh -File pack-backend.ps1 -IncludeDist  # 额外打前后端全包（需先 np
 
 **版本号的唯一真源是 `package.json`**：打包与部署链（前端界面显示的 v 号、后端包、CI 对 tag 的校验）全部只读它。两只 lock 与 README 里出现的版本号没有消费者——抬号只跑 `npm run bump`，别手工到处改。判据 `src/lib/__tests__/version-source.test.ts` 钉着这一条。
 
-分别生成到 `release/` 目录：`release/ai-novel-reader-v2-backend.zip`（约 115 KB）和 `release/ai-novel-reader-v2-full.zip`（约 1 MB）。该目录已被 `.gitignore` 忽略。
+分别生成到 `release/` 目录：`release/ai-novel-reader-v3-backend.zip`（约 115 KB）和 `release/ai-novel-reader-v3-full.zip`（约 1 MB）。该目录已被 `.gitignore` 忽略。
 
 出包前有闸门 `scripts/check-server-pack.mjs`（纯逻辑在 `scripts/lib/pack-gate.mjs`）核六件事，任何一条不成立就中止：包内源文件引用的本地文件（含 `admin.html` 这类非 js 资源）必须在包内、源码树 `server/` 里该带的逐只对名字、包根支撑文件（含 `package-lock.json`）必须齐、包内 lock 与包内依赖表必须对得上（过期就报"重跑 npm run pack:lock"）、包内脚本的行尾必须归一（`.bat`/`.cmd`/`.ps1` 全 CRLF、`.sh` 全 LF；出包那一步带 `--fix-eol` 当场改写，同一提交在两台机器上打出的是同一份字节）、`-IncludeDist` 那份 `dist/` 不得比 build 的输入旧（比修改时间，旧了就点名是哪一只文件晚了多少秒——这一条今天在本仓库就成立：`npm run build` 之后再改 `src/**` 再出全包，发出去的是旧前端配新后端）。判据 `src/lib/__tests__/pack-gate.test.ts`（PG1..PG18）。
 

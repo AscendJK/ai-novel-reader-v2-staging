@@ -4,7 +4,7 @@
 #   跨平台:   pwsh -File pack-backend.ps1
 #   或:       npm run pack:backend
 #   附带前端: pwsh -File pack-backend.ps1 -IncludeDist  （额外产出前后端全包，需先 npm run build）
-# 产物输出: release/ 目录（ai-novel-reader-v2-backend.zip / ai-novel-reader-v2-full.zip）
+# 产物输出: release/ 目录（ai-novel-reader-v3-backend.zip / ai-novel-reader-v3-full.zip）
 
 param(
     [switch]$IncludeDist
@@ -26,7 +26,7 @@ if (Test-Path "backend-pack-tmp") { Remove-Item -Recurse -Force "backend-pack-tm
 # 清理历史遗留的旧文件名（早期版本直接输出在仓库根目录）和本次输出的目标文件
 # （只删本次将产出的那个，避免 CI 上两遍连续打包时第二遍误删第一遍的产物）
 if (Test-Path "release-backend.zip") { Remove-Item -Force "release-backend.zip" }
-$targetZip = if ($IncludeDist) { "ai-novel-reader-v2-full.zip" } else { "ai-novel-reader-v2-backend.zip" }
+$targetZip = if ($IncludeDist) { "ai-novel-reader-v3-full.zip" } else { "ai-novel-reader-v3-backend.zip" }
 if (Test-Path (Join-Path $releaseDir $targetZip)) { Remove-Item -Force (Join-Path $releaseDir $targetZip) }
 
 # 创建目录结构
@@ -127,7 +127,7 @@ if ($LASTEXITCODE -ne 0) { throw "pack-check FAILED: package contents are wrong 
 #   （目录结构丢失），start.sh 引用会失败。
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zipName = if ($IncludeDist) { "ai-novel-reader-v2-full.zip" } else { "ai-novel-reader-v2-backend.zip" }
+$zipName = if ($IncludeDist) { "ai-novel-reader-v3-full.zip" } else { "ai-novel-reader-v3-backend.zip" }
 $zipPath = Join-Path $releaseDir $zipName
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
 $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)

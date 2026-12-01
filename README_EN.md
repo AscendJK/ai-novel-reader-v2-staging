@@ -34,8 +34,8 @@ Download from [Releases](https://github.com/AscendJK/ai-novel-reader-v3/releases
 
 | Package | Size | For |
 |---|---|---|
-| `ai-novel-reader-v2-backend.zip` | ~115 KB | **Backend only**: use it with the GitHub Pages frontend |
-| `ai-novel-reader-v2-full.zip` | ~1 MB | **Frontend + backend**: ships the prebuilt frontend, so an iPhone can reach it same-origin without a certificate |
+| `ai-novel-reader-v3-backend.zip` | ~115 KB | **Backend only**: use it with the GitHub Pages frontend |
+| `ai-novel-reader-v3-full.zip` | ~1 MB | **Frontend + backend**: ships the prebuilt frontend, so an iPhone can reach it same-origin without a certificate |
 
 After extracting:
 
@@ -63,7 +63,7 @@ pwsh -File pack-backend.ps1 -IncludeDist  # also build the frontend+backend pack
 
 **`package.json` is the single source of truth for the version number**: everything in the packaging/deployment chain (the v-number shown in the UI, the backend package, CI's tag check) reads only that file. The version fields inside the two lock files and the README appear nowhere in that chain — bump via `npm run bump`, never by hand-editing. Judged by `src/lib/__tests__/version-source.test.ts`.
 
-They land in the (git-ignored) `release/` directory: `release/ai-novel-reader-v2-backend.zip` (~115 KB) and `release/ai-novel-reader-v2-full.zip` (~1 MB).
+They land in the (git-ignored) `release/` directory: `release/ai-novel-reader-v3-backend.zip` (~115 KB) and `release/ai-novel-reader-v3-full.zip` (~1 MB).
 
 Before anything is zipped, `scripts/check-server-pack.mjs` (pure logic in `scripts/lib/pack-gate.mjs`, judged by `src/lib/__tests__/pack-gate.test.ts`, PG1..PG18) aborts the build if any of these is untrue: every local file referenced by a packaged source file — including non-JS assets such as `admin.html` — is present; every shippable file under `server/` made it into the package; the package-root support files (including `package-lock.json`) are all there; the packed lock still matches the packed dependency list (a stale lock reports "re-run npm run pack:lock"); every script in the package has the line endings it is supposed to have (`.bat`/`.cmd`/`.ps1` all CRLF, `.sh` all LF); and, for `-IncludeDist`, the packed `dist/` is not older than the files a build reads. The packaging step passes `--fix-eol`, so line endings are pinned by the pack itself rather than inherited from whatever the build machine's working tree looked like — the same commit produces byte-identical archives on two machines. The freshness check closes the other hole: building, then editing `src/**`, then packing used to ship an old frontend next to a new backend with nothing going red anywhere; now it names the file and how many seconds newer it is.
 

@@ -170,8 +170,8 @@ jobs:
           $support = @("package.json", "package-lock.json", "README.txt", "start.bat", "start.sh",
                        "stop.bat", "stop.sh", "admin.bat", "admin.sh",
                        "scripts/cleanup-processes.ps1", "scripts/cleanup-processes.sh")
-          Check-Zip "release/ai-novel-reader-v2-backend.zip" (@("server/tts-worker.py", "server/routes/rag.js") + $support) $tagVersion
-          Check-Zip "release/ai-novel-reader-v2-full.zip" (@("server/tts-worker.py", "server/routes/rag.js", "dist/index.html", "dist/sw.js") + $support) $tagVersion
+          Check-Zip "release/ai-novel-reader-v3-backend.zip" (@("server/tts-worker.py", "server/routes/rag.js") + $support) $tagVersion
+          Check-Zip "release/ai-novel-reader-v3-full.zip" (@("server/tts-worker.py", "server/routes/rag.js", "dist/index.html", "dist/sw.js") + $support) $tagVersion
 
       - name: Create Release
         # 只在真打 tag 时才发布：手动 dispatch 跑在分支上没有 tag，而这个 action 会拿
@@ -180,6 +180,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release/ai-novel-reader-v2-backend.zip
-            release/ai-novel-reader-v2-full.zip
+            release/ai-novel-reader-v3-backend.zip
+            release/ai-novel-reader-v3-full.zip
           generate_release_notes: true
