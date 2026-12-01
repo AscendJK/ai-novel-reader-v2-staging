@@ -698,28 +698,28 @@ MIT License
 
 ### Kokoro 引擎（服务端推理 & 浏览器推理）
 
-基于 sherpa-onnx 1.13.6 的 Kokoro multi-lang v1.0 **fp32** 模型（53 音色，中文 8 音色：女声晓北/晓妮/晓晓/晓伊，男声云健/云希/云夏/云扬）。**两种推理模式**（设置页可切换）：
+基于 sherpa-onnx 1.13.6 的 Kokoro multi-lang **v1.1** **fp32** 模型（**103 音色，中文 100 个**：女声 55、男声 45）。**两种推理模式**（设置页可切换）：
 
 | 模式 | 推理位置 | 速度 | 依赖 |
 |---|---|---|---|
 | **服务端推理**（推荐） | 服务器 Python（sherpa-onnx 原生多线程，8 线程） | RTF≈0.6，18 字约 2.5s，**可边听边推理** | 服务器装 Python + `pip install sherpa-onnx` |
-| **浏览器推理** | 浏览器 WASM（离线） | RTF≈12，29 字约 69s | 浏览器下载模型（约 380MB）一次，之后完全离线 |
+| **浏览器推理** | 浏览器 WASM（离线） | RTF≈12，29 字约 69s | 浏览器下载模型（约 405MB）一次，之后完全离线 |
 | Web Speech | 浏览器内置 | 实时 | 免下载，Android 部分版本无法选音色 |
 
-**模型按需下载：** 模型（约 350MB）不再随后端启动自动下载，而是**在设置页选择对应推理模式后，点击「启用」按钮才下载**——服务端推理下载到服务器（一次，多用户共享），浏览器推理下载到浏览器 IndexedDB（每设备一次）。未启用时不占带宽/磁盘。
+**模型按需下载：** 模型（压缩 348MB / 解开 372MB）不再随后端启动自动下载，而是**在设置页选择对应推理模式后，点击「启用」按钮才下载**——服务端推理下载到服务器（一次，多用户共享），浏览器推理下载到浏览器 IndexedDB（每设备一次）。未启用时不占带宽/磁盘。
 
 **三层下载链路：**
 
-1. **模型源**：WASM 引擎（含精简 espeak-ng-data）从 Gitee release `Kokoro_fp32_v1.0` 下载；模型（Kokoro v1.0 fp32，约 310MB）优先从 Gitee 同 release 下载 7z 分卷（国内快），失败自动降级 GitHub 官方 tts-models release（含 gh-proxy / gh.llkk.cc 加速镜像）
+1. **模型源**：WASM 引擎（含精简 espeak-ng-data）从 Gitee release `Kokoro_fp32_v1.0` 下载；模型（Kokoro **v1.1** fp32，压缩 348MB / 解开 372MB）从 GitHub 官方 tts-models 下载，**带两个加速镜像自动重试**（v1.1 的 Gitee 分卷尚未上传，走 GitHub + 镜像；上传后会自动优先走国内源）b 官方 tts-models release（含 gh-proxy / gh.llkk.cc 加速镜像）
 2. **服务器缓存**（server/data/tts-cache/）：设置页启用服务端推理时自动下载（SSE 进度），也支持手动 /api/rag/tts/prepare
 3. **浏览器缓存（IndexedDB）**：设置页启用浏览器推理时自动拉取（带鉴权，逐文件），只需一次，之后完全离线
 
-> **⚠️ 重要：不要使用 int8 模型**。Kokoro v1.0 int8（model.int8.onnx，114MB）在 1.13.6 wasm 上会生成**全 NaN 音频**（生成/播放链路正常但听不到声音）。必须使用 fp32 包（model.onnx，310MB）。
+> **⚠️ 重要：不要使用 int8 模型**。Kokoro v1.0 int8（model.int8.onnx，114MB）在 1.13.6 wasm 上会生成**全 NaN 音频**（生成/播放链路正常但听不到声音）。**v1.1 也只用 fp32**（官方另有一份 int8 包，本项目不采用）。必须使用 fp32 包（v1.1 的 model.onnx 约 310MB，外加 voices.bin 51MB）。
 
 **服务端推理部署要求：**
 
 - 服务器安装 Python 3.9+：`pip install sherpa-onnx`（约 30MB，原生多线程推理）
-- 首次在设置页启用时下载模型到服务器（约 350MB，仅一次，之后所有用户共享）
+- 首次在设置页启用时下载模型到服务器（压缩 348MB / 解开 372MB，仅一次，之后所有用户共享）
 - 后端需能访问 Gitee（国内源）与 GitHub（模型官方源）
 
 ---

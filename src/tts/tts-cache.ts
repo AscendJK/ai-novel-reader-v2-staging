@@ -14,17 +14,19 @@ const STORE_NAME = "files";
 // 引擎升级到 Kokoro v1.0 后，key 加 kokoro-v2/ 前缀强制刷新浏览器旧缓存。
 // v2：v1 前缀缓存可能已存入被 HTTP 强缓存污染的旧 ESM 文件，再升级一次。
 // v3：int8 模型在 wasm 生成全 NaN（无声），模型换回 fp32 v1.0，必须强制刷新。
-const CACHE_PREFIX = "kokoro-v3/";
+// v4：模型升到 Kokoro multi-lang **v1.1**（103 说话人）。v1.0 与 v1.1 的**文件名一模一样**，
+//     只靠"文件齐不齐"分不出新旧 ⇒ 必须换前缀才能让老缓存作废（否则听到的永远是旧声音）。
+const CACHE_PREFIX = "kokoro-v4/";
 // 下载 URL 的版本参数：与 CACHE_PREFIX 同步，绕开浏览器 HTTP 强缓存
 //（服务器 serveFile 已改 no-cache，此为双保险）
-const CACHE_URL_VERSION = 3;
+const CACHE_URL_VERSION = 4;
 const CACHE_FILES = [
   // WASM 引擎 + espeak-ng-data（TTS 需要的语音数据，精简 data 17MB）
   "sherpa-onnx-wasm-main-tts.js",
   "sherpa-onnx-wasm-main-tts.wasm",
   "sherpa-onnx-wasm-main-tts.data",
   "sherpa-onnx-tts.js",
-  // Kokoro 模型文件（v1.0 fp32：int8 在 wasm 生成全 NaN 无声，故用 fp32 包）
+  // Kokoro 模型文件（v1.1 fp32：int8 在 wasm 生成全 NaN 无声，故用 fp32 包）
   "model.onnx",
   "voices.bin",
   "tokens.txt",
@@ -50,6 +52,14 @@ const CACHE_FILES = [
 export function stripCachePrefix(key: string): string {
   return key.startsWith(CACHE_PREFIX) ? key.slice(CACHE_PREFIX.length) : key;
 }
+
+/**
+ * 当前缓存前缀与必需文件清单（**给判据用**，2026-12-01 升 v1.1 时补的导出）。
+ *
+ * 为什么导出来：判据以前把 `kokoro-v3/` 抄成字面量，于是"前缀换代"这件事在测试里表现成
+ * 「必需文件被当成孤儿删掉」——红得对，但红在抄写而不是行为。判据该问模块"你现在是什么前缀"。
+ */
+export { CACHE_PREFIX as TTSCachePrefix, CACHE_FILES as TTSCacheFiles };
 
 // ── 缓存清单（R-45：识别截断/半截写入）──────────────────────
 // 每个文件下载并成功写库后记一条 {size, sha}。没有清单时"缓存存在"就等于
@@ -94,7 +104,7 @@ async function sha256Hex(buf: ArrayBuffer): Promise<string | null> {
 // H6 fix: 缓存 IDBDatabase 实例，避免重复打开连接
 let dbInstance: IDBDatabase | null = null;
 // 历史缓存前缀（模型/引擎升级后旧 key 不再使用，需清理避免 IndexedDB 存储泄漏）
-const LEGACY_PREFIXES = ["kokoro-v1/", "kokoro-v2/"];
+const LEGACY_PREFIXES = ["kokoro-v1/", "kokoro-v2/", "kokoro-v3/"];
 // 幂等标记：每个页面会话只清理一次
 let legacyCleanupStarted = false;
 

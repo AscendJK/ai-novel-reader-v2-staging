@@ -156,19 +156,26 @@ function clampWorkerCount(v: number): number {
   return Math.max(1, Math.min(3, n));
 }
 
-/** 兼容旧音色：旧 ZipVoice 音色 0-2 → Kokoro 默认女声 45（晓北） */
-function normalizeKokoroVoiceId(v: unknown, fallback = "45"): string {
+/**
+ * 兼容旧音色：旧 ZipVoice 音色 0-2 → Kokoro 默认女声。
+ *
+ * 2026-12-01 模型升到 **Kokoro v1.1**：中文音色变成 sid 3–102 的 100 个（女声 3–57、男声 58–102）。
+ * 旧 v1.0 那套 45–52（晓北…云扬）在 v1.1 里**没有同名音色**——45 现在是 zf_078、52 是 zf_088，
+ * 都是合法的中文女声，所以老用户存着的 45–52 会落在新区间里继续能用（只是声音变了，属升级的固有代价）。
+ * 新区间之外的（含旧 ZipVoice 的 0-2）一律回落到默认音色。
+ */
+function normalizeKokoroVoiceId(v: unknown, fallback = "3"): string {
   const s = String(v ?? "");
   const sid = parseInt(s, 10);
-  if (!Number.isNaN(sid) && sid >= 45 && sid <= 52) return String(sid);
+  if (!Number.isNaN(sid) && sid >= 3 && sid <= 102) return String(sid);
   if (s && Number.isNaN(sid)) return s; // 非数字 id（保留原样，可能是命名音色）
   return fallback;
 }
 
 function loadSettings(): PersistedSettings {
   const defaults: PersistedSettings = {
-    serverVoiceId: "45", serverSpeed: 1.0, serverVolume: 1.0, serverPitch: 1.0, serverChunkSize: 150, serverPrefetchCount: 2,
-    zipvoiceVoiceId: "45", zipvoiceSpeed: 1.0, zipvoiceVolume: 1.0, zipvoicePitch: 1.0, zipvoiceChunkSize: 60, zipvoicePrefetchCount: 3, zipvoiceWorkerCount: 1,
+    serverVoiceId: "3", serverSpeed: 1.0, serverVolume: 1.0, serverPitch: 1.0, serverChunkSize: 150, serverPrefetchCount: 2,
+    zipvoiceVoiceId: "3", zipvoiceSpeed: 1.0, zipvoiceVolume: 1.0, zipvoicePitch: 1.0, zipvoiceChunkSize: 60, zipvoicePrefetchCount: 3, zipvoiceWorkerCount: 1,
     webspeechVoiceId: "", webspeechSpeed: 1.0, webspeechVolume: 1.0, webspeechPitch: 1.0, webspeechChunkSize: 300,
     playbackRate: 1.0, autoNextChapter: true, engine: "webspeech", modelDownloaded: false,
   };

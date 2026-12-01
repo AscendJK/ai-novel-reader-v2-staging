@@ -12,20 +12,134 @@ import { apiFetch } from "@/lib/api-client";
 import { normalizeText, hasSpeakableText } from "./normalize-text";
 
 // ── 模型配置 ───────────────────────────────────────────────
-// Kokoro 中文音色（sid 45-52，官方 v1.0 voices.bin 映射）：
-// 45-48 女声（晓北/晓妮/晓晓/晓伊），49-52 男声（云健/云希/云夏/云扬）
-export const ZH_VOICES: Record<string, { name: string; gender: string }> = {
-  "45": { name: "女声 晓北", gender: "female" },
-  "46": { name: "女声 晓妮", gender: "female" },
-  "47": { name: "女声 晓晓", gender: "female" },
-  "48": { name: "女声 晓伊", gender: "female" },
-  "49": { name: "男声 云健", gender: "male" },
-  "50": { name: "男声 云希", gender: "male" },
-  "51": { name: "男声 云夏", gender: "male" },
-  "52": { name: "男声 云扬", gender: "male" },
+// Kokoro 中文音色：**v1.1** 的 100 个（sid 3–102），表在下面 ZH_VOICES。
+// v1.0 那 8 个（45-52 / 晓北…云扬）已经没有对应音色——v1.1 换了整套 zf_xxx / zm_xxx。
+/**
+ * Kokoro multi-lang **v1.1** 的中文音色表（100 个：女声 sid 3–57、男声 sid 58–102）。
+ *
+ * 映射出处：https://k2-fsa.github.io/sherpa/onnx/tts/all/Chinese-English/kokoro-multi-lang-v1_1.html
+ * （v1.0 只有 8 个中文音色 45–52，v1.1 换成了整套 zf_xxx / zm_xxx，**名字与编号都不继承**）
+ *
+ * ⚠ 这份表是**手写常量**：模型换了就得整份换（v1.1 的 sid 与 v1.0 不是同一套声音）。
+ *   「raw」是官方音色名（zf_001…），界面的 title 用它，方便对着官方样例页核对。
+ *   判据：src/tts/__tests__/zh-voices.test.ts 钉住"数量/区间/不重名"。
+ */
+export interface ZhVoiceInfo {
+  name: string;
+  gender: "female" | "male";
+  /** 官方音色名（zf_001 / zm_100），对着文档页核对用 */
+  raw: string;
+}
+
+/** 中文音色的 sid 区间（含两端）——v1.1 */
+export const ZH_VOICE_SID_MIN = 3;
+export const ZH_VOICE_SID_MAX = 102;
+
+export const ZH_VOICES: Record<string, ZhVoiceInfo> = {
+  "3": { name: "女声 001", gender: "female", raw: "zf_001" },
+  "4": { name: "女声 002", gender: "female", raw: "zf_002" },
+  "5": { name: "女声 003", gender: "female", raw: "zf_003" },
+  "6": { name: "女声 004", gender: "female", raw: "zf_004" },
+  "7": { name: "女声 005", gender: "female", raw: "zf_005" },
+  "8": { name: "女声 006", gender: "female", raw: "zf_006" },
+  "9": { name: "女声 007", gender: "female", raw: "zf_007" },
+  "10": { name: "女声 008", gender: "female", raw: "zf_008" },
+  "11": { name: "女声 017", gender: "female", raw: "zf_017" },
+  "12": { name: "女声 018", gender: "female", raw: "zf_018" },
+  "13": { name: "女声 019", gender: "female", raw: "zf_019" },
+  "14": { name: "女声 021", gender: "female", raw: "zf_021" },
+  "15": { name: "女声 022", gender: "female", raw: "zf_022" },
+  "16": { name: "女声 023", gender: "female", raw: "zf_023" },
+  "17": { name: "女声 024", gender: "female", raw: "zf_024" },
+  "18": { name: "女声 026", gender: "female", raw: "zf_026" },
+  "19": { name: "女声 027", gender: "female", raw: "zf_027" },
+  "20": { name: "女声 028", gender: "female", raw: "zf_028" },
+  "21": { name: "女声 032", gender: "female", raw: "zf_032" },
+  "22": { name: "女声 036", gender: "female", raw: "zf_036" },
+  "23": { name: "女声 038", gender: "female", raw: "zf_038" },
+  "24": { name: "女声 039", gender: "female", raw: "zf_039" },
+  "25": { name: "女声 040", gender: "female", raw: "zf_040" },
+  "26": { name: "女声 042", gender: "female", raw: "zf_042" },
+  "27": { name: "女声 043", gender: "female", raw: "zf_043" },
+  "28": { name: "女声 044", gender: "female", raw: "zf_044" },
+  "29": { name: "女声 046", gender: "female", raw: "zf_046" },
+  "30": { name: "女声 047", gender: "female", raw: "zf_047" },
+  "31": { name: "女声 048", gender: "female", raw: "zf_048" },
+  "32": { name: "女声 049", gender: "female", raw: "zf_049" },
+  "33": { name: "女声 051", gender: "female", raw: "zf_051" },
+  "34": { name: "女声 059", gender: "female", raw: "zf_059" },
+  "35": { name: "女声 060", gender: "female", raw: "zf_060" },
+  "36": { name: "女声 067", gender: "female", raw: "zf_067" },
+  "37": { name: "女声 070", gender: "female", raw: "zf_070" },
+  "38": { name: "女声 071", gender: "female", raw: "zf_071" },
+  "39": { name: "女声 072", gender: "female", raw: "zf_072" },
+  "40": { name: "女声 073", gender: "female", raw: "zf_073" },
+  "41": { name: "女声 074", gender: "female", raw: "zf_074" },
+  "42": { name: "女声 075", gender: "female", raw: "zf_075" },
+  "43": { name: "女声 076", gender: "female", raw: "zf_076" },
+  "44": { name: "女声 077", gender: "female", raw: "zf_077" },
+  "45": { name: "女声 078", gender: "female", raw: "zf_078" },
+  "46": { name: "女声 079", gender: "female", raw: "zf_079" },
+  "47": { name: "女声 083", gender: "female", raw: "zf_083" },
+  "48": { name: "女声 084", gender: "female", raw: "zf_084" },
+  "49": { name: "女声 085", gender: "female", raw: "zf_085" },
+  "50": { name: "女声 086", gender: "female", raw: "zf_086" },
+  "51": { name: "女声 087", gender: "female", raw: "zf_087" },
+  "52": { name: "女声 088", gender: "female", raw: "zf_088" },
+  "53": { name: "女声 090", gender: "female", raw: "zf_090" },
+  "54": { name: "女声 092", gender: "female", raw: "zf_092" },
+  "55": { name: "女声 093", gender: "female", raw: "zf_093" },
+  "56": { name: "女声 094", gender: "female", raw: "zf_094" },
+  "57": { name: "女声 099", gender: "female", raw: "zf_099" },
+  "58": { name: "男声 009", gender: "male", raw: "zm_009" },
+  "59": { name: "男声 010", gender: "male", raw: "zm_010" },
+  "60": { name: "男声 011", gender: "male", raw: "zm_011" },
+  "61": { name: "男声 012", gender: "male", raw: "zm_012" },
+  "62": { name: "男声 013", gender: "male", raw: "zm_013" },
+  "63": { name: "男声 014", gender: "male", raw: "zm_014" },
+  "64": { name: "男声 015", gender: "male", raw: "zm_015" },
+  "65": { name: "男声 016", gender: "male", raw: "zm_016" },
+  "66": { name: "男声 020", gender: "male", raw: "zm_020" },
+  "67": { name: "男声 025", gender: "male", raw: "zm_025" },
+  "68": { name: "男声 029", gender: "male", raw: "zm_029" },
+  "69": { name: "男声 030", gender: "male", raw: "zm_030" },
+  "70": { name: "男声 031", gender: "male", raw: "zm_031" },
+  "71": { name: "男声 033", gender: "male", raw: "zm_033" },
+  "72": { name: "男声 034", gender: "male", raw: "zm_034" },
+  "73": { name: "男声 035", gender: "male", raw: "zm_035" },
+  "74": { name: "男声 037", gender: "male", raw: "zm_037" },
+  "75": { name: "男声 041", gender: "male", raw: "zm_041" },
+  "76": { name: "男声 045", gender: "male", raw: "zm_045" },
+  "77": { name: "男声 050", gender: "male", raw: "zm_050" },
+  "78": { name: "男声 052", gender: "male", raw: "zm_052" },
+  "79": { name: "男声 053", gender: "male", raw: "zm_053" },
+  "80": { name: "男声 054", gender: "male", raw: "zm_054" },
+  "81": { name: "男声 055", gender: "male", raw: "zm_055" },
+  "82": { name: "男声 056", gender: "male", raw: "zm_056" },
+  "83": { name: "男声 057", gender: "male", raw: "zm_057" },
+  "84": { name: "男声 058", gender: "male", raw: "zm_058" },
+  "85": { name: "男声 061", gender: "male", raw: "zm_061" },
+  "86": { name: "男声 062", gender: "male", raw: "zm_062" },
+  "87": { name: "男声 063", gender: "male", raw: "zm_063" },
+  "88": { name: "男声 064", gender: "male", raw: "zm_064" },
+  "89": { name: "男声 065", gender: "male", raw: "zm_065" },
+  "90": { name: "男声 066", gender: "male", raw: "zm_066" },
+  "91": { name: "男声 068", gender: "male", raw: "zm_068" },
+  "92": { name: "男声 069", gender: "male", raw: "zm_069" },
+  "93": { name: "男声 080", gender: "male", raw: "zm_080" },
+  "94": { name: "男声 081", gender: "male", raw: "zm_081" },
+  "95": { name: "男声 082", gender: "male", raw: "zm_082" },
+  "96": { name: "男声 089", gender: "male", raw: "zm_089" },
+  "97": { name: "男声 091", gender: "male", raw: "zm_091" },
+  "98": { name: "男声 095", gender: "male", raw: "zm_095" },
+  "99": { name: "男声 096", gender: "male", raw: "zm_096" },
+  "100": { name: "男声 097", gender: "male", raw: "zm_097" },
+  "101": { name: "男声 098", gender: "male", raw: "zm_098" },
+  "102": { name: "男声 100", gender: "male", raw: "zm_100" },
 };
 
-const DEFAULT_VOICE = "45";
+// 默认音色：v1.1 的第一个中文女声（zf_001）。v1.0 那时的默认是 45（晓北），v1.1 里 45 是 zf_078。
+const DEFAULT_VOICE = "3";
 const SAMPLE_RATE = 24000;
 const GENERATE_TIMEOUT_MS = 120000;
 

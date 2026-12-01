@@ -7,12 +7,14 @@
  */
 import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { computeTTSCacheSize, cleanupOrphanFiles, clearCache } from "../tts-cache";
+import { computeTTSCacheSize, cleanupOrphanFiles, clearCache, TTSCachePrefix as PFX } from "../tts-cache";
 
 const DB = "tts-cache";
 const STORE = "files";
-const REQUIRED = "kokoro-v3/model.onnx";
-const MANIFEST = "kokoro-v3/__manifest__";
+// ⚠ 前缀**从模块问**，不许抄字面量：抄了的话"前缀换代"会在这条判据里表现成
+// 「必需文件被当孤儿删掉」——红得对、但红在抄写而不是行为。当前是 kokoro-v4/（v1.1 模型）。
+const REQUIRED = PFX + "model.onnx";
+const MANIFEST = PFX + "__manifest__";
 
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -66,11 +68,11 @@ describe("cleanupOrphanFiles", () => {
 
   it("缓存本来就是干净的 ⇒ 返回 0，一个必需文件都不许少", async () => {
     await put(REQUIRED, new ArrayBuffer(8));
-    await put("kokoro-v3/voices.bin", new ArrayBuffer(4));
+    await put(PFX + "voices.bin", new ArrayBuffer(4));
     await put(MANIFEST, { files: {} });
 
     expect(await cleanupOrphanFiles()).toBe(0);
-    expect(new Set(await keys())).toEqual(new Set([REQUIRED, "kokoro-v3/voices.bin", MANIFEST]));
+    expect(new Set(await keys())).toEqual(new Set([REQUIRED, PFX + "voices.bin", MANIFEST]));
   });
 
   /**
@@ -103,9 +105,9 @@ describe("cleanupOrphanFiles", () => {
 describe("computeTTSCacheSize / clearCache", () => {
   it("只累加 ArrayBuffer 的 byteLength（清单对象与脏值不算）", async () => {
     await put(REQUIRED, new ArrayBuffer(8));
-    await put("kokoro-v3/voices.bin", new ArrayBuffer(16));
+    await put(PFX + "voices.bin", new ArrayBuffer(16));
     await put(MANIFEST, { files: { [REQUIRED]: { size: 8, sha: null } } });
-    await put("kokoro-v3/legacy", "not-an-array-buffer");
+    await put(PFX + "legacy", "not-an-array-buffer");
 
     expect(await computeTTSCacheSize()).toBe(24);
   });

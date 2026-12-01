@@ -95,11 +95,12 @@ vi.mock("@/lib/quota-guard", () => ({
   },
 }));
 
-import { isCacheReady, downloadAndCache, takeFilesForTransfer, clearCache, TTSCacheIntegrityError } from "../tts-cache";
+import { isCacheReady, downloadAndCache, takeFilesForTransfer, clearCache, TTSCacheIntegrityError, TTSCachePrefix } from "../tts-cache";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-const PREFIX = "kokoro-v3/";
+// 前缀从模块问（抄字面量的话，前缀一升级这些"造坏"的写入就全落在旧前缀上，判据静默失效）
+const PREFIX = TTSCachePrefix;
 
 /** 直接改 IndexedDB 里的记录，模拟"缓存被写坏/被截断"后的磁盘状态 */
 function rawPut(key: string, data: ArrayBuffer): Promise<void> {

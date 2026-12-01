@@ -237,7 +237,7 @@ export function TTSSettings() {
   }, [browserVoices, previewing, stopReadingForPreview]);
 
   // ── ZipVoice 离线音色试听 ──
-  const effectiveZipVoiceId = ZH_VOICES[voiceId] ? voiceId : "45";
+  const effectiveZipVoiceId = ZH_VOICES[voiceId] ? voiceId : "3";
   const [zipPreviewing, setZipPreviewing] = useState(false);
   const [zipPreviewError, setZipPreviewError] = useState<string | null>(null);
   const zipPreviewCtxRef = useRef<AudioContext | null>(null);
@@ -687,11 +687,16 @@ export function TTSSettings() {
               name="kokoro-voice"
               aria-label="Kokoro 音色选择"
               className="flex-1 text-xs border rounded px-2 py-1.5 bg-background"
-              value={ZH_VOICES[voiceId] ? voiceId : "45"}
+              value={ZH_VOICES[voiceId] ? voiceId : "3"}
               onChange={(e) => setVoiceId(e.target.value)}
             >
-              {Object.entries(ZH_VOICES).map(([id, v]) => (
-                <option key={id} value={id}>{v.name}</option>
+              {/* v1.1 有 100 个中文音色（女声 55 / 男声 45），平铺一长条没法挑 ⇒ 按性别分组 */}
+              {(["female", "male"] as const).map((g) => (
+                <optgroup key={g} label={g === "female" ? `女声（${Object.values(ZH_VOICES).filter(v => v.gender === "female").length}）` : `男声（${Object.values(ZH_VOICES).filter(v => v.gender === "male").length}）`}>
+                  {Object.entries(ZH_VOICES).filter(([, v]) => v.gender === g).map(([id, v]) => (
+                    <option key={id} value={id} title={v.raw}>{v.name}</option>
+                  ))}
+                </optgroup>
               ))}
             </select>
             {engine === "server" ? (

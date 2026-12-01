@@ -97,21 +97,21 @@ describe("TTS 三引擎设置独立", () => {
     const s = useTTSStore.getState();
 
     s.setEngine("server");
-    expect(useTTSStore.getState().voiceId).toBe("45"); // server 默认 Kokoro 女声
+    expect(useTTSStore.getState().voiceId).toBe("3"); // server 默认 Kokoro v1.1 第一个中文女声（zf_001）
     s.setSpeed(2.5);
     s.setPitch(1.3);
     s.setVolume(0.6);
-    s.setVoiceId("52"); // 男声云扬
+    s.setVoiceId("52"); // v1.1 的 sid 52 = zf_088（中文女声）
     s.setChunkSize(200);
 
     expect(useTTSStore.getState().speed).toBe(2.5);
     expect(useTTSStore.getState().voiceId).toBe("52");
     expect(useTTSStore.getState().chunkSize).toBe(200);
 
-    // 切到浏览器推理：载入 zipvoice 自己的参数（默认 1.0/45/60）
+    // 切到浏览器推理：载入 zipvoice 自己的参数（默认 1.0/3/60）
     s.setEngine("zipvoice");
     expect(useTTSStore.getState().speed).toBe(1.0);
-    expect(useTTSStore.getState().voiceId).toBe("45");
+    expect(useTTSStore.getState().voiceId).toBe("3");
     expect(useTTSStore.getState().chunkSize).toBe(60);
 
     // 调整 zipvoice 参数

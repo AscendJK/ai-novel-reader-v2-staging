@@ -693,23 +693,23 @@ Short answer: **the app itself never pauses read-aloud because the page is hidde
 
 ### Kokoro engine (server inference & browser inference)
 
-Based on the sherpa-onnx 1.13.6 Kokoro multi-lang v1.0 **fp32** model (53 voices; Chinese: 8 voices — female 晓北/晓妮/晓晓/晓伊, male 云健/云希/云夏/云扬). **Two inference modes** (switchable on the settings page):
+Based on the sherpa-onnx 1.13.6 Kokoro multi-lang **v1.1** **fp32** model (**103 voices; Chinese: 100** — 55 female, 45 male). **Two inference modes** (switchable on the settings page):
 
 | Mode | Where inference happens | Speed | Depends on |
 |---|---|---|---|
 | **Server inference** (recommended) | Python on the server (sherpa-onnx native multi-threading, 8 threads) | RTF≈0.6, ~2.5s for 18 characters — **you can listen while it synthesises** | Python + `pip install sherpa-onnx` on the server |
-| **Browser inference** | WASM in the browser (offline) | RTF≈12, ~69s for 29 characters | the model (~380MB) downloaded once into the browser, fully offline afterwards |
+| **Browser inference** | WASM in the browser (offline) | RTF≈12, ~69s for 29 characters | the model (~405MB) downloaded once into the browser, fully offline afterwards |
 | Web Speech | built into the browser | real time | no download; on some Android builds voices cannot be selected |
 
-**Models download on demand:** the model (~350MB) is no longer fetched automatically when the backend starts — you **pick the corresponding inference mode on the settings page and click "Enable"** (「启用」) to download it: server inference downloads onto the server (once, shared by all users), browser inference downloads into the browser's IndexedDB (once per device). Nothing is downloaded while it stays disabled.
+**Models download on demand:** the model (348MB compressed / 372MB unpacked) is no longer fetched automatically when the backend starts — you **pick the corresponding inference mode on the settings page and click "Enable"** (「启用」) to download it: server inference downloads onto the server (once, shared by all users), browser inference downloads into the browser's IndexedDB (once per device). Nothing is downloaded while it stays disabled.
 
 **Three-layer download pipeline:**
 
-1. **Model source**: the WASM engine (including the trimmed espeak-ng-data) comes from the Gitee release `Kokoro_fp32_v1.0`; the model (Kokoro v1.0 fp32, ~310MB) is fetched from the same Gitee release as 7z volumes (fast in China), falling back automatically to the official GitHub tts-models release (with gh-proxy / gh.llkk.cc mirrors) if that fails
+1. **Model source**: the WASM engine (including the trimmed espeak-ng-data) comes from the Gitee release `Kokoro_fp32_v1.0`; the model (Kokoro **v1.1** fp32, 348MB compressed / 372MB unpacked) is fetched from the same Gitee release as 7z volumes (fast in China), falling back automatically to the official GitHub tts-models release (with gh-proxy / gh.llkk.cc mirrors) if that fails
 2. **Server cache** (`server/data/tts-cache/`): downloaded automatically when you enable server inference on the settings page (SSE progress); can also be triggered manually via /api/rag/tts/prepare
 3. **Browser cache (IndexedDB)**: fetched automatically (authenticated, file by file) when you enable browser inference on the settings page — once only, then fully offline
 
-> **⚠️ Important: do not use the int8 model**. Kokoro v1.0 int8 (`model.int8.onnx`, 114MB) produces **all-NaN audio** under sherpa-onnx 1.13.6 WASM (the generation and playback pipeline look healthy, but you hear nothing). Use the fp32 package (`model.onnx`, 310MB).
+> **⚠️ Important: do not use the int8 model**. Kokoro v1.0 int8 (`model.int8.onnx`, 114MB) produces **all-NaN audio** (v1.1 also ships an int8 bundle — this project does not use it; fp32 only) under sherpa-onnx 1.13.6 WASM (the generation and playback pipeline look healthy, but you hear nothing). Use the fp32 package (`model.onnx`, 310MB).
 
 **Server inference deployment requirements:**
 

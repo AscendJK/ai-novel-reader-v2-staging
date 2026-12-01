@@ -165,7 +165,8 @@ router.get("/tts/status", async (req, res) => {
   const wasmExists = fs.existsSync(path.join(TTS_WASM_CACHE, "sherpa-onnx-wasm-main-tts.wasm"));
   // R6G-03：modelReady 同样按**齐套**说（只摸 model.onnx 的旧形状会把" voices/lexicon/dict
   // 缺一个"的残缺缓存说成 ready——与 serverInference 的齐套判定同源）
-  const modelReady = cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES);
+  // 2026-12-01 起还要求**版本标记**对得上（v1.0 与 v1.1 文件名全同，光看齐套会把旧缓存当新的）
+  const modelReady = modelCacheComplete();
   // 服务端推理可用性（不触发下载，仅探测）；探测失败按"不支持"上报
   const serverInference = await checkServerInferenceReady()
     .catch((e) => ({ supported: false, ready: false, reason: e.message }));
@@ -548,35 +549,37 @@ try {
 
 // ── 下载源配置 ──
 // 方案4: 分离式标准部署 — 通用 WASM 运行时 + 独立模型文件
+// `TTS_RELEASE_TAG` 只跟 **Gitee 上我们自建的那份资产**绑（现在是 WASM 运行时那一卷）；
+// 模型包已切到 GitHub 官方 tts-models 源，不再走这个 tag。
 const TTS_RELEASE_TAG = "Kokoro_fp32_v1.0";
 // 分离式标准部署：WASM 运行时（精简 data 含 espeak-ng-data）+ 独立模型文件
-// WASM 运行时文件名（用户上传到 Gitee 的实际名称）
-const WASM_ARCHIVE_NAME = "sherpa-onnx-wasm-simd-1.13.6-kokoro-slim";
-// 模型文件（Kokoro multi-lang v1.0 fp32：model.onnx/voices.bin/tokens/lexicon/fst/dict）
+// WASM 运行时文件名（我们自己精简重打包后传到 Gitee 的实际名称）
+// 2026-12-01：GitHub 官方**没有** 1.13.6 的 kokoro wasm 产物（1.13.6 只发了 asr/vad），
+// 只有 1.13.8 那个 331MB 大包；原 1.13.6 包是自制的、随 Gitee 一起丢了 ⇒ 现在按 1.13.8 重做：
+// 从官方大包里只留 espeak-ng-data（`.data` 362.7MB → 17.16MB），模型仍走独立下载。
+const WASM_ARCHIVE_NAME = "sherpa-onnx-wasm-simd-1.13.8-kokoro-slim";
+// 模型文件（Kokoro multi-lang **v1.1** fp32：103 个说话人，中文 100 个）
 // ⚠️ 必须用 fp32 包：v1.0 int8 模型（model.int8.onnx）在 1.13.6 wasm 上
-// 生成全 NaN 音频（听不到声音，已用 Node 探针复现）。
-// 下载顺序：Gitee fp32 分卷（国内快）→ GitHub 官方 tts-models + 镜像（后备）
-const MODEL_ARCHIVE_NAME = "kokoro-multi-lang-v1_0";
+// 生成全 NaN 音频（听不到声音，已用 Node 探针复现）。v1.1 同样只用 fp32。
+// 下载顺序：Gitee 分卷（国内快；v1.1 分卷尚未上传，见 GITEE_MODEL_PARTS）→ GitHub 官方 tts-models + 镜像（后备）
+const MODEL_ARCHIVE_NAME = "kokoro-multi-lang-v1_1";
 
-// Gitee（优先国内源；WASM 引擎 + fp32 模型分卷均放这里）
+// Gitee（优先国内源；WASM 引擎 + 模型分卷均放这里）
 const GITEE_BASE = `https://gitee.com/kunji777/ai-novel-reader-v3/releases/download/${TTS_RELEASE_TAG}`;
 const GITEE_WASM_PARTS = [`${WASM_ARCHIVE_NAME}.7z`];
-// 模型：GitHub 官方 tts-models release（fp32 v1.0，349MB）
+// 模型：GitHub 官方 tts-models release（fp32 v1.1，348MB 压缩 / 372MB 解开）
 const GITHUB_MODEL_URL =
-  "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2";
+  "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2";
 // GitHub 加速镜像（国内直连 GitHub 下载大文件不稳/慢，依次尝试）
 const GITHUB_MIRRORS = [
   "https://gh-proxy.com/",
   "https://gh.llkk.cc/",
 ];
-// Gitee 模型分卷（fp32 v1.0，7z 压缩 322MB / 4 卷；国内下载快）
-// ⚠️ 旧分卷内容是 int8（在 1.13.6 wasm 生成全 NaN 无声），已重新打包 fp32 上传
-const GITEE_MODEL_PARTS = [
-  "kokoro-multi-lang-v1_0.7z.001",
-  "kokoro-multi-lang-v1_0.7z.002",
-  "kokoro-multi-lang-v1_0.7z.003",
-  "kokoro-multi-lang-v1_0.7z.004",
-];
+// Gitee 模型分卷（v1.0 时代是 fp32 7z / 4 卷；**v1.1 的分卷还没上传**）
+// ⚠️ 要回到"国内直连也快"得把 v1.1 按同样形状切成 4 卷传上去，然后把下面四行换成
+//    kokoro-multi-lang-v1_1.7z.001 … .004。**在那之前保持空数组**：
+//    空数组 ⇒ 直接走 GitHub + 镜像（实测镜像 ~29MB/s，能用）；填了却没上传 ⇒ 每次先白撞一次 404。
+const GITEE_MODEL_PARTS = [];
 
 /** 校验文件名安全（防路径穿越） */
 function sanitizeFilename(filename) {
@@ -610,7 +613,8 @@ const WASM_REQUIRED_FILES = {
   "sherpa-onnx-wasm-main-tts.data": 1024 * 1024,   // espeak-ng-data 精简包（至少 1MB）
 };
 
-// 模型必须包含的文件及最小大小（Kokoro multi-lang v1.0 fp32）
+// 模型必须包含的文件及最小大小（Kokoro multi-lang **v1.1** fp32，103 说话人）
+// 注意：v1.0/v1.1 的文件名完全一样，所以"光靠这份清单"分不出新旧——版本标记见 MODEL_VERSION_FILE
 const MODEL_REQUIRED_FILES = {
   "model.onnx": 1024 * 1024,       // 至少 1MB（fp32 310MB）
   "voices.bin": 1024 * 1024,        // 至少 1MB
@@ -805,6 +809,34 @@ function cacheComplete(dir, requiredFiles) {
   }
 }
 
+/**
+ * 模型目录的**版本标记**（2026-12-01 升 v1.1 时加的）。
+ *
+ * 为什么必须有：v1.0 与 v1.1 的**文件名一模一样**（model.onnx / voices.bin / lexicon / fst / dict 全同名），
+ * 而 `cacheComplete` 只看"文件在不在、够不够大"——于是老用户缓存着 v1.0 也会被判成"齐套"，
+ * **永远升不到 v1.1**（而且没有任何报错，只是声音一直是旧的）。
+ * 所以解压成功后写一枚标记文件，齐套判定额外比它：不认识 ⇒ 按不完整处理 ⇒ 走重下。
+ */
+const MODEL_VERSION_FILE = ".model-version";
+
+function writeModelVersionMarker(dir) {
+  try {
+    fs.writeFileSync(path.join(dir, MODEL_VERSION_FILE), MODEL_ARCHIVE_NAME, "utf8");
+  } catch (e) {
+    console.warn(`[tts-proxy] 版本标记写入失败（下次会再下一次模型）: ${e.message}`);
+  }
+}
+
+function modelCacheComplete() {
+  if (!cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES)) return false;
+  try {
+    return fs.readFileSync(path.join(TTS_MODEL_CACHE, MODEL_VERSION_FILE), "utf8").trim() === MODEL_ARCHIVE_NAME;
+  } catch {
+    // 没有标记＝v1.1 之前留下的缓存（或手工塞进来的）⇒ 一律当不完整，重下一次
+    return false;
+  }
+}
+
 const wasmGate = createResourceGate({
   download: (onProgress, options) => downloadAndExtract(
     GITEE_WASM_PARTS, null, WASM_ARCHIVE_NAME, TTS_WASM_CACHE, WASM_REQUIRED_FILES, onProgress, options
@@ -816,12 +848,15 @@ export function ensureWasmReady(onProgress, options = {}) {
   return wasmGate.ensure(onProgress, options);
 }
 
-/** 确保模型文件已缓存（同上） */
+/** 确保模型文件已缓存（同上）；下完立刻盖版本标记，否则下一趟又会被判成"不齐套" */
 const modelGate = createResourceGate({
-  download: (onProgress, options) => downloadAndExtract(
-    GITEE_MODEL_PARTS, GITHUB_MODEL_URL, MODEL_ARCHIVE_NAME, TTS_MODEL_CACHE, MODEL_REQUIRED_FILES, onProgress, options
-  ),
-  isReady: () => cacheComplete(TTS_MODEL_CACHE, MODEL_REQUIRED_FILES) && dirsComplete(TTS_MODEL_CACHE, ["espeak-ng-data"]),
+  download: async (onProgress, options) => {
+    await downloadAndExtract(
+      GITEE_MODEL_PARTS, GITHUB_MODEL_URL, MODEL_ARCHIVE_NAME, TTS_MODEL_CACHE, MODEL_REQUIRED_FILES, onProgress, options
+    );
+    writeModelVersionMarker(TTS_MODEL_CACHE);
+  },
+  isReady: () => modelCacheComplete() && dirsComplete(TTS_MODEL_CACHE, ["espeak-ng-data"]),
 });
 export function ensureModelReady(onProgress, options = {}) {
   return modelGate.ensure(onProgress, options);
